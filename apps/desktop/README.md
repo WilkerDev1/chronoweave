@@ -207,10 +207,31 @@ In `dataExtractionRules`, exclude `sharedpref/chronoweave_wear_bridge_secure.xml
 
 ### 5. Run and build
 
+Steps 1–4 are already done in the checked-in `src-tauri/gen/android`; do not re-run `android init` over it.
+The Tauri CLI is pinned in `apps/desktop/package.json` (`npm ci` there once). The Gradle `rustBuild*` tasks call
+`npm run -- tauri android android-studio-script`, which needs that `package.json`.
+
+`beforeBuildCommand` only checks that `apps/web/dist/index.html` exists; it never rebuilds the web client.
+To re-bundle the current `apps/web/dist` (outputs land in `dist-native/`, gitignored):
+
 ```sh
-cargo tauri android dev                      # device/emulator
-cargo tauri android build --apk --target aarch64
+packaging/scripts/rebundle-web.sh            # Android arm64 release APK + Linux binary/.deb
+packaging/scripts/rebundle-web.sh --android  # only the APK
+packaging/scripts/rebundle-web.sh --web --linux   # rebuild apps/web/dist first, then the .deb
 ```
+
+The APK is the release profile (stripped, R8), signed with `~/.android/debug.keystore`, the same certificate
+as the Wear OS debug build, which the Wearable Data Layer requires. Manual equivalents, from `src-tauri`:
+
+```sh
+npm run tauri -- android dev                                   # device/emulator
+npm run tauri -- android build --apk --debug --target aarch64  # ~280 MB, unstripped debug .so
+npm run tauri -- android build --apk --target aarch64          # unsigned release, ~33 MB
+```
+
+Default sync server: the `get_server_url` command returns the signed-in server, else
+`https://pve01.tail70ad2d.ts.net` (override at build time with `CHRONOWEAVE_DEFAULT_SERVER_URL`).
+The web client asks for it at boot (`detectTauriServer`); an address typed in the UI takes precedence.
 
 The Rust crate builds for both platforms from the same source:
 

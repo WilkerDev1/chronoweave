@@ -26,3 +26,8 @@ backups/
 # Fragmentos del bundle propietario de Toggl: solo referencia local, no se versionan
 research/evidence/bundle-fragments.json
 research/evidence/calendar-source.txt
+/dist-native/
+apps/desktop/src-tauri/gen/android/.gradle/
+apps/desktop/src-tauri/gen/android/buildSrc/.gradle/
+apps/desktop/src-tauri/gen/android/buildSrc/build/
+apps/desktop/src-tauri/gen/android/.kotlin/

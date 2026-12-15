@@ -8,7 +8,7 @@
     "frontendDist": "../../web/dist",
     "devUrl": "http://127.0.0.1:5173",
     "beforeDevCommand": "npm --prefix ../web run dev -- --host 127.0.0.1 --port 5173 --strictPort",
-    "beforeBuildCommand": "npm --prefix ../web run build"
+    "beforeBuildCommand": "test -f ../web/dist/index.html || { echo 'apps/web/dist is missing: run packaging/scripts/rebundle-web.sh --web' >&2; exit 1; }"
   },
   "app": {
     "withGlobalTauri": false,

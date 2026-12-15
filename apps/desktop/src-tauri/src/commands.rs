@@ -521,6 +521,25 @@ pub async fn wear_action(s: S<'_>, req: WearActionRequest) -> CommandResult<Wear
 
 // ------------------------------------------------------------------ sync ----
 
+/// Sync server used when the user has not chosen one: the self-hosted
+/// `tracker-server` behind Tailscale HTTPS. Override at build time with
+/// `CHRONOWEAVE_DEFAULT_SERVER_URL=https://… cargo build`.
+pub const DEFAULT_SERVER_URL: &str = match option_env!("CHRONOWEAVE_DEFAULT_SERVER_URL") {
+    Some(url) => url,
+    None => "https://pve01.tail70ad2d.ts.net",
+};
+
+/// Server URL the web UI starts from (`detectTauriServer` in apps/web):
+/// the signed-in server if there is one, else [`DEFAULT_SERVER_URL`]. The
+/// user can still type another address, which the UI stores and prefers.
+#[tauri::command(rename_all = "snake_case")]
+pub fn get_server_url(s: S<'_>) -> String {
+    s.sync
+        .credentials()
+        .map(|c| c.server_url)
+        .unwrap_or_else(|| DEFAULT_SERVER_URL.to_string())
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub fn sync_status(s: S<'_>) -> SyncStatus {
     s.sync.status()

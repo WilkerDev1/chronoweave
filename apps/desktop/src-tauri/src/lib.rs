@@ -304,6 +304,7 @@ pub fn run() {
             commands::wear_snapshot,
             commands::wear_action,
             // sync
+            commands::get_server_url,
             commands::sync_status,
             commands::sync_now,
             commands::sync_login,

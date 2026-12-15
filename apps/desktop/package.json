@@ -1,0 +1,12 @@
+{
+  "name": "chronoweave-desktop-shell",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Pins the Tauri CLI for apps/desktop. The Android Gradle build calls `npm run -- tauri android android-studio-script` from src-tauri, which resolves here.",
+  "scripts": {
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1"
+  }
+}
