@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react'
+import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import '../../styles/views.css'
 import { api } from '../../lib/api'
 import { useLookup, type Lookup } from '../../lib/lookup'
@@ -13,7 +13,9 @@ import { EmptyState } from '../../components/EmptyState'
 import { Icon } from '../../components/Icon'
 import { ProjectLabel } from '../../components/ProjectMark'
 import { Sheet } from '../../components/Sheet'
+import { dirtyAttr } from '../../components/dirty'
 import { TimeRangeField } from '../../components/dials/TimeRangeField'
+import { validateRange } from '../../components/dials/dialMath'
 import { clearFocusIntention, FOCUS_PRESETS, focusRemaining, setFocusIntention, useFocusIntentions, type FocusIntention } from './focus'
 import { useCompact } from './useMedia'
 
@@ -109,7 +111,7 @@ export function Deck({ onManage }: { onManage: () => void }) {
   }, [compact])
 
   // Stable start order.
-  const timers = useMemo(() => [...app.timers].sort((a, b) => a.start_time.localeCompare(b.start_time)), [app.timers])
+  const timers = useMemo(() => [...app.timers].sort((a, b) => a.start_time.localeCompare(b.start_time) || a.id.localeCompare(b.id)), [app.timers])
   const running = timers.filter((t) => t.state === 'running').length
   const sum = timers.reduce((acc, t) => acc + elapsedMs(t, now), 0)
   const unique = unionMs(timers.flatMap((t) => segmentIntervals(t, now)))
@@ -359,6 +361,30 @@ function QuickStart({ draft, variant, formId = 'quickstart-inline', onDone }: { 
   const { description, setDescription, assign, setAssign, modality, setModality, exclusive, setExclusive, focusMins, setFocusMins, start, setStart, end, setEnd, error, setError } = draft
   const manual = modality !== 'live'
   const manualKind = modality === 'planned' ? 'planned' : 'logged'
+  const rangeRef = useRef<HTMLDivElement>(null)
+  const revealRange = useRef(false)
+
+  // The draft outlives the sheet (it is lifted to Deck), so "dirty" means changed since
+  // this form mounted, i.e. since the sheet opened.
+  const draftState = { description, assign, modality, exclusive, focusMins, start, end }
+  const [initial] = useState(() => draftState)
+
+  // Choosing Registro or Plan mounts the interval field below the fold of the sheet:
+  // bring it (both dial handles when it fits) into view once it has rendered.
+  useEffect(() => {
+    if (!manual || !revealRange.current) return
+    revealRange.current = false
+    const frame = requestAnimationFrame(() => {
+      const field = rangeRef.current
+      if (!field) return
+      const port = field.closest<HTMLElement>('.sheet-body, .shell-main')
+      const stage = field.querySelector<HTMLElement>('.cw-dial__stage')
+      const target = port && stage && field.getBoundingClientRect().height > port.clientHeight ? stage : field
+      const reduce = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+      target.scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [manual, modality])
 
   useEffect(() => {
     if (description.trim().length < 2) return
@@ -374,6 +400,12 @@ function QuickStart({ draft, variant, formId = 'quickstart-inline', onDone }: { 
   const submit = async () => {
     setError(null)
     if (manual) {
+      // Same gate as the entry editor: skipped or invalid wall times never reach the store.
+      const blocking = validateRange(start, end, tz).find((i) => i.level === 'error')
+      if (blocking) {
+        setError(blocking.message)
+        return
+      }
       const s = fromLocalInput(start, tz)
       const e = fromLocalInput(end, tz)
       if (!(e > s)) {
@@ -418,6 +450,7 @@ function QuickStart({ draft, variant, formId = 'quickstart-inline', onDone }: { 
     <form
       id={formId}
       className={`quickstart quickstart--${variant}${variant === 'inline' ? ' cw-card' : ''}`}
+      data-dirty={dirtyAttr(draftState, initial)}
       onSubmit={(e) => {
         e.preventDefault()
         void submit()
@@ -436,7 +469,15 @@ function QuickStart({ draft, variant, formId = 'quickstart-inline', onDone }: { 
       <div className="quickstart-modes">
         <div className="cw-segments quickstart-modality" role="group" aria-label="Modalidad">
           {MODALITIES.map((m) => (
-            <button key={m.id} type="button" aria-pressed={modality === m.id} onClick={() => setModality(m.id)}>
+            <button
+              key={m.id}
+              type="button"
+              aria-pressed={modality === m.id}
+              onClick={() => {
+                if (m.id !== modality && m.id !== 'live') revealRange.current = true
+                setModality(m.id)
+              }}
+            >
               <Icon name={modality === m.id ? 'check' : m.icon} size={18} />
               {m.label}
             </button>
@@ -471,18 +512,20 @@ function QuickStart({ draft, variant, formId = 'quickstart-inline', onDone }: { 
       )}
 
       {manual && (
-        <TimeRangeField
-          start={start}
-          end={end}
-          tz={tz}
-          kind={manualKind}
-          timeFormat={settings.time_format}
-          label={manualKind === 'planned' ? 'Intervalo planificado' : 'Intervalo registrado'}
-          onChange={({ start: s, end: e }) => {
-            setStart(s)
-            setEnd(e)
-          }}
-        />
+        <div ref={rangeRef} className="quickstart-range">
+          <TimeRangeField
+            start={start}
+            end={end}
+            tz={tz}
+            kind={manualKind}
+            timeFormat={settings.time_format}
+            label={manualKind === 'planned' ? 'Intervalo planificado' : 'Intervalo registrado'}
+            onChange={({ start: s, end: e }) => {
+              setStart(s)
+              setEnd(e)
+            }}
+          />
+        </div>
       )}
 
       {error && (

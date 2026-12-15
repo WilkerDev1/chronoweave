@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { SWATCH_GLYPHS, SWATCH_LABELS, seriesOrder, swatchHex, swatchKey, swatchVar, type ProjectColor } from '../../lib/colors'
 import { useLookup } from '../../lib/lookup'
 import { deleteCatalogItem, saveCatalogItem, showSnack, useApp, type CatalogKind } from '../../lib/store'
@@ -8,6 +8,7 @@ import { EmptyState } from '../../components/EmptyState'
 import { Icon } from '../../components/Icon'
 import { ProjectMark } from '../../components/ProjectMark'
 import { Sheet } from '../../components/Sheet'
+import { dirtyAttr } from '../../components/dirty'
 import { useCompact } from '../deck/useMedia'
 
 type Tab = 'projects' | 'tasks' | 'clients' | 'tags' | 'quick_activities'
@@ -320,6 +321,13 @@ function ProjectForm({ editing, onClose, clients }: { editing: Project | 'new' |
     setConfirmDelete(false)
   }, [editing, p])
 
+  const initial = useMemo(
+    () => ({ name: p?.name ?? '', color: p ? swatchKey(p.color) : 'copper', clientId: p?.client_id ?? '', pinned: p?.pinned ?? false, archived: p?.archived ?? false }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [editing, p],
+  )
+  const dirty = dirtyAttr({ name, color, clientId, pinned, archived }, initial)
+
   const save = async () => {
     if (!name.trim()) return
     await saveCatalogItem<Project>('projects', p?.id ?? null, { name: name.trim(), color: swatchHex(color), client_id: clientId || null, pinned, archived })
@@ -357,7 +365,7 @@ function ProjectForm({ editing, onClose, clients }: { editing: Project | 'new' |
         </>
       }
     >
-      <form className="form-stack" onSubmit={(e) => (e.preventDefault(), void save())}>
+      <form className="form-stack" data-dirty={dirty} onSubmit={(e) => (e.preventDefault(), void save())}>
         <label className="field">
           <span className="field-label">Nombre</span>
           <input className="input" value={name} onChange={(e) => setName(e.target.value)} required autoFocus />

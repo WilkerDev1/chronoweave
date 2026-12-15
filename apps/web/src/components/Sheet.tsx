@@ -15,36 +15,46 @@ interface Props {
 /** Fraction of the sheet's height a downward drag must travel to dismiss it. */
 const DISMISS_FRACTION = 0.25
 
+/** Whether the sheet holds an unsaved draft. Declared state wins over the input heuristic. */
+function isDirty(d: HTMLDialogElement): boolean {
+  const declared = d.querySelectorAll('[data-dirty]')
+  if (declared.length) return Array.from(declared).some((el) => el.getAttribute('data-dirty') === 'true')
+  return d.dataset.edited === 'true'
+}
+
+function dismissable(d: HTMLDialogElement): boolean {
+  if (isDirty(d)) return false
+  return d.dispatchEvent(new Event('cw-sheet-dismiss', { cancelable: true }))
+}
+
 /**
  * Native <dialog class="cw-sheet"> opened with showModal(); restores focus to the opener.
  * Phones get an edge-to-edge bottom sheet whose top handle can be dragged down to
- * dismiss. A drag never discards typed input: once a field inside the sheet has
- * changed, the sheet springs back and asks for an explicit Cancelar or ×.
- * Content may also opt out with `data-dirty="true"` or by cancelling the
- * `cw-sheet-dismiss` event dispatched on the dialog.
+ * dismiss.
+ *
+ * Implicit dismissals (drag, backdrop press, Escape / the platform back gesture) never
+ * discard a draft. Stateful forms declare `data-dirty="true" | "false"` comparing the
+ * draft with its initial value; when no element declares it, any `input` event counts.
+ * A dirty sheet stays open and shows a guard with “Seguir editando” and “Descartar”.
+ * The × button and the forms' own Cancelar remain explicit discards.
+ * Content may also veto by cancelling the `cw-sheet-dismiss` event; `cw-sheet-discard`
+ * fires on the dialog right before a guarded discard closes it.
  */
 export function Sheet({ open, onClose, title, children, footer, wide, className, labelledBy }: Props) {
   const ref = useRef<HTMLDialogElement>(null)
   const opener = useRef<Element | null>(null)
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
-  const edited = useRef(false)
   const drag = useRef<{ id: number; startY: number; dy: number; height: number } | null>(null)
   const headingId = useId()
   const [guard, setGuard] = useState(false)
-
-  useEffect(() => {
-    if (!guard) return
-    const t = setTimeout(() => setGuard(false), 5000)
-    return () => clearTimeout(t)
-  }, [guard])
 
   useEffect(() => {
     const d = ref.current
     if (!d) return
     if (open && !d.open) {
       opener.current = document.activeElement
-      edited.current = false
+      delete d.dataset.edited
       setGuard(false)
       d.style.removeProperty('transform')
       try {
@@ -70,13 +80,35 @@ export function Sheet({ open, onClose, title, children, footer, wide, className,
     const markEdited = (e: Event) => {
       const t = e.target as HTMLElement | null
       if (t?.closest('input[type="search"], [data-draft="false"]')) return
-      edited.current = true
+      d.dataset.edited = 'true'
+    }
+    // Escape and the Android back gesture arrive as a close request. Blocking Escape at
+    // keydown keeps Chromium from escalating a repeated Escape (which grants no user
+    // activation) to an uncancelable `cancel`. Listening on document runs after React's
+    // root handlers, so a control that consumed Escape (dial restore, popover) wins.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return
+      // Only the innermost sheet that holds focus answers (a picker sheet may be nested in DOM).
+      if (!d.open || (e.target as Element | null)?.closest?.('dialog') !== d) return
+      if (dismissable(d)) return
+      e.preventDefault()
+      setGuard(true)
+    }
+    const onCancel = (e: Event) => {
+      if (dismissable(d)) return
+      setGuard(true)
+      // An uncancelable request (repeated back gesture) closes regardless; the guard was shown.
+      if (e.cancelable) e.preventDefault()
     }
     d.addEventListener('close', handleClose)
     d.addEventListener('input', markEdited)
+    document.addEventListener('keydown', onKey)
+    d.addEventListener('cancel', onCancel)
     return () => {
       d.removeEventListener('close', handleClose)
       d.removeEventListener('input', markEdited)
+      document.removeEventListener('keydown', onKey)
+      d.removeEventListener('cancel', onCancel)
     }
   }, [])
 
@@ -106,9 +138,21 @@ export function Sheet({ open, onClose, title, children, footer, wide, className,
     d.style.removeProperty('transform')
   }
 
-  const dismissable = (d: HTMLDialogElement) => {
-    if (edited.current || d.querySelector('[data-dirty="true"]')) return false
-    return d.dispatchEvent(new Event('cw-sheet-dismiss', { cancelable: true }))
+  /** Explicit discard from the guard: let forms drop persisted drafts, then close. */
+  const discard = () => {
+    const d = ref.current
+    if (!d) return
+    d.dispatchEvent(new Event('cw-sheet-discard'))
+    setGuard(false)
+    d.close()
+  }
+
+  /** Backdrop press: close a clean sheet, guard a dirty one. */
+  const requestDismiss = () => {
+    const d = ref.current
+    if (!d) return
+    if (dismissable(d)) d.close()
+    else setGuard(true)
   }
 
   const onHandleDown = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -156,7 +200,7 @@ export function Sheet({ open, onClose, title, children, footer, wide, className,
       className={`cw-sheet${wide ? ' cw-sheet--wide' : ''}${className ? ' ' + className : ''}`}
       aria-labelledby={labelledBy ?? headingId}
       onClick={(e) => {
-        if (e.target === ref.current) ref.current?.close()
+        if (e.target === ref.current) requestDismiss()
       }}
     >
       {open && (
@@ -178,10 +222,18 @@ export function Sheet({ open, onClose, title, children, footer, wide, className,
             </button>
           </header>
           {guard && (
-            <p className="sheet-guard" role="status">
+            <div className="sheet-guard" role="alert">
               <Icon name="edit_note" size={18} />
-              <span>Tienes cambios sin guardar. Usa Cancelar o Cerrar para descartarlos.</span>
-            </p>
+              <span className="sheet-guard-text">Tienes cambios sin guardar.</span>
+              <span className="sheet-guard-actions">
+                <button type="button" className="text-btn" onClick={() => setGuard(false)}>
+                  Seguir editando
+                </button>
+                <button type="button" className="text-btn text-btn--danger" onClick={discard}>
+                  <Icon name="delete" size={18} /> Descartar cambios
+                </button>
+              </span>
+            </div>
           )}
           <div className="sheet-body">{children}</div>
           {footer && <footer className="sheet-foot">{footer}</footer>}

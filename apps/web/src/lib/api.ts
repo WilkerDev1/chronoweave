@@ -131,6 +131,9 @@ let refreshing: Promise<boolean> | null = null
 async function refreshTokens(): Promise<boolean> {
   if (!session?.refresh_token) return false
   if (!refreshing) {
+    // The token this refresh spends. If the session changes meanwhile (logout, or a new
+    // login), the answer belongs to a dead session and must not be written back.
+    const used = session.refresh_token
     refreshing = (async () => {
       try {
         let res: Response
@@ -138,7 +141,7 @@ async function refreshTokens(): Promise<boolean> {
           res = await fetch(`${serverBase()}/api/v1/auth/refresh`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: JSON.stringify({ refresh_token: session?.refresh_token }),
+            body: JSON.stringify({ refresh_token: used }),
           })
         } catch {
           throw new NetworkError()
@@ -152,7 +155,8 @@ async function refreshTokens(): Promise<boolean> {
           return false
         }
         if (!data || typeof data !== 'object' || typeof data.access_token !== 'string') return false
-        auth.setSession({ ...session, ...data, user: data.user ?? session?.user })
+        if (!session || session.refresh_token !== used) return false
+        auth.setSession({ ...session, ...data, user: data.user ?? session.user })
         return true
       } finally {
         setTimeout(() => (refreshing = null), 0)
@@ -284,8 +288,9 @@ async function remoteRequest<T>(method: Method, path: string, opts: RequestOptio
     try {
       return await xhrUpload<T>(url, opts.form, token, opts.onProgress)
     } catch (e) {
-      if (e instanceof ApiError && e.status === 401 && !retried && (await refreshTokens())) {
-        return remoteRequest<T>(method, path, opts, true)
+      if (e instanceof ApiError && e.status === 401 && opts.auth !== false && !retried) {
+        if (await refreshTokens()) return remoteRequest<T>(method, path, opts, true)
+        onAuthLost?.()
       }
       throw e
     }
@@ -309,7 +314,13 @@ async function remoteRequest<T>(method: Method, path: string, opts: RequestOptio
     onAuthLost?.()
   }
   if (!res.ok) throw await parseError(res)
-  if (opts.raw) return (await res.blob()) as T
+  if (opts.raw) {
+    // A raw download answered with an HTML page (SPA fallback, proxy or captive portal)
+    // is not the file: reject it so callers can fall back (e.g. the client-side CSV).
+    const ct = (res.headers.get('content-type') ?? '').toLowerCase()
+    if (ct.includes('text/html') || ct.includes('application/xhtml')) throw unexpectedResponse()
+    return (await res.blob()) as T
+  }
   if (res.status === 204) return undefined as T
   let text: string
   try {

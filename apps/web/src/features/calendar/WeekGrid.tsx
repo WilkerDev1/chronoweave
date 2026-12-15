@@ -4,15 +4,17 @@ import { useResolvedTheme } from '../../lib/colors'
 import type { Lookup } from '../../lib/lookup'
 import { updateEntry } from '../../lib/store'
 import { entryEnd } from '../../lib/timer'
-import { addDays, dayKey, fmtDuration, fmtLongDay, fmtTime, fmtWeekdayShort, minutesInDay, MINUTE, parseKey, wallToUtc, zonedParts } from '../../lib/time'
+import { addDays, dayKey, fmtLongDay, fmtTime, fmtWeekdayShort, minutesInDay, MINUTE, parseKey, wallToUtc, zonedParts } from '../../lib/time'
 import type { TimeEntry, TimeFormat } from '../../lib/types'
 import { openEditor } from '../../components/EntryEditor'
 import { Icon } from '../../components/Icon'
 import { layoutColumns, snap, SNAP_MIN } from './layout'
 
 /** Smallest tappable block (px). Shorter entries render as a pill that shows their true length. */
+/** Below this true height a block cannot hold a label or a comfortable target; its agenda row takes over. */
 const MIN_BLOCK_PX = 24
-const microLabel = (ms: number) => (ms < 60_000 ? `${Math.max(1, Math.round(ms / 1000))} s` : fmtDuration(ms, 'classic'))
+/** Smallest painted height, so a seconds-long entry is still visible at its true position. */
+const MICRO_VISUAL_PX = 3
 
 type DragMode = 'move' | 'start' | 'end'
 
@@ -324,10 +326,10 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
               <div key={d} className="cal-day" data-today={d === today ? 'true' : undefined} aria-label={fmtLongDay(d)} role="group">
                 {lanes.map((lane) => {
                   const list = pieces.get(`${d}|${lane}`) ?? []
-                  // Lay out with the *visible* extent so micro blocks never cover their neighbours.
-                  const placement = layoutColumns(
-                    list.map((p) => ({ id: p.e.id, start: p.top, end: Math.max(p.bottom, p.top + MIN_BLOCK_PX / pxPerMin) })),
-                  )
+                  // Columns follow true instants: a short block no longer widens its group or
+                  // pushes neighbours aside; it is painted at its real height (see MICRO_VISUAL_PX)
+                  // and its adjacent 48 px agenda row carries the accessible interaction.
+                  const placement = layoutColumns(list.map((p) => ({ id: p.e.id, start: p.top, end: p.bottom })))
                   return (
                     <div key={lane} className="cal-lane" data-lane={lane} onClick={(ev) => createAt(ev, d, lane)}>
                       {list.map(({ e, top, bottom, s, en }) => {
@@ -337,7 +339,7 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
                         const style = calendarBlock(theme, plannedProjectColor || !planned ? swatch : 'slate', planned)
                         const trueHeight = (bottom - top) * pxPerMin
                         const micro = trueHeight < MIN_BLOCK_PX
-                        const height = Math.max(MIN_BLOCK_PX, trueHeight)
+                        const height = Math.max(MICRO_VISUAL_PX, trueHeight)
                         const blockW = laneW / pl.cols - 3
                         const narrow = blockW < 96
                         const tiny = blockW < 48
@@ -398,7 +400,6 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
                               ) : (
                                 <span className="cal-block-name">{e.description || lk.projectName(e.project_id)}</span>
                               )}
-                              {micro && !narrow && <span className="cal-block-dur">{microLabel(en - s)}</span>}
                             </span>
                             {height >= 34 && !narrow && (
                               <span className="cal-block-time">

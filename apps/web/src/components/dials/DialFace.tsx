@@ -18,10 +18,12 @@ export interface DialTicksProps {
   /** Every n-th tick is a bold anchor (12/3/6/9). */
   anchorEvery: number
   labels: string[]
+  /** A handle drawn inside the track (offset handle): numerals under it are hidden. */
+  occlude?: { x: number; y: number; radius: number } | null
 }
 
 /** Minute ticks and numerals, drawn inside the track. */
-export function DialTicks({ c, r, count, majorEvery, anchorEvery, labels }: DialTicksProps) {
+export function DialTicks({ c, r, count, majorEvery, anchorEvery, labels, occlude }: DialTicksProps) {
   const ticks: ReactNode[] = []
   for (let i = 0; i < count; i++) {
     const a = (i / count) * TAU
@@ -50,6 +52,7 @@ export function DialTicks({ c, r, count, majorEvery, anchorEvery, labels }: Dial
       {ticks}
       {labels.map((label, i) => {
         const p = pointAt(c, c, nr, (i / labels.length) * TAU)
+        if (occlude && Math.hypot(p.x - occlude.x, p.y - occlude.y) < occlude.radius) return null
         return (
           <text
             key={i}

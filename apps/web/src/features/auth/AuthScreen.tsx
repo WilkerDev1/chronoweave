@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { api, auth, errorMessage, isApiError, isNetworkError, isUnexpectedResponse } from '../../lib/api'
+import { api, auth, errorMessage, isApiError, isNetworkError, isUnexpectedResponse, serverBase } from '../../lib/api'
 import { storage } from '../../lib/storage'
 import { completeLogin, enterLocalMode } from '../../lib/store'
 import type { AuthProviders } from '../../lib/types'
 import { Icon } from '../../components/Icon'
+import { onTablistKey } from '../../components/tabs'
 
 /** Official multicolor Google "G" mark. */
 export function GoogleMark() {
@@ -18,6 +19,7 @@ export function GoogleMark() {
 }
 
 type Tab = 'login' | 'register'
+const AUTH_TABS: readonly Tab[] = ['login', 'register']
 type Probe = 'idle' | 'checking' | 'ok' | 'offline' | 'unexpected'
 
 const PROBE_TEXT: Record<Probe, string> = {
@@ -48,7 +50,7 @@ function authFailure(e: unknown): string {
 
 export function AuthScreen() {
   const [tab, setTab] = useState<Tab>('login')
-  const [server, setServer] = useState(storage.getServerUrl())
+  const [server, setServer] = useState(() => storage.getServerUrl() || serverBase())
   const [editing, setEditing] = useState(false)
   const [providers, setProviders] = useState<AuthProviders | null>(null)
   const [probe, setProbe] = useState<Probe>('idle')
@@ -201,11 +203,11 @@ export function AuthScreen() {
           </div>
         </section>
 
-        <div className="cw-segments auth-tabs" role="tablist" aria-label="Acceso">
-          <button type="button" role="tab" aria-selected={tab === 'login'} onClick={() => setTab('login')}>
+        <div className="cw-segments auth-tabs" role="tablist" aria-label="Acceso" onKeyDown={(e) => onTablistKey(e, AUTH_TABS, tab, setTab)}>
+          <button type="button" role="tab" aria-selected={tab === 'login'} tabIndex={tab === 'login' ? 0 : -1} onClick={() => setTab('login')}>
             Iniciar sesión
           </button>
-          <button type="button" role="tab" aria-selected={tab === 'register'} onClick={() => setTab('register')}>
+          <button type="button" role="tab" aria-selected={tab === 'register'} tabIndex={tab === 'register' ? 0 : -1} onClick={() => setTab('register')}>
             Crear cuenta
           </button>
         </div>

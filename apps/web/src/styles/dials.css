@@ -80,7 +80,8 @@
 
 .cw-dial__stage {
   position: relative;
-  inline-size: clamp(264px, 100%, 336px);
+  /* Never wider than its container: below 264 px the ring shrinks instead of overflowing. */
+  inline-size: clamp(min(264px, 100%), 100%, 336px);
   aspect-ratio: 1;
   container-type: inline-size;
   border-radius: var(--cw-shape-xl-plus);

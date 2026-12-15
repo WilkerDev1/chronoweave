@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { api } from '../lib/api'
 import { renderMarkdown } from '../lib/markdown'
 import { storage } from '../lib/storage'
@@ -8,11 +8,15 @@ import { fmtClock, fmtDuration, fromLocalInput, toLocalInput } from '../lib/time
 import type { EntryKind, TimeEntry } from '../lib/types'
 import { AttachmentStrip } from '../features/journal/Attachments'
 import { AssignPicker, type Assignment } from './AssignPicker'
+import { dirtyAttr, useSheetDiscard } from './dirty'
 import { validateRange } from './dials/dialMath'
 import { TimeRangeField } from './dials/TimeRangeField'
 import { ErrorBoundary } from './ErrorBoundary'
 import { Icon } from './Icon'
 import { Sheet } from './Sheet'
+import { onTablistKey } from './tabs'
+
+const NOTES_TABS = ['write', 'preview'] as const
 
 export interface EditorDraft {
   start: number
@@ -82,6 +86,16 @@ function EditorForm({ entry, draft }: { entry?: TimeEntry; draft?: EditorDraft }
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [suggestions, setSuggestions] = useState<string[]>([])
+  const formRef = useRef<HTMLFormElement>(null)
+
+  // Dirty when any field differs from what the form opened with (the end of an active
+  // entry follows the clock and is not part of the draft).
+  const draftState = { description, assign, kind, start, end: active ? null : end, notes }
+  const [initial] = useState(() => draftState)
+  useSheetDiscard(formRef, () => {
+    storage.setDraft(draftKey, null)
+    storage.setDraft(descKey, null)
+  })
 
   // Preserve note drafts across navigation until saved.
   useEffect(() => {
@@ -149,7 +163,9 @@ function EditorForm({ entry, draft }: { entry?: TimeEntry; draft?: EditorDraft }
 
   return (
     <form
+      ref={formRef}
       className="editor"
+      data-dirty={dirtyAttr(draftState, initial)}
       onSubmit={(e) => {
         e.preventDefault()
         void save()
@@ -224,11 +240,11 @@ function EditorForm({ entry, draft }: { entry?: TimeEntry; draft?: EditorDraft }
           <span className="field-label" id="notes-label">
             Notas
           </span>
-          <div className="mini-tabs" role="tablist" aria-label="Modo de notas">
-            <button type="button" role="tab" aria-selected={notesTab === 'write'} onClick={() => setNotesTab('write')}>
+          <div className="mini-tabs" role="tablist" aria-label="Modo de notas" onKeyDown={(e) => onTablistKey(e, NOTES_TABS, notesTab, setNotesTab)}>
+            <button type="button" role="tab" aria-selected={notesTab === 'write'} tabIndex={notesTab === 'write' ? 0 : -1} onClick={() => setNotesTab('write')}>
               Escribir
             </button>
-            <button type="button" role="tab" aria-selected={notesTab === 'preview'} onClick={() => setNotesTab('preview')}>
+            <button type="button" role="tab" aria-selected={notesTab === 'preview'} tabIndex={notesTab === 'preview' ? 0 : -1} onClick={() => setNotesTab('preview')}>
               Vista previa
             </button>
           </div>

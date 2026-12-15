@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useLookup, type Lookup } from '../../lib/lookup'
 import { deleteGoal, refreshProgress, saveGoal, useApp } from '../../lib/store'
 import { fmtDateKey, fmtDuration, todayKey } from '../../lib/time'
@@ -6,6 +6,7 @@ import type { DurationFormat, Goal, GoalInput, GoalPeriod, GoalProgress, GoalSco
 import { EmptyState } from '../../components/EmptyState'
 import { Icon } from '../../components/Icon'
 import { Sheet } from '../../components/Sheet'
+import { dirtyAttr } from '../../components/dirty'
 import { GoalTargetField } from '../../components/dials/GoalTargetField'
 import { useCompact } from '../deck/useMedia'
 
@@ -314,6 +315,23 @@ function GoalForm({ editing, onClose, lk }: { editing: Goal | 'new' | null; onCl
     setEndDate(g?.end_date ?? todayKey(settings.timezone))
   }, [editing, g, settings.timezone])
 
+  // Baseline mirrors the effect above, so a freshly opened form is clean.
+  const initial = useMemo(() => {
+    const t = g?.target_seconds ?? 20 * 3600
+    return {
+      name: g?.name ?? '',
+      hours: Math.floor(t / 3600),
+      mins: Math.round((t % 3600) / 60),
+      period: g?.period ?? 'weekly',
+      scopeType: g?.scope.type ?? 'all',
+      scopeId: g && g.scope.type !== 'all' ? g.scope.id : '',
+      startDate: g?.start_date ?? todayKey(settings.timezone),
+      endDate: g?.end_date ?? todayKey(settings.timezone),
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editing, g, settings.timezone])
+  const dirty = dirtyAttr({ name, hours, mins, period, scopeType, scopeId, startDate, endDate }, initial)
+
   const submit = async () => {
     const target = hours * 3600 + mins * 60
     if (!name.trim()) return setError('Ponle un nombre al objetivo.')
@@ -388,6 +406,7 @@ function GoalForm({ editing, onClose, lk }: { editing: Goal | 'new' | null; onCl
     >
       <form
         className="form-stack"
+        data-dirty={dirty}
         onSubmit={(e) => {
           e.preventDefault()
           void submit()

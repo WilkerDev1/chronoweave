@@ -68,6 +68,12 @@ export function focusRemaining(intent: FocusIntention, elapsed: number): number 
 
 function tick() {
   const s = getState()
+  // Signed out (or local data reset to the auth screen): intentions belong to the old
+  // session. Drop map and storage; emit() then stops this watcher.
+  if (s.phase === 'auth') {
+    if (Object.keys(map).length) emit({})
+    return
+  }
   if (s.phase !== 'ready') return
   const active = new Map(s.timers.map((t) => [t.id, t]))
   let changed = false

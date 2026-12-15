@@ -1,0 +1,954 @@
+[
+  {
+    "name": "[3] 390-light normal text: five destinations, no Más",
+    "ok": true,
+    "detail": {
+      "items": [
+        ", 2 activos",
+        "Agenda",
+        "Bitácora",
+        "Metas",
+        "Reportes"
+      ],
+      "cols": "78px 78px 78px 78px 78px",
+      "overflow": false
+    }
+  },
+  {
+    "name": "[3] 390-light labels not clipped",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "[4] 390-light Deck initial: no control under the FAB",
+    "ok": true,
+    "detail": {
+      "fab": {
+        "yield": "dock",
+        "x": 194,
+        "y": 8,
+        "w": 48,
+        "h": 48,
+        "vis": "visible"
+      },
+      "under": []
+    }
+  },
+  {
+    "name": "[4] 390-light Deck initial: docked FAB clear of top-bar controls",
+    "ok": true,
+    "detail": []
+  },
+  {
+    "name": "[4] 390-light FAB keeps its accessible name",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "[4] 390-light end of Deck: FAB floats again with nothing under it",
+    "ok": true,
+    "detail": {
+      "fab": {
+        "yield": "",
+        "x": 263,
+        "y": 692,
+        "w": 111,
+        "h": 56,
+        "vis": "visible"
+      },
+      "under": []
+    }
+  },
+  {
+    "name": "[2] 390-light clean composer closes on Escape",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "[5] 390-light Registro: both dial handles inside the sheet body",
+    "ok": true,
+    "detail": {
+      "body": [
+        168,
+        759
+      ],
+      "handles": [
+        [
+          703,
+          747
+        ],
+        [
+          647,
+          691
+        ]
+      ],
+      "stage": [
+        423,
+        759,
+        336
+      ],
+      "mode": "visual"
+    }
+  },
+  {
+    "name": "[2] 390-light modality change marks the composer dirty",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "[2] 390-light dirty composer: Escape keeps it open and shows the guard",
+    "ok": true,
+    "detail": {
+      "open": true,
+      "guard": true
+    }
+  },
+  {
+    "name": "[2] 390-light dirty composer: second Escape still guarded (not force-closed)",
+    "ok": true,
+    "detail": {
+      "open": true,
+      "guard": true
+    }
+  },
+  {
+    "name": "[2] 390-light dirty composer: backdrop press keeps it open and shows the guard",
+    "ok": true,
+    "detail": {
+      "open": true,
+      "guard": true
+    }
+  },
+  {
+    "name": "[2] 390-light guard “Descartar cambios” closes the sheet",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "[4] 390-light Goals initial: no control under the FAB",
+    "ok": true,
+    "detail": {
+      "fab": {
+        "yield": "dock",
+        "x": 194,
+        "y": 8,
+        "w": 48,
+        "h": 48,
+        "vis": "visible"
+      },
+      "under": []
+    }
+  },
+  {
+    "name": "[2] 390-light GoalForm period change guarded on Escape",
+    "ok": true,
+    "detail": {
+      "open": true,
+      "guard": true
+    }
+  },
+  {
+    "name": "[2] 390-light GoalForm reverted to initial closes on Escape",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "[3] 390-light-text200 200% text: trailing destinations move to Más, nothing clipped",
+    "ok": true,
+    "detail": {
+      "items": [
+        ", 2 activos",
+        "Agenda",
+        "Bitácora",
+        "Más"
+      ],
+      "clipped": [],
+      "barOverflow": false
+    }
+  },
+  {
+    "name": "[3] 390-light-text200 Más opens a labelled sheet with the overflow",
+    "ok": true,
+    "detail": {
+      "title": "Más secciones",
+      "links": [
+        "flag\nMetas",
+        "insights\nReportes"
+      ]
+    }
+  },
+  {
+    "name": "[3] 390-light-text200 overflowed current route marks Más as selected",
+    "ok": true,
+    "detail": {
+      "hash": "#/reportes",
+      "current": "true",
+      "sr": "more_horiz\nMás\n, sección actual: Reportes"
+    }
+  },
+  {
+    "name": "[3] 390-dark normal text: five destinations, no Más",
+    "ok": true,
+    "detail": {
+      "items": [
+        ", 2 activos",
+        "Agenda",
+        "Bitácora",
+        "Metas",
+        "Reportes"
+      ],
+      "cols": "78px 78px 78px 78px 78px",
+      "overflow": false
+    }
+  },
+  {
+    "name": "[3] 390-dark labels not clipped",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "[4] 390-dark Deck initial: no control under the FAB",
+    "ok": true,
+    "detail": {
+      "fab": {
+        "yield": "dock",
+        "x": 194,
+        "y": 8,
+        "w": 48,
+        "h": 48,
+        "vis": "visible"
+      },
+      "under": []
+    }
+  },
+  {
+    "name": "[4] 390-dark Deck initial: docked FAB clear of top-bar controls",
+    "ok": true,
+    "detail": []
+  },
+  {
+    "name": "[4] 390-dark FAB keeps its accessible name",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "[4] 390-dark end of Deck: FAB floats again with nothing under it",
+    "ok": true,
+    "detail": {
+      "fab": {
+        "yield": "",
+        "x": 263,
+        "y": 692,
+        "w": 111,
+        "h": 56,
+        "vis": "visible"
+      },
+      "under": []
+    }
+  },
+  {
+    "name": "[2] 390-dark clean composer closes on Escape",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "[5] 390-dark Registro: both dial handles inside the sheet body",
+    "ok": true,
+    "detail": {
+      "body": [
+        168,
+        759
+      ],
+      "handles": [
+        [
+          703,
+          747
+        ],
+        [
+          647,
+          691
+        ]
+      ],
+      "stage": [
+        423,
+        759,
+        336
+      ],
+      "mode": "visual"
+    }
+  },
+  {
+    "name": "[2] 390-dark modality change marks the composer dirty",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "[2] 390-dark dirty composer: Escape keeps it open and shows the guard",
+    "ok": true,
+    "detail": {
+      "open": true,
+      "guard": true
+    }
+  },
+  {
+    "name": "[2] 390-dark dirty composer: second Escape still guarded (not force-closed)",
+    "ok": true,
+    "detail": {
+      "open": true,
+      "guard": true
+    }
+  },
+  {
+    "name": "[2] 390-dark dirty composer: backdrop press keeps it open and shows the guard",
+    "ok": true,
+    "detail": {
+      "open": true,
+      "guard": true
+    }
+  },
+  {
+    "name": "[2] 390-dark guard “Descartar cambios” closes the sheet",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "[4] 390-dark Goals initial: no control under the FAB",
+    "ok": true,
+    "detail": {
+      "fab": {
+        "yield": "dock",
+        "x": 194,
+        "y": 8,
+        "w": 48,
+        "h": 48,
+        "vis": "visible"
+      },
+      "under": []
+    }
+  },
+  {
+    "name": "[2] 390-dark GoalForm period change guarded on Escape",
+    "ok": true,
+    "detail": {
+      "open": true,
+      "guard": true
+    }
+  },
+  {
+    "name": "[2] 390-dark GoalForm reverted to initial closes on Escape",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "[3] 390-dark-text200 200% text: trailing destinations move to Más, nothing clipped",
+    "ok": true,
+    "detail": {
+      "items": [
+        ", 2 activos",
+        "Agenda",
+        "Bitácora",
+        "Más"
+      ],
+      "clipped": [],
+      "barOverflow": false
+    }
+  },
+  {
+    "name": "[3] 390-dark-text200 Más opens a labelled sheet with the overflow",
+    "ok": true,
+    "detail": {
+      "title": "Más secciones",
+      "links": [
+        "flag\nMetas",
+        "insights\nReportes"
+      ]
+    }
+  },
+  {
+    "name": "[3] 390-dark-text200 overflowed current route marks Más as selected",
+    "ok": true,
+    "detail": {
+      "hash": "#/reportes",
+      "current": "true",
+      "sr": "more_horiz\nMás\n, sección actual: Reportes"
+    }
+  },
+  {
+    "name": "[3] 320-light normal text: five destinations, no Más",
+    "ok": true,
+    "detail": {
+      "items": [
+        ", 2 activos",
+        "Agenda",
+        "Bitácora",
+        "Metas",
+        "Reportes"
+      ],
+      "cols": "64px 64px 64px 64px 64px",
+      "overflow": false
+    }
+  },
+  {
+    "name": "[3] 320-light labels not clipped",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "[4] 320-light Deck initial: no control under the FAB",
+    "ok": true,
+    "detail": {
+      "fab": {
+        "yield": "",
+        "x": 248,
+        "y": 488,
+        "w": 56,
+        "h": 56,
+        "vis": "visible"
+      },
+      "under": []
+    }
+  },
+  {
+    "name": "[4] 320-light Deck initial: docked FAB clear of top-bar controls",
+    "ok": true,
+    "detail": []
+  },
+  {
+    "name": "[4] 320-light FAB keeps its accessible name",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "[4] 320-light end of Deck: FAB floats again with nothing under it",
+    "ok": true,
+    "detail": {
+      "fab": {
+        "yield": "",
+        "x": 248,
+        "y": 488,
+        "w": 56,
+        "h": 56,
+        "vis": "visible"
+      },
+      "under": []
+    }
+  },
+  {
+    "name": "[2] 320-light clean composer closes on Escape",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "[5] 320-light Registro: both dial handles inside the sheet body",
+    "ok": true,
+    "detail": {
+      "body": [
+        148,
+        555
+      ],
+      "handles": [
+        [
+          499,
+          543
+        ],
+        [
+          446,
+          490
+        ]
+      ],
+      "stage": [
+        267,
+        555,
+        288
+      ],
+      "mode": "visual"
+    }
+  },
+  {
+    "name": "[2] 320-light modality change marks the composer dirty",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "[2] 320-light dirty composer: Escape keeps it open and shows the guard",
+    "ok": true,
+    "detail": {
+      "open": true,
+      "guard": true
+    }
+  },
+  {
+    "name": "[2] 320-light dirty composer: second Escape still guarded (not force-closed)",
+    "ok": true,
+    "detail": {
+      "open": true,
+      "guard": true
+    }
+  },
+  {
+    "name": "[2] 320-light dirty composer: backdrop press keeps it open and shows the guard",
+    "ok": true,
+    "detail": {
+      "open": true,
+      "guard": true
+    }
+  },
+  {
+    "name": "[2] 320-light guard “Descartar cambios” closes the sheet",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "[4] 320-light Goals initial: no control under the FAB",
+    "ok": true,
+    "detail": {
+      "fab": {
+        "yield": "dock",
+        "x": 172,
+        "y": 8,
+        "w": 48,
+        "h": 48,
+        "vis": "visible"
+      },
+      "under": []
+    }
+  },
+  {
+    "name": "[2] 320-light GoalForm period change guarded on Escape",
+    "ok": true,
+    "detail": {
+      "open": true,
+      "guard": true
+    }
+  },
+  {
+    "name": "[2] 320-light GoalForm reverted to initial closes on Escape",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "[3] 320-light-text200 200% text: trailing destinations move to Más, nothing clipped",
+    "ok": true,
+    "detail": {
+      "items": [
+        ", 2 activos",
+        "Agenda",
+        "Más"
+      ],
+      "clipped": [],
+      "barOverflow": false
+    }
+  },
+  {
+    "name": "[3] 320-light-text200 Más opens a labelled sheet with the overflow",
+    "ok": true,
+    "detail": {
+      "title": "Más secciones",
+      "links": [
+        "menu_book\nBitácora",
+        "flag\nMetas",
+        "insights\nReportes"
+      ]
+    }
+  },
+  {
+    "name": "[3] 320-light-text200 overflowed current route marks Más as selected",
+    "ok": true,
+    "detail": {
+      "hash": "#/reportes",
+      "current": "true",
+      "sr": "more_horiz\nMás\n, sección actual: Reportes"
+    }
+  },
+  {
+    "name": "[3] 320-dark normal text: five destinations, no Más",
+    "ok": true,
+    "detail": {
+      "items": [
+        ", 2 activos",
+        "Agenda",
+        "Bitácora",
+        "Metas",
+        "Reportes"
+      ],
+      "cols": "64px 64px 64px 64px 64px",
+      "overflow": false
+    }
+  },
+  {
+    "name": "[3] 320-dark labels not clipped",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "[4] 320-dark Deck initial: no control under the FAB",
+    "ok": true,
+    "detail": {
+      "fab": {
+        "yield": "",
+        "x": 248,
+        "y": 488,
+        "w": 56,
+        "h": 56,
+        "vis": "visible"
+      },
+      "under": []
+    }
+  },
+  {
+    "name": "[4] 320-dark Deck initial: docked FAB clear of top-bar controls",
+    "ok": true,
+    "detail": []
+  },
+  {
+    "name": "[4] 320-dark FAB keeps its accessible name",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "[4] 320-dark end of Deck: FAB floats again with nothing under it",
+    "ok": true,
+    "detail": {
+      "fab": {
+        "yield": "",
+        "x": 248,
+        "y": 488,
+        "w": 56,
+        "h": 56,
+        "vis": "visible"
+      },
+      "under": []
+    }
+  },
+  {
+    "name": "[2] 320-dark clean composer closes on Escape",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "[5] 320-dark Registro: both dial handles inside the sheet body",
+    "ok": true,
+    "detail": {
+      "body": [
+        148,
+        555
+      ],
+      "handles": [
+        [
+          499,
+          543
+        ],
+        [
+          446,
+          490
+        ]
+      ],
+      "stage": [
+        267,
+        555,
+        288
+      ],
+      "mode": "visual"
+    }
+  },
+  {
+    "name": "[2] 320-dark modality change marks the composer dirty",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "[2] 320-dark dirty composer: Escape keeps it open and shows the guard",
+    "ok": true,
+    "detail": {
+      "open": true,
+      "guard": true
+    }
+  },
+  {
+    "name": "[2] 320-dark dirty composer: second Escape still guarded (not force-closed)",
+    "ok": true,
+    "detail": {
+      "open": true,
+      "guard": true
+    }
+  },
+  {
+    "name": "[2] 320-dark dirty composer: backdrop press keeps it open and shows the guard",
+    "ok": true,
+    "detail": {
+      "open": true,
+      "guard": true
+    }
+  },
+  {
+    "name": "[2] 320-dark guard “Descartar cambios” closes the sheet",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "[4] 320-dark Goals initial: no control under the FAB",
+    "ok": true,
+    "detail": {
+      "fab": {
+        "yield": "dock",
+        "x": 172,
+        "y": 8,
+        "w": 48,
+        "h": 48,
+        "vis": "visible"
+      },
+      "under": []
+    }
+  },
+  {
+    "name": "[2] 320-dark GoalForm period change guarded on Escape",
+    "ok": true,
+    "detail": {
+      "open": true,
+      "guard": true
+    }
+  },
+  {
+    "name": "[2] 320-dark GoalForm reverted to initial closes on Escape",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "[3] 320-dark-text200 200% text: trailing destinations move to Más, nothing clipped",
+    "ok": true,
+    "detail": {
+      "items": [
+        ", 2 activos",
+        "Agenda",
+        "Más"
+      ],
+      "clipped": [],
+      "barOverflow": false
+    }
+  },
+  {
+    "name": "[3] 320-dark-text200 Más opens a labelled sheet with the overflow",
+    "ok": true,
+    "detail": {
+      "title": "Más secciones",
+      "links": [
+        "menu_book\nBitácora",
+        "flag\nMetas",
+        "insights\nReportes"
+      ]
+    }
+  },
+  {
+    "name": "[3] 320-dark-text200 overflowed current route marks Más as selected",
+    "ok": true,
+    "detail": {
+      "hash": "#/reportes",
+      "current": "true",
+      "sr": "more_horiz\nMás\n, sección actual: Reportes"
+    }
+  },
+  {
+    "name": "[3] 390 bar settles (no measure/re-render loop)",
+    "ok": true,
+    "detail": "0 mutations in 2 s"
+  },
+  {
+    "name": "[11] dial at 264 px: offset handle does not cover numerals",
+    "ok": true,
+    "detail": {
+      "side": 264,
+      "offset": true,
+      "collisions": 0
+    }
+  },
+  {
+    "name": "[8] inverted range: aria-valuenow within [min,max] for both handles",
+    "ok": true,
+    "detail": [
+      {
+        "n": "Inicio",
+        "now": 792,
+        "min": -19488,
+        "max": 792
+      },
+      {
+        "n": "Fin",
+        "now": 672,
+        "min": 672,
+        "max": 20952
+      }
+    ]
+  },
+  {
+    "name": "[8] first ArrowDown on inverted start moves by 1 min (no jump)",
+    "ok": true,
+    "detail": {
+      "before": 792,
+      "after": 791
+    }
+  },
+  {
+    "name": "[1] QuickStart Registrar with invalid range is blocked by validateRange",
+    "ok": true,
+    "detail": {
+      "err": "El fin debe ser posterior al inicio.",
+      "count": 26,
+      "count2": 26
+    }
+  },
+  {
+    "name": "[9] short blocks render at true height (3 px min)",
+    "ok": true,
+    "detail": [
+      {
+        "l": "Llamada breve",
+        "h": 4,
+        "w": 55,
+        "left": "calc(66.6667% + 1px)",
+        "micro": "true"
+      },
+      {
+        "l": "Nota rápida",
+        "h": 11,
+        "w": 55,
+        "left": "calc(66.6667% + 1px)",
+        "micro": "true"
+      },
+      {
+        "l": "Bloque normal",
+        "h": 64,
+        "w": 55,
+        "left": "calc(33.3333% + 1px)"
+      }
+    ]
+  },
+  {
+    "name": "[9] short blocks keep a ≥48 px agenda row",
+    "ok": true,
+    "detail": [
+      {
+        "t": "Llamada breve",
+        "h": 48
+      },
+      {
+        "t": "Nota rápida",
+        "h": 48
+      }
+    ]
+  },
+  {
+    "name": "[9] drag still moves a normal block (+60 min)",
+    "ok": true,
+    "detail": {
+      "startBefore": "2026-12-15T17:00:00.000Z",
+      "startAfter": "2026-12-15T18:00:00.000Z"
+    }
+  },
+  {
+    "name": "[9] resize still changes the end of a normal block (+15 min)",
+    "ok": true,
+    "detail": {
+      "endBefore": "2026-12-15T19:00:00.000Z",
+      "endAfter": "2026-12-15T19:15:00.000Z"
+    }
+  },
+  {
+    "name": "[10] auth tabs roving tabIndex",
+    "ok": true,
+    "detail": [
+      [
+        "Iniciar sesión",
+        "true",
+        0,
+        false
+      ],
+      [
+        "Crear cuenta",
+        "false",
+        -1,
+        false
+      ]
+    ]
+  },
+  {
+    "name": "[10] auth ArrowRight selects and focuses “Crear cuenta”",
+    "ok": true,
+    "detail": [
+      [
+        "Iniciar sesión",
+        "false",
+        -1,
+        false
+      ],
+      [
+        "Crear cuenta",
+        "true",
+        0,
+        true
+      ]
+    ]
+  },
+  {
+    "name": "[10] auth Home returns to the first tab",
+    "ok": true,
+    "detail": [
+      [
+        "Iniciar sesión",
+        "true",
+        0,
+        true
+      ],
+      [
+        "Crear cuenta",
+        "false",
+        -1,
+        false
+      ]
+    ]
+  },
+  {
+    "name": "[10] auth End jumps to the last tab",
+    "ok": true,
+    "detail": [
+      [
+        "Iniciar sesión",
+        "false",
+        -1,
+        false
+      ],
+      [
+        "Crear cuenta",
+        "true",
+        0,
+        true
+      ]
+    ]
+  },
+  {
+    "name": "[10] editor notes ArrowLeft wraps to “Vista previa” with roving tabIndex",
+    "ok": true,
+    "detail": [
+      [
+        "Escribir",
+        "false",
+        -1,
+        false
+      ],
+      [
+        "Vista previa",
+        "true",
+        0,
+        true
+      ]
+    ]
+  },
+  {
+    "name": "[2] EntryEditor kind change is dirty and guarded on Escape",
+    "ok": true,
+    "detail": {
+      "open": true,
+      "guard": true,
+      "dirty": "true"
+    }
+  }
+]

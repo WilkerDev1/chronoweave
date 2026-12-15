@@ -171,7 +171,7 @@ code { font-family: var(--cw-font-mono); font-size: .9em; background: var(--cw-s
   position: absolute; inset-inline-end: 0; inset-block-start: calc(100% + 8px); z-index: 50;
   inline-size: max-content; min-inline-size: 240px; max-inline-size: min(340px, calc(100vw - 16px));
   padding: 8px; border-radius: var(--cw-shape-lg); background: var(--cw-surface-container-high); color: var(--cw-on-surface);
-  box-shadow: 0 6px 20px rgb(0 0 0 / 18%);
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--cw-shadow) 18%, transparent);
 }
 @media (width < 600px) {
   .popover, .menu.popover {
@@ -205,7 +205,7 @@ code { font-family: var(--cw-font-mono); font-size: .9em; background: var(--cw-s
   position: absolute; inset-inline-end: 0; inset-block-start: calc(100% + 8px); z-index: 50;
   min-inline-size: 240px; padding: 8px; display: grid; gap: 2px;
   border-radius: var(--cw-shape-lg); background: var(--cw-surface-container-high); color: var(--cw-on-surface);
-  box-shadow: 0 6px 20px rgb(0 0 0 / 18%);
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--cw-shadow) 18%, transparent);
 }
 .menu-head { display: grid; padding: 8px 12px 12px; border-block-end: 1px solid var(--cw-outline-variant); margin-block-end: 4px; overflow-wrap: anywhere; }
 .menu > button {
@@ -224,7 +224,7 @@ code { font-family: var(--cw-font-mono); font-size: .9em; background: var(--cw-s
    a sibling .nav-indicator pill (icon + badge) and .nav-label. Only the current
    indicator is tonal. Selectors outrank the shared .cw-rail/.cw-bar link styles
    in m3-expressive.css without touching .cw-segments. */
-.shell .shell-nav > a.nav-item {
+.shell .shell-nav > .nav-item {
   position: relative; flex: none; display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
   gap: 4px; min-inline-size: 0; min-block-size: 0; margin: 0; padding: 12px 0 16px;
   border: 0; border-radius: 0; background: transparent; color: var(--cw-on-surface-variant);
@@ -232,23 +232,24 @@ code { font-family: var(--cw-font-mono); font-size: .9em; background: var(--cw-s
   overflow-wrap: normal; hyphens: manual; cursor: pointer; -webkit-tap-highlight-color: transparent;
   transition: color var(--cw-effect-fast);
 }
-.shell .shell-nav > a.nav-item[aria-current="page"] { background: transparent; border: 0; border-radius: 0; color: var(--cw-on-surface); }
-.shell .shell-nav > a.nav-item:focus-visible { outline-offset: -4px; box-shadow: none; border-radius: var(--cw-shape-lg); }
+.shell .shell-nav > button.nav-item { inline-size: 100%; font: var(--cw-type-label-medium); appearance: none; }
+.shell .shell-nav > .nav-item:is([aria-current="page"], [data-current="true"]) { background: transparent; border: 0; border-radius: 0; color: var(--cw-on-surface); }
+.shell .shell-nav > .nav-item:focus-visible { outline-offset: -4px; box-shadow: none; border-radius: var(--cw-shape-lg); }
 .nav-indicator {
   position: relative; display: grid; place-items: center; flex: none;
   inline-size: 64px; block-size: 32px; border-radius: var(--cw-shape-full);
   color: var(--cw-on-surface-variant);
   transition: background-color var(--cw-effect-fast), color var(--cw-effect-fast);
 }
-.shell-nav > a.nav-item[aria-current="page"] .nav-indicator { background: var(--cw-secondary-container); color: var(--cw-on-secondary-container); }
-.shell-nav > a.nav-item:active .nav-indicator { background: var(--cw-surface-container-highest); }
-.shell-nav > a.nav-item[aria-current="page"]:active .nav-indicator { background: var(--cw-secondary-container); }
+.shell-nav > .nav-item:is([aria-current="page"], [data-current="true"]) .nav-indicator { background: var(--cw-secondary-container); color: var(--cw-on-secondary-container); }
+.shell-nav > .nav-item:active .nav-indicator { background: var(--cw-surface-container-highest); }
+.shell-nav > .nav-item:is([aria-current="page"], [data-current="true"]):active .nav-indicator { background: var(--cw-secondary-container); }
 @media (hover: hover) and (pointer: fine) {
-  .shell-nav > a.nav-item:hover .nav-indicator { background: var(--cw-surface-container-highest); color: var(--cw-on-surface); }
-  .shell-nav > a.nav-item[aria-current="page"]:hover .nav-indicator { background: var(--cw-secondary-container); color: var(--cw-on-secondary-container); }
+  .shell-nav > .nav-item:hover .nav-indicator { background: var(--cw-surface-container-highest); color: var(--cw-on-surface); }
+  .shell-nav > .nav-item:is([aria-current="page"], [data-current="true"]):hover .nav-indicator { background: var(--cw-secondary-container); color: var(--cw-on-secondary-container); }
 }
 .nav-label { display: block; max-inline-size: 100%; font: var(--cw-type-label-medium); white-space: normal; overflow-wrap: normal; }
-.shell-nav > a.nav-item[aria-current="page"] .nav-label { font-weight: 750; }
+.shell-nav > .nav-item:is([aria-current="page"], [data-current="true"]) .nav-label { font-weight: 750; }
 /* Badge sits top-right of the indicator, clear of the 24px glyph. */
 .nav-badge {
   position: absolute; inset-block-start: 1px; inset-inline-start: calc(50% + 13px);
@@ -257,6 +258,25 @@ code { font-family: var(--cw-font-mono); font-size: .9em; background: var(--cw-s
   font: var(--cw-type-label-small); line-height: 16px; white-space: nowrap; pointer-events: none;
 }
 
+/* Invisible copy of the bar labels at the selected weight: measures what fits (App useBarFit). */
+.nav-probe {
+  position: absolute; inset-block-start: 0; inset-inline-start: 0; z-index: -1;
+  /* Zero-sized and clipped: the labels keep their natural width but add no scrollable overflow. */
+  inline-size: 0; block-size: 0; overflow: hidden;
+  display: flex; gap: 0; visibility: hidden; pointer-events: none; white-space: nowrap;
+}
+.nav-probe > .nav-label { flex: none; max-inline-size: none; font-weight: 750; white-space: nowrap; }
+/* "Más" sheet: the destinations that did not fit in the bar. */
+.nav-more-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.nav-more-list a {
+  display: flex; align-items: center; gap: 16px; min-block-size: 56px; padding: 0 16px;
+  border-radius: var(--cw-shape-xl); color: var(--cw-on-surface); text-decoration: none; font: var(--cw-type-label-large);
+  transition: background-color var(--cw-effect-fast);
+}
+.nav-more-list a:hover { background: var(--cw-surface-container-highest); }
+.nav-more-list a[aria-current="page"] { background: var(--cw-secondary-container); color: var(--cw-on-secondary-container); }
+.nav-more-list .nav-more-check { margin-inline-start: auto; }
+
 @media (width < 600px) {
   .shell .shell-bar.cw-bar {
     position: relative; z-index: 30; flex: none;
@@ -264,7 +284,7 @@ code { font-family: var(--cw-font-mono); font-size: .9em; background: var(--cw-s
     min-block-size: var(--cw-nav-height); padding: 0 0 env(safe-area-inset-bottom, 0px);
     background: var(--cw-surface-container);
   }
-  .shell .shell-bar > a.nav-item { min-block-size: 80px; }
+  .shell .shell-bar > .nav-item { min-block-size: 80px; }
 }
 @media (width >= 600px) {
   .shell .shell-rail.cw-rail {
@@ -274,7 +294,7 @@ code { font-family: var(--cw-font-mono); font-size: .9em; background: var(--cw-s
     padding: calc(8px + env(safe-area-inset-top, 0px)) 8px calc(16px + env(safe-area-inset-bottom, 0px));
     background: var(--cw-surface-container);
   }
-  .shell .shell-rail > a.nav-item { inline-size: 72px; min-block-size: 72px; padding: 8px 0; justify-content: center; }
+  .shell .shell-rail > .nav-item { inline-size: 72px; min-block-size: 72px; padding: 8px 0; justify-content: center; }
   .shell .shell-rail .nav-indicator { inline-size: 56px; }
   .shell .shell-rail .nav-badge { inset-inline-start: calc(50% + 12px); }
   .shell-body { grid-column: 2; grid-row: 1; }
@@ -289,7 +309,7 @@ code { font-family: var(--cw-font-mono); font-size: .9em; background: var(--cw-s
     flex: none; position: relative; z-index: 29; display: flex; align-items: center; gap: 4px;
     block-size: 56px; margin: 12px 16px; padding: 0 4px 0 16px; overflow: hidden;
     border-radius: var(--cw-shape-full); background: var(--cw-primary-container); color: var(--cw-on-primary-container);
-    box-shadow: 0 2px 8px rgb(0 0 0 / 16%);
+    box-shadow: 0 2px 8px color-mix(in srgb, var(--cw-shadow) 16%, transparent);
   }
 }
 .live-dock[data-state="paused"] { background: var(--cw-tertiary-container); color: var(--cw-on-tertiary-container); }
@@ -317,10 +337,10 @@ code { font-family: var(--cw-font-mono); font-size: .9em; background: var(--cw-s
   block-size: 56px; min-inline-size: 56px; max-inline-size: calc(100vw - 32px); padding: 0 20px 0 16px;
   border: 0; border-radius: var(--cw-shape-lg); background: var(--cw-primary-container); color: var(--cw-on-primary-container);
   font: var(--cw-type-label-large); white-space: nowrap; cursor: pointer;
-  box-shadow: 0 3px 8px rgb(0 0 0 / 20%);
-  transition: border-radius var(--cw-spatial), transform var(--cw-spatial-fast), background-color var(--cw-effect-fast), box-shadow var(--cw-effect);
+  box-shadow: 0 3px 8px color-mix(in srgb, var(--cw-shadow) 20%, transparent);
+  transition: border-radius var(--cw-spatial), transform var(--cw-spatial-fast), background-color var(--cw-effect-fast), box-shadow var(--cw-effect), opacity var(--cw-effect);
 }
-.cw-fab:hover { box-shadow: 0 6px 14px rgb(0 0 0 / 22%); }
+.cw-fab:hover { box-shadow: 0 6px 14px color-mix(in srgb, var(--cw-shadow) 22%, transparent); }
 .cw-fab:active { transform: scale(.97); border-radius: var(--cw-shape-md); }
 .cw-fab:disabled { cursor: not-allowed; background: var(--cw-surface-container-highest); color: var(--cw-on-surface-variant); box-shadow: none; }
 @media (width >= 600px) { .cw-fab { inset-inline-end: var(--gutter); } }
@@ -329,6 +349,22 @@ code { font-family: var(--cw-font-mono); font-size: .9em; background: var(--cw-s
   .cw-fab { padding: 0; inline-size: 56px; }
   .cw-fab > :not(.cw-icon), .cw-fab .cw-fab-label { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 }
+/* The FAB never rests on a control (App useFabYield). The ghost shares its resting
+   geometry for hit-testing; a FAB that would cover content docks into the top app bar
+   as a 48px action in the slot .topbar-actions reserves, its label kept for assistive tech. */
+.cw-fab-ghost {
+  position: fixed; inset-inline-end: 16px; inset-block-end: var(--cw-fab-bottom, calc(16px + env(safe-area-inset-bottom, 0px)));
+  block-size: 56px; visibility: hidden; pointer-events: none;
+}
+@media (width >= 600px) { .cw-fab-ghost { inset-inline-end: var(--gutter); } }
+.cw-fab[data-yield="dock"] {
+  inset-block-start: var(--fab-dock-top, 8px); inset-block-end: auto; inset-inline-end: var(--fab-dock-end, 160px);
+  z-index: 26; inline-size: 48px; min-inline-size: 48px; block-size: 48px; padding: 0;
+  border-radius: var(--cw-shape-md); box-shadow: none;
+}
+.cw-fab[data-yield="dock"]:hover { box-shadow: none; }
+.cw-fab[data-yield="dock"] > :not(.cw-icon) { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.shell:has(.shell-main .cw-fab[data-yield="dock"]) .topbar-actions { padding-inline-start: 52px; }
 /* Modals own the screen: hide floating chrome behind an open sheet. */
 body:has(dialog[open]) :is(.cw-fab, .live-dock) { visibility: hidden; }
 
@@ -460,10 +496,15 @@ select.input { cursor: pointer; }
 }
 .sheet-head h2 { font: var(--cw-type-headline-small); min-inline-size: 0; overflow-wrap: anywhere; }
 .sheet-guard {
-  flex: none; display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 8px; align-items: start;
-  margin: 0 24px 8px; padding: 8px 12px; border-radius: var(--cw-shape-md);
+  flex: none; display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 4px 8px; align-items: center;
+  margin: 0 24px 8px; padding: 8px 8px 4px 12px; border-radius: var(--cw-shape-md);
   background: var(--cw-tertiary-container); color: var(--cw-on-tertiary-container); font: var(--cw-type-body-medium);
 }
+.sheet-guard-text { min-inline-size: 0; font-weight: 600; }
+.sheet-guard-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 8px; }
+.sheet-guard .text-btn { color: var(--cw-on-tertiary-container); }
+.sheet-guard .text-btn:hover { background: color-mix(in srgb, var(--cw-on-tertiary-container) 10%, transparent); }
+.sheet-guard .text-btn--danger { color: var(--cw-error); }
 .sheet-body {
   flex: 1 1 auto; min-block-size: 0; overflow-y: auto; overscroll-behavior: contain;
   display: grid; align-content: start; gap: 16px; padding: 8px 24px 24px;
@@ -513,7 +554,7 @@ select.input { cursor: pointer; }
   pointer-events: auto; display: flex; align-items: center; gap: 4px; min-block-size: 48px;
   inline-size: min(100%, 560px); padding: 4px 4px 4px 16px; border-radius: var(--cw-shape-sm);
   background: var(--cw-inverse-surface); color: var(--cw-inverse-on-surface); font: var(--cw-type-body-medium);
-  box-shadow: 0 4px 12px rgb(0 0 0 / 22%);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--cw-shadow) 22%, transparent);
 }
 .snackbar-text { flex: 1 1 auto; min-inline-size: 0; padding-block: 10px; overflow-wrap: anywhere; }
 .snackbar[data-tone="error"] { border-inline-start: 4px solid var(--cw-error-container); }
@@ -694,13 +735,14 @@ select.input { cursor: pointer; }
 }
 .cal-block[data-active="true"] { cursor: pointer; border-block-end-style: dashed !important; }
 .cal-block[data-dragging="true"] {
-  z-index: 3; cursor: grabbing; transition: none; box-shadow: 0 8px 20px rgb(0 0 0 / 28%);
+  z-index: 3; cursor: grabbing; transition: none; box-shadow: 0 8px 20px color-mix(in srgb, var(--cw-shadow) 28%, transparent);
   outline: 2px solid var(--cw-on-surface); outline-offset: 1px;
 }
 .cal-block[data-short="true"] { padding-block: 0; flex-direction: row; align-items: center; }
-/* Entries shorter than the 24px hit area render as a compact pill showing their true length. */
-.cal-block[data-micro="true"] { min-block-size: 24px; border-radius: var(--cw-shape-full) !important; padding-inline: 8px; }
-.cal-block[data-micro="true"] .cal-handle { display: none; }
+/* Entries shorter than 24px keep their true height (3px minimum paint): a plain sliver at the
+   real instant, no label or handles. Their adjacent agenda row is the accessible target. */
+.cal-block[data-micro="true"] { padding: 0; border-radius: var(--cw-shape-xs) !important; }
+.cal-block[data-micro="true"] > * { display: none; }
 .cal-block-dur { margin-inline-start: 4px; font: var(--cw-type-label-small); font-variant-numeric: tabular-nums; opacity: 0.85; }
 .cal-block-title { display: flex; align-items: center; gap: 4px; font: var(--cw-type-label-medium); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .cal-block-time, .cal-block-att { font: var(--cw-type-label-small); display: inline-flex; gap: 2px; align-items: center; }

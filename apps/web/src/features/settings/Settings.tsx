@@ -7,6 +7,7 @@ import { fmtDuration, fmtTime, dayKey, fmtDateKey, listTimeZones, relativeTime, 
 import { browserTimeZone, type ThemeMode, type TimeEntry, type UserSettings } from '../../lib/types'
 import { Icon } from '../../components/Icon'
 import { Sheet } from '../../components/Sheet'
+import { dirtyAttr } from '../../components/dirty'
 
 export const THEME_OPTIONS: Array<{ id: ThemeMode; label: string; icon: string }> = [
   { id: 'system', label: 'Sistema', icon: 'brightness_auto' },
@@ -28,10 +29,14 @@ export function SettingsDialog({ open, onClose }: { open: boolean; onClose: () =
   const zones = useMemo(() => listTimeZones(), [])
   const theme = getThemeMode()
 
+  // What the dialog opened with: the dirty guard compares the draft against it.
+  const [baseline, setBaseline] = useState(() => ({ settings: app.settings, server: storage.getServerUrl() }))
+
   useEffect(() => {
     if (open) {
       setDraft(app.settings)
       setServer(storage.getServerUrl())
+      setBaseline({ settings: app.settings, server: storage.getServerUrl() })
       setTrash(null)
       setErrors({})
     }
@@ -148,7 +153,7 @@ export function SettingsDialog({ open, onClose }: { open: boolean; onClose: () =
         </>
       }
     >
-      <div className="settings" ref={rootRef}>
+      <div className="settings" ref={rootRef} data-dirty={dirtyAttr({ settings: draft, server }, baseline)}>
         <nav className="settings-index" aria-label="Secciones de ajustes">
           <ul>
             {SECTIONS.map((sec) => (

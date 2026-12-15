@@ -122,8 +122,13 @@ export function TimeRangeField({
 
   const read = (id: string): HandleModel | null => {
     if (!valid) return null
-    if (id === 'start') return { value: startRel, min: endRel - SPAN_LIMIT, max: endRel, write: writeStart(anchorKey) }
-    if (id === 'end' && !active) return { value: endRel, min: startRel, max: startRel + SPAN_LIMIT, write: writeEnd(anchorKey) }
+    // Bounds always contain the current value: an inverted or over-long range (still
+    // blocked by validation) must not report aria-valuenow outside min/max nor jump to
+    // a bound on the first key press or drag. Moving back toward a valid range is free.
+    if (id === 'start')
+      return { value: startRel, min: Math.min(startRel, endRel - SPAN_LIMIT), max: Math.max(startRel, endRel), write: writeStart(anchorKey) }
+    if (id === 'end' && !active)
+      return { value: endRel, min: Math.min(endRel, startRel), max: Math.max(endRel, startRel + SPAN_LIMIT), write: writeEnd(anchorKey) }
     return null
   }
 
@@ -283,7 +288,16 @@ export function TimeRangeField({
           <div className="cw-dial__stage" ref={stageRef}>
             <svg ref={svgRef} className="cw-dial__svg" viewBox={`0 0 ${side} ${side}`} width={side} height={side} aria-hidden="true" focusable="false">
               <circle className="cw-dial__track" cx={c} cy={c} r={r} />
-              <DialTicks c={c} r={r} count={60} majorEvery={5} anchorEvery={15} labels={cycle === '12h' ? H12 : H24} />
+              <DialTicks
+                c={c}
+                r={r}
+                count={60}
+                majorEvery={5}
+                anchorEvery={15}
+                labels={cycle === '12h' ? H12 : H24}
+                // The offset handle (44 px) sits on the numeral ring: hide what it would cover.
+                occlude={offsetId ? { ...(offsetId === 'start' ? pStart : pEnd), radius: 22 + 12 } : null}
+              />
               <SweepArc c={c} r={r} from={aStart} sweep={sweep} fullTurns={laps} fullRing={fullRing} tone={tone} dashed={kind === 'planned'} />
               {offsetId && (
                 <g className="cw-dial__leader-group">

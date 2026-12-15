@@ -6,6 +6,7 @@ import { elapsedMs } from './lib/timer'
 import { fmtClock, relativeTime } from './lib/time'
 import { swatchVar } from './lib/colors'
 import { Icon } from './components/Icon'
+import { Sheet } from './components/Sheet'
 import { Snackbar } from './components/Snackbar'
 import { EntryEditorHost } from './components/EntryEditor'
 import { ErrorBoundary } from './components/ErrorBoundary'
@@ -121,6 +122,158 @@ function onMenuKey(e: ReactKeyboardEvent<HTMLDivElement>) {
   items[next].focus()
 }
 
+const MORE_LABEL = 'Más'
+
+/**
+ * How many bottom-bar destinations fit at their natural label width. The rest move into
+ * the "Más" sheet. Measured from an invisible copy of the labels (independent of how many
+ * are shown, so a result never feeds back into the next measurement) after fonts load and
+ * whenever the bar or the text size changes. Returns NAV.length when everything fits or
+ * the bar is not displayed (rail widths).
+ */
+function useBarFit(bar: RefObject<HTMLElement>, probe: RefObject<HTMLElement>): number {
+  const [fit, setFit] = useState(NAV.length)
+  useEffect(() => {
+    const el = bar.current
+    const pr = probe.current
+    if (!el || !pr) return
+    let frame = 0
+    let alive = true
+    const measure = () => {
+      frame = 0
+      const width = el.clientWidth
+      if (!alive || width <= 0) return
+      const labels = Array.from(pr.children) as HTMLElement[]
+      const need = labels.map((l) => Math.max(64, Math.ceil(l.getBoundingClientRect().width) + 8))
+      const moreNeed = need[NAV.length]
+      let k = NAV.length
+      for (; k > 1; k--) {
+        const cols = k === NAV.length ? k : k + 1
+        const widest = Math.max(...need.slice(0, k), k === NAV.length ? 0 : moreNeed)
+        if (widest <= width / cols + 0.5) break
+      }
+      setFit((prev) => (prev === k ? prev : k))
+    }
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(measure)
+    }
+    schedule()
+    void document.fonts?.ready.then(schedule)
+    document.fonts?.addEventListener?.('loadingdone', schedule)
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule)
+    ro?.observe(el)
+    ro?.observe(pr)
+    return () => {
+      alive = false
+      cancelAnimationFrame(frame)
+      ro?.disconnect()
+      document.fonts?.removeEventListener?.('loadingdone', schedule)
+    }
+  }, [bar, probe])
+  return fit
+}
+
+const INTERACTIVE = 'a[href], button, input, select, textarea, summary, [role="button"], [role="slider"], [role="tab"], [tabindex]:not([tabindex="-1"])'
+
+/**
+ * Phones: the page FAB never rests on top of a control. Whenever its floating spot
+ * (bottom end, above bar and dock) would cover something interactive once scrolling has
+ * settled, or the focused control sits there, the same button docks into the top app bar
+ * as a 48 px action (label kept as its accessible name). It floats again when the spot is
+ * clear, e.g. at the end of the page where main reserves its clearance. One CTA at a time.
+ * The spot is measured with an invisible ghost that shares the FAB's resting geometry, so
+ * the FAB's own state never feeds back into the decision.
+ */
+function useFabYield(main: RefObject<HTMLElement>, route: Route) {
+  useEffect(() => {
+    const root = main.current
+    const host = root?.parentElement
+    if (!root || !host) return
+    const compact = matchMedia('(width < 600px)')
+    const ghost = document.createElement('div')
+    ghost.className = 'cw-fab-ghost'
+    ghost.setAttribute('aria-hidden', 'true')
+    host.appendChild(ghost)
+    let frame = 0
+    let settle: ReturnType<typeof setTimeout> | undefined
+    let extended = 0
+
+    // Any visible interactive control whose box (clipped to main) meets the FAB's spot.
+    const covers = (fab: HTMLElement, r: DOMRect) => {
+      const port = root.getBoundingClientRect()
+      for (const el of root.querySelectorAll<HTMLElement>(INTERACTIVE)) {
+        if (el === fab || fab.contains(el) || !el.offsetWidth) continue
+        const b = el.getBoundingClientRect()
+        const top = Math.max(b.top, port.top)
+        const bottom = Math.min(b.bottom, port.bottom)
+        if (b.right > r.left && b.left < r.right && bottom > r.top && top < r.bottom && getComputedStyle(el).visibility !== 'hidden') return true
+      }
+      return false
+    }
+
+    const evaluate = () => {
+      frame = 0
+      const fab = root.querySelector<HTMLElement>('.cw-fab')
+      // Never move the FAB under the pointer or keyboard that is using it.
+      if (!fab || document.querySelector('dialog[open]') || fab.contains(document.activeElement)) return
+      if (!fab.dataset.yield) extended = fab.offsetWidth
+      ghost.style.inlineSize = `${extended || 56}px`
+      let dock = false
+      if (compact.matches) {
+        const r = ghost.getBoundingClientRect()
+        const focused = document.activeElement
+        const focusUnder =
+          focused instanceof HTMLElement &&
+          focused !== root &&
+          root.contains(focused) &&
+          (() => {
+            const b = focused.getBoundingClientRect()
+            return b.right > r.left && b.left < r.right && b.bottom > r.top && b.top < r.bottom
+          })()
+        dock = focusUnder || covers(fab, r)
+      }
+      if (dock) {
+        // The slot is the space .topbar-actions reserves at its start while a FAB is docked.
+        fab.dataset.yield = 'dock'
+        const actions = document.querySelector('.topbar-actions')?.getBoundingClientRect()
+        if (actions) {
+          fab.style.setProperty('--fab-dock-top', `${Math.round(actions.top + (actions.height - 48) / 2)}px`)
+          fab.style.setProperty('--fab-dock-end', `${Math.round(document.documentElement.clientWidth - actions.left - 52)}px`)
+        }
+      } else if (fab.dataset.yield) {
+        delete fab.dataset.yield
+      }
+    }
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(evaluate)
+    }
+    // Content scrolls under a floating FAB while moving; decide once it settles.
+    const onScroll = () => {
+      clearTimeout(settle)
+      settle = setTimeout(schedule, 160)
+    }
+    schedule()
+    void document.fonts?.ready.then(schedule)
+    root.addEventListener('scroll', onScroll, { passive: true })
+    root.addEventListener('focusin', schedule)
+    window.addEventListener('resize', schedule)
+    compact.addEventListener('change', schedule)
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule)
+    ro?.observe(root)
+    if (root.firstElementChild) ro?.observe(root.firstElementChild)
+    return () => {
+      cancelAnimationFrame(frame)
+      clearTimeout(settle)
+      root.removeEventListener('scroll', onScroll)
+      root.removeEventListener('focusin', schedule)
+      window.removeEventListener('resize', schedule)
+      compact.removeEventListener('change', schedule)
+      ro?.disconnect()
+      ghost.remove()
+    }
+  }, [main, route])
+}
+
 export function App() {
   const app = useApp()
   if (app.phase === 'boot')
@@ -152,7 +305,15 @@ function Shell() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [wearOpen, setWearOpen] = useState(false)
   const mainRef = useRef<HTMLElement>(null)
+  const barRef = useRef<HTMLElement>(null)
+  const probeRef = useRef<HTMLDivElement>(null)
+  const [moreOpen, setMoreOpen] = useState(false)
   const navRoute: NavRoute = route === 'catalog-quick' ? 'catalog' : route
+  const fit = useBarFit(barRef, probeRef)
+  const barItems = NAV.slice(0, fit)
+  const overflow = NAV.slice(fit)
+  const moreCurrent = overflow.find((n) => n.id === navRoute)
+  useFabYield(mainRef, route)
   const active = app.timers.length
   const dock = route !== 'deck' && active > 0
 
@@ -245,11 +406,65 @@ function Shell() {
           </ErrorBoundary>
         </main>
         {dock && <LiveDock onOpen={openTimer} />}
-        <nav className="cw-bar shell-bar shell-nav" aria-label="Principal">
-          {NAV.map(navItem)}
+        <nav
+          ref={barRef}
+          className="cw-bar shell-bar shell-nav"
+          aria-label="Principal"
+          data-overflow={overflow.length ? 'true' : undefined}
+          style={overflow.length ? { gridTemplateColumns: `repeat(${barItems.length + 1}, minmax(0, 1fr))` } : undefined}
+        >
+          {barItems.map(navItem)}
+          {overflow.length > 0 && (
+            <button
+              type="button"
+              className="nav-item nav-more"
+              data-current={moreCurrent ? 'true' : undefined}
+              aria-haspopup="dialog"
+              aria-expanded={moreOpen}
+              onClick={() => setMoreOpen(true)}
+            >
+              <span className="nav-indicator">
+                <Icon name="more_horiz" filled={!!moreCurrent} />
+              </span>
+              <span className="nav-label">{MORE_LABEL}</span>
+              {moreCurrent && <span className="sr-only">, sección actual: {moreCurrent.label}</span>}
+            </button>
+          )}
+          {/* Invisible copy of every label (plus Más) at the bar's type: the fit measurement. */}
+          <div ref={probeRef} className="nav-probe" aria-hidden="true">
+            {NAV.map((n) => (
+              <span key={n.id} className="nav-label">
+                {n.label}
+              </span>
+            ))}
+            <span className="nav-label">{MORE_LABEL}</span>
+          </div>
         </nav>
       </div>
 
+      <Sheet open={moreOpen && overflow.length > 0} onClose={() => setMoreOpen(false)} title="Más secciones" className="nav-more-sheet">
+        <nav aria-label="Más secciones">
+          <ul className="nav-more-list">
+            {overflow.map((n) => (
+              <li key={n.id}>
+                <a
+                  href={n.hash}
+                  aria-current={navRoute === n.id ? 'page' : undefined}
+                  onClick={(e) => {
+                    e.preventDefault()
+                    setMoreOpen(false)
+                    navigate(n.id)
+                  }}
+                >
+                  <Icon name={n.icon} filled={navRoute === n.id} />
+                  <span>{n.label}</span>
+                  {navRoute === n.id && <Icon name="check" size={20} className="nav-more-check" />}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </nav>
+      </Sheet>
       <EntryEditorHost />
       <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       <WearPairDialog open={wearOpen} onClose={() => setWearOpen(false)} onOpenSettings={() => setSettingsOpen(true)} />
