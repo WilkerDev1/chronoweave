@@ -1,74 +1,64 @@
-# Local Tracker
+# ChronoWeave
 
-> Estado: pausa solicitada por el usuario. Los informes fueron ampliados; la bitácora con adjuntos y los nuevos ajustes están preparados pero pendientes de integración. Ver [continuación](docs/CONTINUE.md).
+Seguimiento personal del tiempo: qué haces, en qué proyecto y cuánto avanzas hacia tus metas. Núcleo en Rust, con clientes para web, escritorio Linux, Android y Wear OS.
 
-Aplicación personal local inspirada en el Timer/Calendar de Toggl Focus, implementada a partir de la investigación con REA. Guarda los datos en PostgreSQL y no necesita una cuenta Toggl.
+- **Temporizadores:** uno o varios a la vez, con pausa, reanudación y favoritos. Bloques de enfoque opcionales.
+- **Registro a mano:** reloj circular arrastrable o formulario.
+- **Agenda:** lo planificado frente a lo registrado.
+- **Bitácora:** historial por proyecto con notas y archivos adjuntos.
+- **Metas:** objetivos de tiempo con dial y ritmo diario.
+- **Reportes:** por proyecto, tarea, actividad y etiqueta, con exportación CSV y JSON.
+- **Sin conexión:** cada app guarda en local y se sincroniza después.
 
-## Uso
+Estado y pendientes: [docs/CONTINUE.md](docs/CONTINUE.md). Qué está probado y qué no: [docs/VERIFICATION.md](docs/VERIFICATION.md).
 
-Abre **http://127.0.0.1:4311**. Crea proyectos y tareas en la barra lateral; selecciona una actividad y pulsa Play. Puedes añadir notas, etiquetas y marcar tiempo facturable al editar cualquier entrada. El cronómetro continúa aunque cierres la pestaña o reinicies la API.
+## Estructura
 
-- Calendario de 5/7 días: registrado y planificado, vista Split, zoom, mover y redimensionar, edición por clic, Escape para cancelar un gesto. Con un bloque enfocado, flechas desplazan y Shift+flecha cambia el fin.
-- En móvil, desliza el fondo para navegar y usa **Add time** para crear; arrastra un bloque para moverlo.
-- Registro manual por duración (`1:30:00`, `90m`) o fechas, lista y timesheet.
-- Clientes, proyectos con color/favoritos, tareas completadas y etiquetas; archivar conserva la historia.
-- Informes por actividad, proyecto, tarea, cliente o etiqueta, filtros y exportación CSV con notas. Exportación JSON del espacio desde Settings.
-- Un solo cronómetro activo y sincronización entre pestañas; las ediciones concurrentes muestran un conflicto y requieren refrescar antes de volver a guardar.
+| Ruta | Contenido |
+|---|---|
+| `crates/tracker-core` | Dominio: modelos, analítica, protocolo de sync |
+| `crates/tracker-storage` | Persistencia SQLite, compartida por servidor y apps |
+| `crates/tracker-server` | API REST, eventos SSE, sync y web estática (Axum) |
+| `apps/web` | Interfaz React, Material 3 Expressive |
+| `apps/desktop` | App Tauri 2: Linux y Android |
+| `apps/wear-os` | App del reloj (Kotlin, Compose for Wear OS) |
+| `apps/android-wear-bridge` | Puente Bluetooth entre el móvil y el reloj |
+| `infra/pve01` | Contenedor y despliegue del sincronizador |
+| `packaging` | Arch, Debian, Flatpak y reempaquetado de las apps |
+| `tools/importers` | Importación desde Toggl, SimpleTimeTracker, Solidtime, Kimai y el prototipo |
+| `tests/e2e` | Pruebas de API, visuales e interactivas |
 
-La versión personal cubre estos flujos. No incluye administración multiusuario, facturación monetaria, integraciones de calendario, importación automática de Toggl o equivalencia de todas sus pantallas. Interfaz en inglés siguiendo la referencia.
+El prototipo anterior (Node, Hono, PostgreSQL) sigue en la raíz (`src`, `server`, `shared`) y en la rama `legacy-node-prototype`, con su documentación original.
 
-## Arrancar y detener
-
-Requisitos: Node.js 22+, npm, Docker Compose y systemd de usuario. En este equipo las dependencias, la base de datos y el servicio ya están preparados.
-
-```sh
-npm ci
-npm run local:start
-npm run local:stop
-```
-
-`local:start` compila, instala/actualiza el servicio de usuario, arranca PostgreSQL, aplica migraciones y reinicia la API. No activa el arranque automático al iniciar sesión. El archivo de servicio contiene la ruta de este proyecto; actualízala si lo mueves. Para ver errores:
-
-```sh
-systemctl --user status local-tracker.service
-journalctl --user -u local-tracker.service -n 50
-```
-
-El servicio escucha solo en `127.0.0.1:4311`; PostgreSQL en `127.0.0.1:5447`. Los datos están en el volumen de Compose. `docker compose down` conserva el volumen. **No uses `down -v` para detener:** borra los datos. Cerrar la pestaña no detiene un cronómetro; pulsa Stop.
-
-## Copia y restauración
-
-Además del JSON/CSV desde la UI, una copia PostgreSQL permite restaurar el espacio completo:
+## Desarrollo
 
 ```sh
-mkdir -p backups
-docker compose exec -T db pg_dump -U tracker -d tracker -Fc > backups/tracker.dump
+npm --prefix apps/web ci && npm --prefix apps/web run build
+cargo build -p tracker-server
+CHRONOWEAVE_BIND=127.0.0.1:4311 CHRONOWEAVE_DATA_DIR=./data \
+  CHRONOWEAVE_WEB_DIR=apps/web/dist target/debug/tracker-server
 ```
 
-Para recuperar una copia, detén la API, guarda primero otra copia del estado actual y restaura en una BD vacía o aislada. No restaures sobre la BD de uso diario sin revisar el contenido.
+El prototipo también usa el puerto 4311: detenlo antes con `npm run local:stop`.
+
+## Pruebas
 
 ```sh
-pg_restore --no-owner --no-privileges --dbname="$RESTORE_DATABASE_URL" backups/tracker.dump
+cargo test --workspace
+(cd apps/web && npx tsc --noEmit && node --test src/components/dials/dialMath.test.mjs)
+node tests/e2e/visual_audit.mjs
+node tests/e2e/interactive/run_interactive_qa.mjs --web apps/web/dist
 ```
 
-## Desarrollo y verificación
+En un equipo lento, añade `--timeout-scale 1.5` a la última. Las pruebas del reloj necesitan JDK 21: `./gradlew :app:testDebugUnitTest` en `apps/wear-os`.
+
+## Compilar y desplegar
 
 ```sh
-npm run local:stop
-docker compose up -d --wait db
-npm run db:migrate
-npm run dev
+packaging/scripts/rebundle-web.sh            # APK ARM64 + binario y .deb, en dist-native/
+infra/pve01/deploy.sh                        # servidor y web al contenedor
 ```
 
-Vite sirve `http://127.0.0.1:5173` y proxifica `/api`. No ejecutes otra API en 4311 mientras el servicio esté activo.
+Fuera de la red local, define `VERIFY_URL` con la dirección `/health` de Tailscale al desplegar. Más detalle en [apps/desktop](apps/desktop/README.md), [packaging](packaging/README.md) e [infra/pve01](infra/pve01/README.md).
 
-```sh
-npm run check
-npm run build
-npm test
-TEST_DATABASE_URL=postgresql://tracker:tracker_local@127.0.0.1:5448/tracker npm test
-```
-
-Las pruebas de integración necesitan una PostgreSQL **aislada y migrada** en TEST_DATABASE_URL: crean datos [TEST] y prueban concurrencia/recuperación. No uses la BD personal. Los tests de restricciones SQL revierten su transacción. Ver [pruebas](docs/VERIFICATION.md) y [arquitectura](docs/ARCHITECTURE.md).
-
-La evidencia de referencia y los hallazgos están en [research/FINDINGS.md](research/FINDINGS.md). Las descargas originales grandes y capturas se excluyen de Git; el resumen conserva digest e identificador REA.
+Licencia MIT.

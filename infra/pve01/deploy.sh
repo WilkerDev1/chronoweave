@@ -4,7 +4,7 @@
 #   infra/pve01/deploy.sh                    # build, ship, activate, verify
 #   BUILD_MODE=docker infra/pve01/deploy.sh  # force a container build
 #   SKIP_BUILD=1 infra/pve01/deploy.sh       # ship what is already built
-#   TRANSPORT=ssh CT_SSH=root@10.0.0.88 infra/pve01/deploy.sh
+#   TRANSPORT=ssh CT_SSH=root@10.0.0.160 infra/pve01/deploy.sh
 #
 # Steps
 #   1. npm ci && npm run build in apps/web

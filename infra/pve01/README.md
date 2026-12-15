@@ -7,14 +7,14 @@ unprivileged Debian 13 container on Proxmox host `pve01`.
 |---|---|---|
 | Proxmox SSH target | `root@pve01` | `PVE_HOST` |
 | Container | CT **160**, hostname `chronoweave-sync` | `CTID`, `CT_HOSTNAME` |
-| Address | `10.0.0.88/24`, gateway `10.0.0.1`, bridge `vmbr0` | `CT_IP`, `CT_CIDR`, `CT_GW`, `CT_BRIDGE` |
+| Address | `10.0.0.160/24`, gateway `10.0.0.1`, bridge `vmbr0` | `CT_IP`, `CT_CIDR`, `CT_GW`, `CT_BRIDGE` |
 | Size | 1 vCPU, 512 MiB RAM, 256 MiB swap, 8 GiB on `local-zfs` | `CT_CORES`, `CT_MEMORY_MB`, `CT_SWAP_MB`, `CT_DISK_GB`, `CT_STORAGE` |
 | Template | `local:vztmpl/debian-13-standard_13.6-1_amd64.tar.zst` | `CT_TEMPLATE` |
 | Features | unprivileged, `nesting=1`, starts on boot | — |
 | Server port | `4311` | `SERVER_PORT` |
 
 Existing containers on pve01 use `10.0.0.84` to `10.0.0.87`. The provisioning
-script refuses to continue if `10.0.0.88` appears in any guest config, answers
+script refuses to continue if `10.0.0.160` appears in any guest config, answers
 ping, or has a live ARP entry.
 
 ## Files
@@ -89,7 +89,7 @@ infra/pve01/deploy.sh
    swap), restarts the service and polls `http://127.0.0.1:4311/health` for 30
    seconds. If the check fails, it switches back to the previous release and
    prints the journal.
-5. Finally, the script checks `GET http://10.0.0.88:4311/health` from your
+5. Finally, the script checks `GET http://10.0.0.160:4311/health` from your
    workstation.
 
 To roll back by hand, run this inside the CT:
@@ -100,7 +100,7 @@ keeps the newest 5 releases.
 
 ### LAN (default)
 
-The server listens on `0.0.0.0:4311`. Use `http://10.0.0.88:4311` from the
+The server listens on `0.0.0.0:4311`. Use `http://10.0.0.160:4311` from the
 desktop app, browser and Wear OS bridge. Traffic is plain HTTP, so use this on a
 trusted LAN only.
 

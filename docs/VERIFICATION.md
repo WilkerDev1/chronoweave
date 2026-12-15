@@ -1,9 +1,23 @@
-# Verificación a la pausa
+# Verificación
 
-13 octubre2026: build/TypeScript pasan; 11 tests pasan sin omisiones con PostgreSQL aislada en5448. Cubren contratos, períodos/relaciones SQL, singleton timer, start concurrente/idempotente, stale stop, revision409, notas/tags, delete/restore, export, bloqueo de origen, duración, medianoche/DST y métricas CSV/reportes. Adjuntos: bytes/SHA/MIME/preview seguro, límite multipart real25MiB, relaciones y restauración.
+Última actualización: 15 de diciembre de 2026.
 
-UI local observada: selección de proyecto/tarea/tag; timer entre dos pestañas, recarga y reinicio de API; edición notas; manual15m; crear planned; mover horizontal/vertical, resize ambosbordes, persistencia tras reload; delete/Undo; drafts sobreviven cambio de período. Reports Summary/Time logs visualizados tras actualización. CSV real por browserdownload todavía pendiente.
+| Suite | Resultado | Cubre |
+|---|---|---|
+| `tracker-server` | 32 superadas | API, endurecimiento, CORS, configuración |
+| `chronoweave-desktop` | 23 superadas | Motor local y sync HTTP |
+| `dialMath.test.mjs` | 17 superadas | Diales, medianoche, cambio de hora |
+| `visual_audit.mjs` | 92 superadas | Paleta, desbordes, 3 tamaños, claro y oscuro |
+| `run_interactive_qa.mjs` | 255 superadas, 2 avisos | Uso real en Chromium contra un servidor local |
 
-390x844 y1920x965 son dimensiones de iframe same-origin reales confirmadas por childDOM, no fakeviewport. CUA viewportoverride no funcionó para la ventanaIAB; harness tests/responsive*.html se usa solo QA. Touch físico no probado; lane touch-action:auto + createStart ignora touch y tecladohorizontal llega finales sin crearlog.
+Los 2 avisos: los bloques planificados aún no aparecen en la Bitácora (decidido añadirlos), y los bloques muy cortos del calendario móvil se pulsan desde su fila de agenda.
 
-Componentes bitácora/adjuntos/nuevoSettingsDialog aún no integrados y no probados en UI. Ver docs/CONTINUE.md para matriz pendiente. Última revisión Impeccable completa de producto final y DESIGN aún pendientes; la pausa fue solicitada por el usuario.
+## Sin probar todavía
+
+- La app Android en un dispositivo o emulador.
+- La sincronización Bluetooth entre móvil y reloj reales, y el consumo de batería.
+- El acceso con Google, porque faltan las credenciales.
+- La instalación del `.deb`, y la compilación de los paquetes de Arch y Flatpak.
+- Lectores de pantalla y arrastre táctil físico en los diales.
+
+El informe del reloj está en `tests/e2e/wear-shots/WEAR_EMULATOR_REPORT.md`.

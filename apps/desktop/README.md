@@ -11,7 +11,7 @@
 apps/desktop/
 ├── android-bridge/WearBridgePlugin.kt   Kotlin Tauri plugin (copied into gen/android, see "Android")
 └── src-tauri/
-    ├── Cargo.toml        package + bin "chronoweave-desktop", standalone [workspace]
+    ├── Cargo.toml        package + bin "chronoweave-desktop", member of the root workspace
     ├── tauri.conf.json   productName ChronoWeave, identifier dev.chronoweave.tracker
     ├── capabilities/     window permissions (core, notification, shell:allow-open)
     ├── icons/            copied from packaging/assets/icons

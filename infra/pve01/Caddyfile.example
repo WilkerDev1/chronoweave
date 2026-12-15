@@ -14,7 +14,7 @@
 
 # --- A. LAN HTTPS with Caddy's internal CA ---------------------------------
 # Clients must trust the root CA at /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt
-chronoweave-sync.lan, 10.0.0.88 {
+chronoweave-sync.lan, 10.0.0.160 {
 	tls internal
 
 	encode zstd gzip
@@ -44,7 +44,7 @@ chronoweave-sync.lan, 10.0.0.88 {
 }
 
 # --- B. Public domain with automatic ACME certificates ---------------------
-# Needs ports 80/443 forwarded to 10.0.0.88 and a DNS record for the name.
+# Needs ports 80/443 forwarded to 10.0.0.160 and a DNS record for the name.
 #
 # sync.example.com {
 # 	encode zstd gzip
