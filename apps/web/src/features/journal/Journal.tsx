@@ -205,7 +205,7 @@ export function Journal() {
             <label className="field filter-search">
               <span className="sr-only">Buscar en la bitácora</span>
               <Icon name="search" size={20} />
-              <input className="input" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar en descripciones y notas" />
+              <input className="input" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar en bitácora…" />
             </label>
             <button type="button" className="cw-button journal-filters-btn" data-tone="tonal" aria-haspopup="dialog" onClick={() => setFiltersOpen(true)}>
               <Icon name="filter_list" size={20} />

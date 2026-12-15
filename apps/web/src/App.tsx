@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
 import { auth, serverHost } from './lib/api'
 import { useLookup } from './lib/lookup'
-import { flushOutbox, getThemeMode, logout, pauseTimer, refreshAll, resumeTimer, setThemeMode, useApp, useNow } from './lib/store'
+import { flushOutbox, getThemeMode, logout, pauseTimer, refreshAll, refreshMe, resumeTimer, setThemeMode, showSnack, takeGoogleReturn, useApp, useNow } from './lib/store'
 import { elapsedMs } from './lib/timer'
 import { fmtClock, relativeTime } from './lib/time'
 import { swatchVar } from './lib/colors'
@@ -19,8 +19,10 @@ import { Goals } from './features/goals/Goals'
 import { Reports } from './features/reports/Reports'
 import { Catalog } from './features/catalog/Catalog'
 import { SettingsDialog, SYNC_HINT, SYNC_ICON, SYNC_TEXT, THEME_OPTIONS } from './features/settings/Settings'
+import { ACCOUNT_TITLE_ID, AccountPage } from './features/account/AccountPage'
+import { reportGoogleLinkError } from './features/account/ProfileTab'
 
-type Route = 'deck' | 'calendar' | 'journal' | 'goals' | 'reports' | 'catalog' | 'catalog-quick'
+type Route = 'deck' | 'calendar' | 'journal' | 'goals' | 'reports' | 'catalog' | 'catalog-quick' | 'account'
 type NavRoute = Exclude<Route, 'catalog-quick'>
 
 /** Short labels are shared by the navigation bar, the rail and the compact top app bar. */
@@ -39,6 +41,7 @@ const SHORT_TITLE: Record<NavRoute, string> = {
   goals: 'Metas',
   reports: 'Reportes',
   catalog: 'Proyectos',
+  account: 'Mi cuenta',
 }
 
 /** Full names for document.title (hashes and page headings keep the long form). */
@@ -49,6 +52,7 @@ const FULL_TITLE: Record<NavRoute, string> = {
   goals: 'Objetivos',
   reports: 'Reportes',
   catalog: 'Proyectos',
+  account: 'Mi cuenta',
 }
 
 const HASHES: Record<string, Route> = {
@@ -59,6 +63,7 @@ const HASHES: Record<string, Route> = {
   '#/reportes': 'reports',
   '#/proyectos': 'catalog',
   '#/proyectos/actividades': 'catalog-quick',
+  '#/cuenta': 'account',
 }
 
 const DEFAULT_ROUTE: Record<string, Route> = { timer: 'deck', reports: 'reports', projects: 'catalog', goals: 'goals', journal: 'journal' }
@@ -316,6 +321,57 @@ function Shell() {
   useFabYield(mainRef, route)
   const active = app.timers.length
   const dock = route !== 'deck' && active > 0
+  const userId = app.user?.id
+  const mustChange = app.user?.must_change_password === true
+
+  /** Open Ajustes scrolled to the sync-server connection. */
+  const openServerSettings = () => {
+    setSettingsOpen(true)
+    let tries = 0
+    const attempt = () => {
+      const el = document.getElementById('set-sync')
+      if (el) {
+        el.scrollIntoView({ block: 'start', behavior: 'auto' })
+        el.focus({ preventScroll: true })
+      } else if (++tries < 30) requestAnimationFrame(attempt)
+    }
+    requestAnimationFrame(attempt)
+  }
+
+  /** Mi cuenta: go to the route, start at the top and put focus on its title. */
+  const openAccount = () => {
+    navigate('account')
+    let tries = 0
+    const attempt = () => {
+      const el = document.getElementById(ACCOUNT_TITLE_ID)
+      if (el) el.focus({ preventScroll: true })
+      else if (++tries < 30) requestAnimationFrame(attempt)
+    }
+    requestAnimationFrame(attempt)
+  }
+
+  // Back from linking Google (?google_linked=1 / ?google_error=…): the session is kept;
+  // land on Mi cuenta, re-read the profile and report the result.
+  useEffect(() => {
+    const result = takeGoogleReturn()
+    if (!result) return
+    openAccount()
+    if (result.linked) {
+      void refreshMe()
+        .catch(() => undefined)
+        .then(() => showSnack('Cuenta de Google vinculada.'))
+    } else reportGoogleLinkError(result.error)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // A temporary password set by an administrator: point to Perfil y seguridad once per session.
+  const mustChangeShown = useRef<string | null>(null)
+  useEffect(() => {
+    if (!mustChange || !userId || route === 'account' || mustChangeShown.current === userId) return
+    mustChangeShown.current = userId
+    showSnack('Estás usando una contraseña temporal. Elige una nueva.', { actionLabel: 'Cambiar', action: openAccount })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mustChange, userId, route])
 
   // main is the single scroll owner: every navigation starts at the top.
   useEffect(() => {
@@ -394,6 +450,8 @@ function Shell() {
           onSettings={() => setSettingsOpen(true)}
           onWear={() => setWearOpen(true)}
           onProjects={() => navigate('catalog')}
+          onAccount={openAccount}
+          accountCurrent={route === 'account'}
         />
         <main id="main" ref={mainRef} className="shell-main" tabIndex={-1}>
           <ErrorBoundary variant="section" resetKey={route} label="esta sección">
@@ -403,6 +461,7 @@ function Shell() {
             {route === 'goals' && <Goals />}
             {route === 'reports' && <Reports />}
             {(route === 'catalog' || route === 'catalog-quick') && <Catalog initialTab={route === 'catalog-quick' ? 'quick_activities' : undefined} />}
+            {route === 'account' && <AccountPage onConnectServer={openServerSettings} />}
           </ErrorBoundary>
         </main>
         {dock && <LiveDock onOpen={openTimer} />}
@@ -473,7 +532,21 @@ function Shell() {
   )
 }
 
-function TopBar({ title, onSettings, onWear, onProjects }: { title: string; onSettings: () => void; onWear: () => void; onProjects: () => void }) {
+function TopBar({
+  title,
+  onSettings,
+  onWear,
+  onProjects,
+  onAccount,
+  accountCurrent,
+}: {
+  title: string
+  onSettings: () => void
+  onWear: () => void
+  onProjects: () => void
+  onAccount: () => void
+  accountCurrent: boolean
+}) {
   const app = useApp()
   return (
     <header className="topbar">
@@ -490,7 +563,7 @@ function TopBar({ title, onSettings, onWear, onProjects }: { title: string; onSe
         <button type="button" className="icon-btn topbar-wear" onClick={onWear} aria-label="Vincular reloj Wear OS" title="Vincular reloj Wear OS">
           <Icon name="watch" />
         </button>
-        <AccountMenu onSettings={onSettings} onProjects={onProjects} onWear={onWear} />
+        <AccountMenu onSettings={onSettings} onProjects={onProjects} onWear={onWear} onAccount={onAccount} accountCurrent={accountCurrent} />
       </div>
     </header>
   )
@@ -576,7 +649,19 @@ function SyncStatus({ onSettings }: { onSettings: () => void }) {
   )
 }
 
-function AccountMenu({ onSettings, onProjects, onWear }: { onSettings: () => void; onProjects: () => void; onWear: () => void }) {
+function AccountMenu({
+  onSettings,
+  onProjects,
+  onWear,
+  onAccount,
+  accountCurrent,
+}: {
+  onSettings: () => void
+  onProjects: () => void
+  onWear: () => void
+  onAccount: () => void
+  accountCurrent: boolean
+}) {
   const { user } = useApp()
   const { open, setOpen, root, trigger } = usePopover()
   const menuRef = useRef<HTMLDivElement>(null)
@@ -621,6 +706,23 @@ function AccountMenu({ onSettings, onProjects, onWear }: { onSettings: () => voi
             <strong>{user?.display_name ?? 'Cuenta'}</strong>
             <span className="muted small">{auth.mode === 'local' ? 'Solo este dispositivo' : user?.email}</span>
           </div>
+          <button
+            type="button"
+            role="menuitem"
+            className="menu-item--account"
+            aria-current={accountCurrent ? 'page' : undefined}
+            onClick={() => {
+              setOpen(false)
+              onAccount()
+            }}
+          >
+            <Icon name="manage_accounts" size={20} filled={accountCurrent} /> Mi cuenta
+            {user?.is_admin && auth.mode === 'remote' && (
+              <span className="menu-trailing" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <Icon name="shield" size={16} filled /> Admin
+              </span>
+            )}
+          </button>
           <button type="button" role="menuitem" onClick={pick(onProjects)}>
             <Icon name="folder" size={20} /> Proyectos
           </button>
@@ -659,7 +761,12 @@ function LiveDock({ onOpen }: { onOpen: (id: string) => void }) {
   const lk = useLookup(app.catalog)
   const now = useNow(1000, app.timers.length > 0)
   if (!app.timers.length) return null
-  const first = [...app.timers].sort((a, b) => a.start_time.localeCompare(b.start_time) || a.id.localeCompare(b.id))[0]
+  const first = [...app.timers].sort(
+    (a, b) =>
+      Number(b.state === 'running') - Number(a.state === 'running') ||
+      a.start_time.localeCompare(b.start_time) ||
+      a.id.localeCompare(b.id),
+  )[0]
   const running = first.state === 'running'
   const name = first.description || lk.projectName(first.project_id)
   const more = app.timers.length - 1

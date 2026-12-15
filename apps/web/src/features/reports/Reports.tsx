@@ -387,7 +387,7 @@ export function Reports() {
           <p className="kpi-value cw-metric">
             {report.streak.current} {report.streak.current === 1 ? 'día' : 'días'}
           </p>
-          <p className="kpi-sub muted">Mejor en el rango: {report.streak.best} días</p>
+          <p className="kpi-sub muted">Mejor en el rango: {report.streak.best} {report.streak.best === 1 ? 'día' : 'días'}</p>
         </article>
       </section>
 

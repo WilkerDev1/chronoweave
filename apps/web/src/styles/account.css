@@ -1,0 +1,319 @@
+/* Mi cuenta (#/cuenta). Every rule is scoped to .page.account and its .account-* descendants
+   (sheets render inside the page, so .page.account .cw-sheet reaches them). Built only on
+   --cw-* tokens; no gradients, glow, endless motion or off-palette hues. */
+
+/* ---------------------------------------------------------------- Page frame */
+.page.account {
+  gap: 16px;
+  /* 960 px of content centred in the space next to the rail. */
+  max-inline-size: calc(960px + 2 * var(--gutter));
+}
+.page.account .page-title { scroll-margin-block-start: 16px; }
+.page.account .account-panel { container: account / inline-size; min-inline-size: 0; outline: none; }
+@media (width < 600px) {
+  /* Tabs at y=80 under the 64 px top app bar. */
+  .page.account { padding-block-start: 16px; }
+}
+@media (width >= 600px) {
+  .page.account .account-panel { margin-block-start: 8px; }
+}
+.page.account p { margin: 0; }
+.page.account .account-email { font: var(--cw-type-body-medium); color: var(--cw-on-surface-variant); overflow-wrap: anywhere; min-inline-size: 0; }
+
+/* ---------------------------------------------------------------- Tabs */
+.page.account .account-tabs {
+  align-self: stretch; padding: 4px; gap: 4px;
+  border-radius: var(--cw-shape-xl); background: var(--cw-surface-container);
+}
+.page.account .account-tabs > button {
+  flex: 1 1 0; min-inline-size: fit-content; min-block-size: 48px; gap: 8px; padding: 8px 12px;
+}
+.page.account .account-tab-short { display: none; }
+@media (width < 600px) {
+  .page.account .account-tabs > button { padding-inline: 8px; }
+  .page.account .account-tabs > button > .cw-icon { display: none; }
+  .page.account .account-tab-short { display: inline; }
+  .page.account .account-tab-long {
+    position: absolute; inline-size: 1px; block-size: 1px; margin: -1px; overflow: hidden;
+    clip: rect(0 0 0 0); white-space: nowrap;
+  }
+}
+
+/* ---------------------------------------------------------------- Shared pieces */
+.page.account :is(.account-profile, .account-sessions, .account-admin) {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; padding-block-end: 24px;
+}
+.page.account .account-card-title {
+  display: flex; align-items: center; gap: 8px; margin: 0 0 12px;
+  font: var(--cw-type-title-large); color: var(--cw-on-surface); overflow-wrap: anywhere;
+}
+.page.account .account-card-title > .cw-icon { color: var(--cw-on-surface-variant); }
+.page.account .account-card-title--flat { margin: 0; }
+.page.account .account-lede { margin-block-end: 12px; max-inline-size: 68ch; font: var(--cw-type-body-medium); }
+.page.account .account-field .input--lg { font: var(--cw-type-body-large); }
+.page.account .account-field .input-with-action { gap: 8px; }
+.page.account .account-field .input-with-action > .input { flex: 1 1 auto; min-inline-size: 0; }
+.page.account .account-field .input-with-action > .cw-button { flex: none; white-space: nowrap; overflow-wrap: normal; }
+.page.account .account-field .input-with-action > .icon-btn,
+.page.account .account-icon-action { flex: none; inline-size: 48px; block-size: 48px; }
+.page.account .account-field-state:empty { display: none; }
+.page.account .account-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.page.account .account-inline-ok {
+  display: inline-flex; align-items: center; gap: 6px; margin: 0;
+  font: var(--cw-type-body-medium); color: var(--cw-secondary);
+}
+.page.account .account-help {
+  display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 8px; align-items: center;
+  margin: 0 0 12px; font: var(--cw-type-body-medium); color: var(--cw-on-surface-variant);
+}
+.page.account .account-help[data-tone="error"] { color: var(--cw-error); }
+.page.account .account-help .text-btn { min-block-size: 44px; }
+
+.page.account .account-chip {
+  display: inline-flex; align-items: center; gap: 6px; min-block-size: 32px; padding: 4px 12px;
+  border: 1px solid transparent; border-radius: var(--cw-shape-md);
+  background: var(--cw-surface-container-high); color: var(--cw-on-surface-variant);
+  font: var(--cw-type-label-large); white-space: nowrap;
+}
+.page.account .account-chip--sm { min-block-size: 28px; padding: 2px 10px; font: var(--cw-type-label-medium); }
+.page.account .account-chip[data-tone="secondary"] { background: var(--cw-secondary-container); color: var(--cw-on-secondary-container); }
+.page.account .account-chip[data-tone="secondary-ink"] { background: transparent; color: var(--cw-secondary); border-color: var(--cw-outline-variant); }
+.page.account .account-chip[data-tone="tertiary"] { background: var(--cw-tertiary-container); color: var(--cw-on-tertiary-container); }
+.page.account .account-chip[data-tone="outline"] { background: transparent; border-color: var(--cw-outline-variant); }
+
+/* Calm tonal notices: ochre for a pending password, neutral offline, error for failures. */
+.page.account .account-notice {
+  display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 12px; align-items: start;
+  padding: 16px; border-radius: var(--cw-shape-lg-plus);
+  background: var(--cw-surface-container); color: var(--cw-on-surface);
+}
+.page.account .account-notice > .cw-button { grid-column: 1 / -1; justify-self: start; }
+.page.account .account-notice-copy { display: grid; gap: 4px; min-inline-size: 0; font: var(--cw-type-body-medium); max-inline-size: 68ch; }
+.page.account .account-notice-title { font: var(--cw-type-title-medium); }
+.page.account .account-notice[data-tone="tertiary"] { background: var(--cw-tertiary-container); color: var(--cw-on-tertiary-container); }
+.page.account .account-notice[data-tone="tertiary"] .cw-button { background: var(--cw-tertiary); color: var(--cw-on-tertiary); }
+.page.account .account-notice[data-tone="error"] { background: var(--cw-error-container); color: var(--cw-on-error-container); }
+.page.account .account-notice .btn-outline { color: inherit; border-color: currentColor; }
+@media (width >= 600px) {
+  .page.account .account-notice { grid-template-columns: 24px minmax(0, 1fr) auto; align-items: center; }
+  .page.account .account-notice > .cw-button { grid-column: auto; }
+}
+
+/* ---------------------------------------------------------------- Local-only empty state */
+.page.account .account-empty {
+  display: grid; justify-items: center; gap: 12px; padding: 32px 20px; text-align: center;
+}
+.page.account .account-empty > p { max-inline-size: 48ch; }
+.page.account .account-empty-glyph {
+  display: grid; place-items: center; inline-size: 64px; block-size: 64px;
+  border-radius: var(--cw-shape-full); background: var(--cw-surface-container-high); color: var(--cw-on-surface-variant);
+}
+.page.account .account-empty-title { margin: 0; font: var(--cw-type-title-large); }
+.page.account .account-loading { display: grid; justify-items: start; gap: 12px; }
+
+/* ---------------------------------------------------------------- Perfil y seguridad */
+@container account (min-width: 840px) {
+  .page.account .account-profile { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .page.account .account-profile > :is(.account-notice, .account-identity, .account-data) { grid-column: 1 / -1; }
+  .page.account .account-profile:not(:has(.account-google)) > .account-password { grid-column: 1 / -1; }
+}
+.page.account .account-identity { display: grid; gap: 12px; }
+.page.account .account-identity-row { display: grid; grid-template-columns: 56px minmax(0, 1fr) 48px; gap: 12px; align-items: center; }
+.page.account .account-monogram {
+  display: grid; place-items: center; inline-size: 56px; block-size: 56px; overflow: hidden;
+  border-radius: var(--cw-shape-full); background: var(--cw-primary-container); color: var(--cw-on-primary-container);
+  font: var(--cw-type-title-large);
+}
+.page.account .account-monogram img { inline-size: 100%; block-size: 100%; object-fit: cover; }
+.page.account .account-identity-copy { display: grid; gap: 2px; min-inline-size: 0; }
+.page.account .account-identity-name { margin: 0; font: var(--cw-type-title-large); overflow-wrap: anywhere; }
+.page.account .account-name-form { display: grid; gap: 12px; }
+.page.account .account-badges { display: flex; flex-wrap: wrap; gap: 8px; }
+.page.account .account-since { font: var(--cw-type-body-medium); }
+
+.page.account .account-form { display: grid; gap: 12px; }
+.page.account .account-rule { display: flex; align-items: center; gap: 8px; font: var(--cw-type-body-medium); color: var(--cw-on-surface-variant); }
+.page.account .account-rule[data-met="true"] { color: var(--cw-secondary); }
+.page.account .account-check { min-block-size: 48px; font: var(--cw-type-body-large); color: var(--cw-on-surface); }
+.page.account .account-check input { accent-color: var(--cw-secondary); }
+
+.page.account .account-google-row { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 12px; align-items: center; margin-block-end: 12px; }
+.page.account .account-google-mark {
+  display: grid; place-items: center; inline-size: 40px; block-size: 40px;
+  border: 1px solid var(--cw-outline-variant); border-radius: var(--cw-shape-full); background: var(--cw-surface-container-lowest);
+}
+
+.page.account .account-divider { block-size: 0; margin: 24px 0; border: 0; border-block-start: 1px solid var(--cw-outline-variant); }
+.page.account .account-danger { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.page.account .account-danger > div { display: grid; gap: 4px; min-inline-size: 0; }
+.page.account .account-danger-title { margin: 0; font: var(--cw-type-title-medium); color: var(--cw-error); }
+.page.account .account-danger-btn { min-block-size: 48px; border: 1px solid var(--cw-outline); border-radius: var(--cw-shape-xl); padding-inline: 16px; }
+
+/* ---------------------------------------------------------------- Dispositivos y sesiones */
+.page.account .account-summary { display: grid; gap: 12px; }
+.page.account .account-summary-copy { display: grid; gap: 4px; min-inline-size: 0; }
+.page.account .account-summary-copy > h2 { outline-offset: 2px; }
+.page.account .account-summary-actions { display: grid; gap: 8px; }
+.page.account .account-summary-actions > .cw-button { inline-size: 100%; }
+@container account (min-width: 600px) {
+  .page.account .account-summary { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .page.account .account-summary-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; }
+  .page.account .account-summary-actions > .cw-button { inline-size: auto; }
+}
+
+.page.account .account-session-list {
+  margin: 0; padding: 0; list-style: none;
+  border-radius: var(--cw-shape-lg-plus); background: var(--cw-surface-container-low);
+}
+.page.account .account-session {
+  display: grid; grid-template-columns: 40px minmax(0, 1fr) 48px; gap: 12px; align-items: center;
+  min-block-size: 80px; padding: 12px 16px;
+}
+.page.account .account-session + .account-session { border-block-start: 1px solid var(--cw-outline-variant); }
+@container account (min-width: 840px) {
+  .page.account .account-session { min-block-size: 64px; }
+}
+.page.account .account-session-glyph {
+  display: grid; place-items: center; inline-size: 40px; block-size: 40px;
+  border-radius: var(--cw-shape-full); background: var(--cw-surface-container-high); color: var(--cw-on-surface-variant);
+}
+.page.account .account-session[data-current="true"] .account-session-glyph { background: var(--cw-secondary-container); color: var(--cw-on-secondary-container); }
+.page.account .account-session-copy { display: grid; gap: 2px; min-inline-size: 0; }
+.page.account .account-session-name { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font: var(--cw-type-title-medium); }
+.page.account .account-session-device { min-inline-size: 0; overflow-wrap: anywhere; }
+.page.account .account-session-meta { font: var(--cw-type-body-medium); overflow-wrap: anywhere; }
+
+/* ---------------------------------------------------------------- Administración */
+.page.account .account-privacy {
+  display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 12px; align-items: start;
+  padding: 16px; border-radius: var(--cw-shape-lg-plus);
+  background: var(--cw-secondary-container); color: var(--cw-on-secondary-container); font: var(--cw-type-body-large);
+}
+.page.account .account-kpis-wrap { display: grid; gap: 8px; }
+.page.account .account-kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 0; }
+@container account (min-width: 840px) {
+  .page.account .account-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+.page.account .account-kpi {
+  display: grid; align-content: start; gap: 4px; min-inline-size: 0; padding: 16px;
+  border-radius: var(--cw-shape-lg-plus); background: var(--cw-surface-container-low);
+}
+.page.account .account-kpi dt { font: var(--cw-type-body-medium); color: var(--cw-on-surface-variant); }
+.page.account .account-kpi dd { margin: 0; font: 600 1.375rem/1.75rem var(--cw-font-mono); overflow-wrap: anywhere; }
+.page.account .account-kpi dd.muted { font: var(--cw-type-title-medium); }
+
+.page.account .account-policy-row { display: grid; grid-template-columns: minmax(0, 1fr) 52px; gap: 12px; align-items: center; }
+.page.account .account-policy-copy { display: grid; gap: 2px; min-inline-size: 0; }
+.page.account .account-policy-title { margin: 0; font: var(--cw-type-title-medium); }
+.page.account .account-policy .account-help { margin: 12px 0 0; }
+.page.account .account-switch {
+  display: grid; place-items: center; inline-size: 52px; min-block-size: 48px; padding: 0;
+  border: 0; border-radius: var(--cw-shape-md); background: transparent; cursor: pointer;
+}
+.page.account .account-switch[aria-disabled="true"] { cursor: not-allowed; }
+.page.account .account-switch[aria-busy="true"] { cursor: progress; }
+.page.account .account-switch-track {
+  display: flex; align-items: center; inline-size: 52px; block-size: 32px; padding: 0 4px;
+  border: 2px solid var(--cw-outline); border-radius: var(--cw-shape-full); background: var(--cw-surface-container-highest);
+  transition: background-color var(--cw-effect-fast), border-color var(--cw-effect-fast);
+}
+.page.account .account-switch-thumb {
+  display: grid; place-items: center; inline-size: 16px; block-size: 16px;
+  border-radius: var(--cw-shape-full); background: var(--cw-outline); color: var(--cw-secondary);
+  transition: inline-size var(--cw-spatial), block-size var(--cw-spatial), transform var(--cw-spatial), background-color var(--cw-effect-fast);
+}
+.page.account .account-switch[aria-checked="true"] .account-switch-track { background: var(--cw-secondary); border-color: var(--cw-secondary); }
+.page.account .account-switch[aria-checked="true"] .account-switch-thumb {
+  inline-size: 24px; block-size: 24px; transform: translateX(16px); background: var(--cw-on-secondary);
+}
+.page.account .account-switch[aria-disabled="true"]:not([aria-busy="true"]) .account-switch-track { border-style: dashed; }
+
+.page.account .account-users { display: grid; gap: 12px; min-inline-size: 0; }
+.page.account .account-users-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
+.page.account .account-filters .cw-chip { flex: none; }
+/* Only the chosen filter is tonal; the others stay outlined so selection reads at a glance. */
+.page.account .account-filters .cw-chip[aria-pressed="false"] {
+  background: transparent; color: var(--cw-on-surface-variant); border-color: var(--cw-outline);
+}
+.page.account .account-empty-inline {
+  display: grid; justify-items: start; gap: 8px; padding: 16px;
+  border-radius: var(--cw-shape-lg-plus); background: var(--cw-surface-container-low);
+}
+
+.page.account .account-user-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.page.account .account-user {
+  display: grid; grid-template-columns: 40px minmax(0, 1fr) 48px; gap: 8px; align-items: center;
+  grid-template-areas: "mono who act" "state state state" "meta meta meta";
+  padding: 16px; border-radius: var(--cw-shape-lg-plus); background: var(--cw-surface-container-low);
+}
+.page.account .account-user-mono {
+  grid-area: mono; display: grid; place-items: center; inline-size: 40px; block-size: 40px;
+  border-radius: var(--cw-shape-full); background: var(--cw-primary-container); color: var(--cw-on-primary-container);
+  font: var(--cw-type-label-large);
+}
+.page.account .account-user[data-disabled="true"] .account-user-mono { background: var(--cw-tertiary-container); color: var(--cw-on-tertiary-container); }
+.page.account .account-user-who { grid-area: who; display: grid; gap: 2px; min-inline-size: 0; }
+.page.account .account-user-name { font: var(--cw-type-title-medium); overflow-wrap: anywhere; }
+.page.account .account-user-state { grid-area: state; display: flex; flex-wrap: wrap; gap: 8px; }
+.page.account .account-user-meta { grid-area: meta; display: grid; gap: 2px; font: var(--cw-type-body-medium); min-inline-size: 0; overflow-wrap: anywhere; }
+.page.account .account-user-actions { grid-area: act; position: relative; }
+@container account (min-width: 840px) {
+  .page.account .account-user-list { gap: 0; border-radius: var(--cw-shape-lg-plus); background: var(--cw-surface-container-low); }
+  .page.account .account-user {
+    grid-template-columns: 40px minmax(0, 1fr) 156px minmax(0, 1fr) 48px; grid-template-areas: "mono who state meta act";
+    gap: 12px; min-block-size: 80px; padding: 12px 16px; border-radius: 0; background: transparent;
+  }
+  .page.account .account-user + .account-user { border-block-start: 1px solid var(--cw-outline-variant); }
+  .page.account .account-user-state { flex-direction: column; align-items: flex-start; gap: 4px; }
+}
+
+.page.account .account-menu {
+  position: absolute; inset-inline-end: 0; inset-block-start: calc(100% + 4px); z-index: 40;
+  display: grid; gap: 2px; inline-size: max-content; min-inline-size: 240px; max-inline-size: min(320px, calc(100vw - 32px));
+  padding: 8px; border-radius: var(--cw-shape-lg);
+  background: var(--cw-surface-container-high); color: var(--cw-on-surface);
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--cw-shadow) 18%, transparent);
+}
+.page.account .account-menu-item {
+  display: flex; align-items: flex-start; gap: 12px; min-block-size: 48px; padding: 12px;
+  border: 0; border-radius: var(--cw-shape-md); background: transparent; color: inherit;
+  font: var(--cw-type-label-large); text-align: start; cursor: pointer;
+  transition: background-color var(--cw-effect-fast);
+}
+.page.account .account-menu-item:hover { background: var(--cw-surface-container-highest); }
+.page.account .account-menu-item[data-danger="true"] { color: var(--cw-error); }
+.page.account .account-menu-item[aria-disabled="true"] { color: var(--cw-on-surface-variant); cursor: not-allowed; }
+.page.account .account-menu-item[aria-disabled="true"]:hover { background: transparent; }
+.page.account .account-menu-label { display: grid; gap: 2px; min-inline-size: 0; }
+.page.account .account-menu-why { font: var(--cw-type-body-small); color: var(--cw-on-surface-variant); }
+.page.account .account-menu-sep { block-size: 1px; margin-block: 4px; background: var(--cw-outline-variant); }
+
+/* ---------------------------------------------------------------- Sheets */
+.page.account .account-sheet-body { display: grid; gap: 12px; }
+.page.account .account-sheet-body p { margin: 0; max-inline-size: 68ch; }
+.page.account .account-sheet .input--lg { font: var(--cw-type-body-large); }
+.page.account .account-sheet-target {
+  display: flex; align-items: center; gap: 8px; padding: 12px 16px;
+  border-radius: var(--cw-shape-md); background: var(--cw-surface-container-highest); overflow-wrap: anywhere;
+}
+.page.account .account-sheet-target .account-email { color: var(--cw-on-surface); font: var(--cw-type-title-medium); }
+.page.account .account-warning {
+  display: flex; align-items: flex-start; gap: 8px; padding: 12px 16px;
+  border-radius: var(--cw-shape-md); background: var(--cw-error-container); color: var(--cw-on-error-container);
+  font: var(--cw-type-body-medium);
+}
+.page.account .account-warning[data-tone="tertiary"] { background: var(--cw-tertiary-container); color: var(--cw-on-tertiary-container); }
+.page.account .account-secret {
+  font: 600 1.125rem/1.5rem var(--cw-font-mono); letter-spacing: 0.04em; user-select: all;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------------------------------------------------------------- Accessibility modes */
+@media (prefers-reduced-motion: reduce) {
+  .page.account :is(.account-switch-track, .account-switch-thumb, .account-menu-item) { transition: none; }
+}
+@media (forced-colors: active) {
+  .page.account .account-switch-track { border-color: ButtonText; }
+  .page.account .account-switch[aria-checked="true"] .account-switch-thumb { background: Highlight; }
+  .page.account :is(.account-chip, .account-notice, .account-privacy, .account-kpi, .account-user, .account-session-list) { border: 1px solid CanvasText; }
+}

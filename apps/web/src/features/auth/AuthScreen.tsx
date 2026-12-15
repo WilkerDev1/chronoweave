@@ -41,6 +41,8 @@ function hostOf(url: string): string {
   }
 }
 
+const REGISTRATION_CLOSED = 'El registro de nuevas cuentas está cerrado en este servidor.'
+
 /** User-facing copy for an auth failure; never raw bodies, HTML or env names. */
 function authFailure(e: unknown): string {
   if (isNetworkError(e)) return PROBE_TEXT.offline
@@ -92,6 +94,7 @@ export function AuthScreen() {
   }, [editing])
 
   const submit = async () => {
+    if (tab === 'register' && registrationClosed) return
     const errs: Record<string, string> = {}
     if (!/^\S+@\S+\.\S+$/.test(email)) errs.email = 'Escribe un correo válido.'
     if (password.length < (tab === 'register' ? 8 : 1)) errs.password = tab === 'register' ? 'Usa al menos 8 caracteres.' : 'Escribe tu contraseña.'
@@ -105,7 +108,11 @@ export function AuthScreen() {
       if (!session || typeof session !== 'object' || typeof session.access_token !== 'string') throw new Error(PROBE_TEXT.unexpected)
       await completeLogin(session)
     } catch (e) {
-      if (isApiError(e) && (e.status === 401 || e.status === 403)) setErrors({ password: 'Correo o contraseña incorrectos.' })
+      if (tab === 'register' && isApiError(e) && (e.code === 'registration_closed' || e.status === 403)) {
+        setProviders((p) => (p ? { ...p, registration_open: false } : p))
+        setErrors({})
+      } else if (isApiError(e) && e.code === 'account_disabled') setErrors({ form: 'Esta cuenta está desactivada. Pide ayuda a quien administra el servidor.' })
+      else if (isApiError(e) && (e.status === 401 || e.status === 403)) setErrors({ password: 'Correo o contraseña incorrectos.' })
       else if (isApiError(e) && e.field && !isUnexpectedResponse(e)) setErrors({ [e.field === 'display_name' ? 'name' : e.field]: e.message })
       else setErrors({ form: authFailure(e) })
     } finally {
@@ -117,6 +124,8 @@ export function AuthScreen() {
   const googleEnabled = known && providers.google_enabled
   const emailEnabled = known ? providers.email_enabled : true
   const methods = (googleEnabled ? 1 : 0) + (emailEnabled ? 1 : 0)
+  const registrationClosed = known && providers.registration_open === false
+  const closedHere = tab === 'register' && registrationClosed
   const host = hostOf(server)
   const statusTone = probe === 'ok' ? 'synced' : probe === 'checking' || probe === 'idle' ? 'syncing' : probe === 'offline' ? 'offline' : 'error'
   const statusIcon = { ok: 'cloud_done', checking: 'sync', idle: 'dns', offline: 'cloud_off', unexpected: 'error' }[probe]
@@ -212,7 +221,14 @@ export function AuthScreen() {
           </button>
         </div>
 
-        {googleEnabled && (
+        {closedHere && (
+          <p className="hint" id="auth-closed" role="status">
+            <Icon name="lock" size={18} />
+            <span>{REGISTRATION_CLOSED} Si ya tienes cuenta, inicia sesión.</span>
+          </p>
+        )}
+
+        {googleEnabled && !closedHere && (
           <button
             type="button"
             className="google-btn"
@@ -233,7 +249,7 @@ export function AuthScreen() {
           </p>
         )}
 
-        {googleEnabled && emailEnabled && methods > 1 && (
+        {googleEnabled && emailEnabled && methods > 1 && !closedHere && (
           <div className="divider">
             <span>o con correo</span>
           </div>
@@ -313,7 +329,7 @@ export function AuthScreen() {
                 {errors.form}
               </p>
             )}
-            <button type="submit" className="cw-button" disabled={busy}>
+            <button type="submit" className="cw-button" disabled={busy || closedHere} aria-describedby={closedHere ? 'auth-closed' : undefined}>
               {busy ? 'Un momento…' : tab === 'login' ? 'Entrar' : 'Crear cuenta'}
             </button>
           </form>

@@ -24,6 +24,12 @@ code { font-family: var(--cw-font-mono); font-size: .9em; background: var(--cw-s
 
 .material-symbols-rounded.cw-icon {
   font-variation-settings: "FILL" 0, "wght" 500, "GRAD" 0, "opsz" 24;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 1em;
+  block-size: 1em;
+  overflow: hidden;
   line-height: 1;
   flex: none;
   user-select: none;

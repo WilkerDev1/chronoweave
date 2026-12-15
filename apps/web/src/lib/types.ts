@@ -12,6 +12,14 @@ export interface User {
   display_name: string
   avatar_url?: string | null
   auth_provider?: AuthProvider
+  /** Server role. Only `true` mounts the Administración tab; the server authorises every call. */
+  is_admin?: boolean
+  /** A local password exists (false for Google-only accounts). */
+  has_password?: boolean
+  /** An administrator reset the password: prompt for a new one in Perfil y seguridad. */
+  must_change_password?: boolean
+  disabled_at?: Iso | null
+  last_active_at?: Iso | null
   created_at?: Iso
   updated_at?: Iso
 }
@@ -19,6 +27,75 @@ export interface User {
 export interface AuthProviders {
   google_enabled: boolean
   email_enabled: boolean
+  /** `false` when the server only admits invited accounts; undefined on older servers (treated as open). */
+  registration_open?: boolean
+}
+
+// Account management ---------------------------------------------------------
+
+export type DeviceKind = 'web' | 'desktop' | 'android' | 'wear' | 'unknown'
+
+/** Device identity sent on login/register so the session list names each device. */
+export interface DeviceInfo {
+  device_name: string
+  device_kind: DeviceKind
+}
+
+export interface AccountSession {
+  id: Uuid
+  device_name: string | null
+  device_kind: DeviceKind
+  created_at: Iso
+  last_used_at?: Iso | null
+  expires_at: Iso
+  is_current: boolean
+}
+
+export interface PasswordChangeInput {
+  current_password?: string
+  new_password: string
+  revoke_other_sessions?: boolean
+}
+
+export interface PasswordChangeResult {
+  user: User
+  revoked_sessions: number
+}
+
+export interface AdminOverview {
+  registration_open: boolean
+  total_users: number | null
+  active_users: number | null
+  disabled_users: number | null
+  total_storage_bytes: number | null
+}
+
+export interface AdminUserSummary {
+  id: Uuid
+  email: string
+  display_name: string
+  auth_provider?: AuthProvider
+  is_admin: boolean
+  has_password: boolean
+  must_change_password: boolean
+  disabled_at?: Iso | null
+  created_at: Iso
+  last_active_at?: Iso | null
+  entry_count: number
+  attachment_count: number
+  storage_bytes: number
+  active_session_count: number
+}
+
+export interface AdminUserPatch {
+  is_admin?: boolean
+  disabled?: boolean
+}
+
+export interface AdminResetResult {
+  user_id: Uuid
+  temporary_password: string
+  revoked_sessions: number
 }
 
 export interface AuthSession {

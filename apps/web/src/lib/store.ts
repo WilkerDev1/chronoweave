@@ -513,10 +513,16 @@ export async function boot() {
   initTheme()
   window.addEventListener('online', () => void flushOutbox())
   window.addEventListener('offline', () => auth.mode === 'remote' && setSync({ status: 'offline' }))
-  auth.onLost(() => {
-    showSnack('La sesión caducó. Inicia sesión de nuevo.', { tone: 'error' })
-    void logout(false)
+  auth.onLost((reason) => {
+    // logout() clears the snackbar, so the explanation is shown once it has finished.
+    void logout(false).then(() =>
+      reason === 'disabled'
+        ? showSnack('Tu cuenta fue desactivada por un administrador.')
+        : showSnack('La sesión caducó. Inicia sesión de nuevo.', { tone: 'error' }),
+    )
   })
+  auth.onPasswordChangeRequired(onPasswordChangeRequired)
+  captureGoogleReturn()
   await detectTauriServer()
 
   // Google OAuth callback: the server redirects back with tokens in the fragment.
@@ -545,6 +551,59 @@ export async function boot() {
   } else {
     set({ phase: 'auth' })
   }
+}
+
+/** Hash of Mi cuenta (Perfil y seguridad opens first). */
+export const ACCOUNT_HASH = '#/cuenta'
+
+let passwordGateAt = 0
+/**
+ * 403 password_change_required: the server refuses work until the temporary password
+ * an administrator set is replaced. Re-read the profile (so Perfil shows the notice) and
+ * take the user to Mi cuenta. A burst of refused requests acts once.
+ */
+function onPasswordChangeRequired() {
+  const now = Date.now()
+  if (now - passwordGateAt < 4000) return
+  passwordGateAt = now
+  void refreshMe().catch(() => undefined)
+  if (location.hash !== ACCOUNT_HASH) location.hash = ACCOUNT_HASH
+  showSnack('Elige una contraseña nueva para seguir usando ChronoWeave.')
+}
+
+export type GoogleReturn = { linked: true } | { linked: false; error: string }
+let googleReturn: GoogleReturn | null = null
+
+/**
+ * Back from linking Google (`?google_linked=1` or `?google_error=…`). The query is
+ * removed right away so a reload never repeats the result; the active session is kept.
+ */
+function captureGoogleReturn() {
+  let params: URLSearchParams
+  try {
+    params = new URLSearchParams(location.search)
+  } catch {
+    return
+  }
+  const linked = params.get('google_linked')
+  const error = params.get('google_error')
+  if (linked === null && error === null) return
+  googleReturn = linked === '1' && error === null ? { linked: true } : { linked: false, error: error || 'unknown' }
+  params.delete('google_linked')
+  params.delete('google_error')
+  const q = params.toString()
+  try {
+    history.replaceState(history.state, '', `${location.pathname}${q ? `?${q}` : ''}${location.hash}`)
+  } catch {
+    /* history locked down: the result is still shown once */
+  }
+}
+
+/** The pending Google link result, handed out once. */
+export function takeGoogleReturn(): GoogleReturn | null {
+  const r = googleReturn
+  googleReturn = null
+  return r
 }
 
 export async function completeLogin(session: StoredSession) {
@@ -607,6 +666,42 @@ export async function logout(callServer = true) {
   auth.setSession(null)
   auth.setMode(null)
   set({ phase: 'auth', user: null, entries: {}, timers: [], catalog: EMPTY_CATALOG, goals: [], progress: {}, snack: null })
+}
+
+// ---------------------------------------------------------------------------
+// Account
+// ---------------------------------------------------------------------------
+
+/**
+ * Adopt a user the server just confirmed (profile, password, Google unlink, /auth/me).
+ * An answer for a different account than the one signed in is dropped.
+ */
+export function adoptUser(user: User | null | undefined): boolean {
+  if (!user || typeof user.id !== 'string') return false
+  if (state.user && state.user.id !== user.id) return false
+  set({ user })
+  const s = auth.session
+  if (s) auth.setSession({ ...s, user })
+  return true
+}
+
+/** Re-read the signed-in user from the server. Network failures keep the known profile. */
+export async function refreshMe(): Promise<User | null> {
+  if (auth.mode !== 'remote') return state.user
+  const user = await api.me()
+  // A response for a session that ended meanwhile must not resurrect it.
+  if (auth.mode !== 'remote' || !auth.session || state.phase !== 'ready') return state.user
+  return adoptUser(user) ? user : state.user
+}
+
+/**
+ * The server already ended this session (account deleted, current session revoked):
+ * drop local state without calling /auth/logout again.
+ */
+export function endSessionLocally(message?: string) {
+  void logout(false).then(() => {
+    if (message) showSnack(message)
+  })
 }
 
 export function resetLocalData() {

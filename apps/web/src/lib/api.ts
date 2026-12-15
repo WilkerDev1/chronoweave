@@ -9,8 +9,17 @@ import { localBackend } from './localBackend'
 import { normalizeAttachment, normalizeAttachments, normalizeEntries, normalizeEntry, normalizeStartResponse } from './normalize'
 import { storage, type BackendMode, type StoredSession } from './storage'
 import type {
+  AccountSession,
+  AdminOverview,
+  AdminResetResult,
+  AdminUserPatch,
+  AdminUserSummary,
   AttachmentMeta,
   AuthProviders,
+  DeviceInfo,
+  DeviceKind,
+  PasswordChangeInput,
+  PasswordChangeResult,
   AuthSession,
   BackupDocument,
   Catalog,
@@ -104,7 +113,36 @@ export function serverHost(): string {
 
 let session: StoredSession | null = storage.getSession()
 let mode: BackendMode | null = storage.getMode()
-let onAuthLost: (() => void) | null = null
+
+/** Why the session ended on the server's say-so: tokens expired/revoked, or the account was disabled. */
+export type AuthLostReason = 'expired' | 'disabled'
+
+/** Error codes the server uses on 403 for the signed-in account itself. */
+export const ACCOUNT_DISABLED = 'account_disabled'
+export const PASSWORD_CHANGE_REQUIRED = 'password_change_required'
+
+let onAuthLostCb: ((reason: AuthLostReason) => void) | null = null
+let onPasswordChangeCb: (() => void) | null = null
+
+/**
+ * End the session locally once. Only a live remote session can be lost: answers that
+ * arrive after a sign-out (or a second failure from the same burst) are ignored, so a
+ * disabled account is never reported again as an expired one.
+ */
+function onAuthLost(reason: AuthLostReason = 'expired') {
+  if (mode !== 'remote' || !session) return
+  onAuthLostCb?.(reason)
+}
+
+/** React to 403s that describe the signed-in account rather than the request. */
+function accountGate(e: unknown, authed: boolean) {
+  if (!authed || !(e instanceof ApiError) || e.status !== 403) return
+  if (e.code === ACCOUNT_DISABLED) onAuthLost('disabled')
+  else if (e.code === PASSWORD_CHANGE_REQUIRED) onPasswordChangeCb?.()
+}
+
+/** A 401/422 about the password the user typed, not about the access token. */
+const isPasswordRejection = (e: ApiError) => e.field === 'current_password' || e.code === 'invalid_password'
 
 export const auth = {
   get session() {
@@ -121,8 +159,12 @@ export const auth = {
     session = s
     storage.setSession(s)
   },
-  onLost(cb: () => void) {
-    onAuthLost = cb
+  onLost(cb: (reason: AuthLostReason) => void) {
+    onAuthLostCb = cb
+  },
+  /** The server refuses the request until the temporary password is replaced. */
+  onPasswordChangeRequired(cb: () => void) {
+    onPasswordChangeCb = cb
   },
 }
 
@@ -146,7 +188,15 @@ async function refreshTokens(): Promise<boolean> {
         } catch {
           throw new NetworkError()
         }
-        if (!res.ok) return false
+        if (!res.ok) {
+          // A disabled account answers the refresh with 403 account_disabled: end the
+          // session now (only if it is still the one this refresh spent).
+          if (res.status === 403 && session?.refresh_token === used) {
+            const err = await parseError(res)
+            if (err.code === ACCOUNT_DISABLED) onAuthLost('disabled')
+          }
+          return false
+        }
         let data: AuthSession
         try {
           data = parseJsonBody<AuthSession>(res.headers.get('content-type'), await res.text())
@@ -272,9 +322,11 @@ function xhrUpload<T>(url: string, form: FormData, token: string | undefined, on
       }
       if (ok) resolve(data as T)
       else {
-        const err = (data as { error?: { message?: string } | string } | null)?.error
+        const err = (data as { error?: { message?: string; code?: unknown; field?: unknown } | string } | null)?.error
         const msg = safeServerMessage(typeof err === 'string' ? err : err?.message)
-        reject(new ApiError(xhr.status, msg ?? genericStatusMessage(xhr.status)))
+        const code = err && typeof err === 'object' && typeof err.code === 'string' ? err.code : undefined
+        const field = err && typeof err === 'object' && typeof err.field === 'string' ? err.field : undefined
+        reject(new ApiError(xhr.status, msg ?? genericStatusMessage(xhr.status), code, field))
       }
     }
     xhr.send(form)
@@ -283,15 +335,17 @@ function xhrUpload<T>(url: string, form: FormData, token: string | undefined, on
 
 async function remoteRequest<T>(method: Method, path: string, opts: RequestOptions = {}, retried = false): Promise<T> {
   const url = buildUrl(path, opts.query)
-  const token = opts.auth === false ? undefined : session?.access_token
+  const authed = opts.auth !== false
+  const token = authed ? session?.access_token : undefined
   if (opts.form && opts.onProgress) {
     try {
       return await xhrUpload<T>(url, opts.form, token, opts.onProgress)
     } catch (e) {
-      if (e instanceof ApiError && e.status === 401 && opts.auth !== false && !retried) {
+      if (e instanceof ApiError && e.status === 401 && authed && !retried && !isPasswordRejection(e)) {
         if (await refreshTokens()) return remoteRequest<T>(method, path, opts, true)
-        onAuthLost?.()
+        onAuthLost('expired')
       }
+      accountGate(e, authed)
       throw e
     }
   }
@@ -309,11 +363,19 @@ async function remoteRequest<T>(method: Method, path: string, opts: RequestOptio
   } catch {
     throw new NetworkError()
   }
-  if (res.status === 401 && opts.auth !== false && !retried) {
+  if (res.status === 401 && authed && !retried) {
+    // A wrong current password is the user's typo, not an expired token: never spend a
+    // refresh (or end the session) on it.
+    const peek = await parseError(res.clone())
+    if (isPasswordRejection(peek)) throw peek
     if (await refreshTokens()) return remoteRequest<T>(method, path, opts, true)
-    onAuthLost?.()
+    onAuthLost('expired')
   }
-  if (!res.ok) throw await parseError(res)
+  if (!res.ok) {
+    const err = await parseError(res)
+    accountGate(err, authed)
+    throw err
+  }
   if (opts.raw) {
     // A raw download answered with an HTML page (SPA fallback, proxy or captive portal)
     // is not the file: reject it so callers can fall back (e.g. the client-side CSV).
@@ -437,7 +499,126 @@ function parseProviders(data: unknown): AuthProviders {
   const google = typeof d.google_enabled === 'boolean' ? d.google_enabled : d.google
   const email = typeof d.email_enabled === 'boolean' ? d.email_enabled : d.email
   if (typeof google !== 'boolean' || typeof email !== 'boolean') throw unexpectedResponse()
-  return { google_enabled: google, email_enabled: email }
+  const out: AuthProviders = { google_enabled: google, email_enabled: email }
+  if (typeof d.registration_open === 'boolean') out.registration_open = d.registration_open
+  return out
+}
+
+// ---------------------------------------------------------------------------
+// Device identity (sent on login/register; names the session in Mi cuenta)
+// ---------------------------------------------------------------------------
+
+function uaPlatform(ua: string): string {
+  if (/Android/i.test(ua)) return 'Android'
+  if (/iPhone|iPad|iPod/i.test(ua)) return 'iOS'
+  if (/CrOS/i.test(ua)) return 'ChromeOS'
+  if (/Windows/i.test(ua)) return 'Windows'
+  if (/Mac OS X|Macintosh/i.test(ua)) return 'macOS'
+  if (/Linux/i.test(ua)) return 'Linux'
+  return ''
+}
+
+function uaBrowser(ua: string): string {
+  if (/Edg\//.test(ua)) return 'Edge'
+  if (/Firefox\//.test(ua)) return 'Firefox'
+  if (/OPR\//.test(ua)) return 'Opera'
+  if (/Chrome\//.test(ua)) return 'Chrome'
+  if (/Safari\//.test(ua)) return 'Safari'
+  return 'Navegador'
+}
+
+/**
+ * `android` only inside the native Tauri Android app, `desktop` inside the Tauri desktop
+ * shell, `web` for every browser (an Android phone's browser included). The server
+ * classifies the Google sign-in callback as `web` too, so both paths agree.
+ */
+export function deviceKind(): DeviceKind {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : ''
+  if (isTauri()) return /Android/i.test(ua) ? 'android' : 'desktop'
+  return 'web'
+}
+
+export function deviceInfo(): DeviceInfo {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : ''
+  const kind = deviceKind()
+  const os = uaPlatform(ua)
+  let name: string
+  if (kind === 'desktop') name = `ChronoWeave para escritorio${os ? ` · ${os}` : ''}`
+  else if (kind === 'android') name = 'ChronoWeave para Android'
+  else if (os === 'Android') {
+    const browser = uaBrowser(ua)
+    name = browser === 'Navegador' ? 'Navegador Android' : `Navegador Android · ${browser}`
+  } else name = `${uaBrowser(ua)}${os ? ` · ${os}` : ''}`
+  return { device_name: name.slice(0, 80), device_kind: kind }
+}
+
+/**
+ * Account and admin endpoints exist only on a sync server. They never fall back to
+ * the local backend: in "Solo este dispositivo" the UI does not call them at all,
+ * and a stray call fails fast instead of reaching the network.
+ */
+function accountRequest<T>(method: Method, path: string, opts: RequestOptions = {}): Promise<T> {
+  if (mode !== 'remote') return Promise.reject(new ApiError(409, 'Conecta un servidor de sincronización para gestionar tu cuenta.', 'local_mode'))
+  return remoteRequest<T>(method, path, opts)
+}
+
+const SESSION_KINDS: readonly DeviceKind[] = ['web', 'desktop', 'android', 'wear', 'unknown']
+
+function normalizeSessions(data: unknown): AccountSession[] {
+  return asList<Record<string, unknown>>(data, 'sessions')
+    .filter((s) => s && typeof s === 'object' && typeof s.id === 'string')
+    .map((s) => ({
+      id: s.id as string,
+      device_name: typeof s.device_name === 'string' && s.device_name.trim() ? s.device_name.trim() : null,
+      device_kind: SESSION_KINDS.includes(s.device_kind as DeviceKind) ? (s.device_kind as DeviceKind) : 'unknown',
+      created_at: typeof s.created_at === 'string' ? s.created_at : '',
+      last_used_at: typeof s.last_used_at === 'string' ? s.last_used_at : null,
+      expires_at: typeof s.expires_at === 'string' ? s.expires_at : '',
+      is_current: s.is_current === true,
+    }))
+}
+
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+
+function normalizeOverview(data: unknown): AdminOverview {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw unexpectedResponse()
+  const d = data as Record<string, unknown>
+  if (typeof d.registration_open !== 'boolean') throw unexpectedResponse()
+  return {
+    registration_open: d.registration_open,
+    total_users: num(d.total_users),
+    active_users: num(d.active_users),
+    disabled_users: num(d.disabled_users),
+    total_storage_bytes: num(d.total_storage_bytes),
+  }
+}
+
+function normalizeAdminUser(raw: unknown): AdminUserSummary | null {
+  if (!raw || typeof raw !== 'object') return null
+  const u = raw as Record<string, unknown>
+  if (typeof u.id !== 'string' || typeof u.email !== 'string') return null
+  return {
+    id: u.id,
+    email: u.email,
+    display_name: typeof u.display_name === 'string' ? u.display_name : '',
+    auth_provider: u.auth_provider as AdminUserSummary['auth_provider'],
+    is_admin: u.is_admin === true,
+    has_password: u.has_password === true,
+    must_change_password: u.must_change_password === true,
+    disabled_at: typeof u.disabled_at === 'string' ? u.disabled_at : null,
+    created_at: typeof u.created_at === 'string' ? u.created_at : '',
+    last_active_at: typeof u.last_active_at === 'string' ? u.last_active_at : null,
+    entry_count: num(u.entry_count) ?? 0,
+    attachment_count: num(u.attachment_count) ?? 0,
+    storage_bytes: num(u.storage_bytes) ?? 0,
+    active_session_count: num(u.active_session_count) ?? 0,
+  }
+}
+
+function userOrThrow(raw: unknown): User {
+  const u = unwrap<unknown>(raw, 'user')
+  if (!u || typeof u !== 'object' || typeof (u as User).id !== 'string') throw unexpectedResponse()
+  return u as User
 }
 
 export const api = {
@@ -445,18 +626,72 @@ export const api = {
   providers: async (): Promise<AuthProviders> => parseProviders(await remoteRequest<unknown>('GET', '/auth/providers', { auth: false })),
   register: (email: string, password: string, display_name: string) =>
     remoteRequest<AuthSession>('POST', '/auth/register', {
-      body: { email, password, display_name, timezone: browserTimeZone() },
+      body: { email, password, display_name, timezone: browserTimeZone(), ...deviceInfo() },
       auth: false,
     }),
   login: (email: string, password: string) =>
-    remoteRequest<AuthSession>('POST', '/auth/login', { body: { email, password }, auth: false }),
+    remoteRequest<AuthSession>('POST', '/auth/login', { body: { email, password, ...deviceInfo() }, auth: false }),
   logout: () => remoteRequest<void>('POST', '/auth/logout', { body: { refresh_token: session?.refresh_token } }),
   me: async () => unwrap<User>(await request<unknown>('GET', '/auth/me'), 'user'),
-  googleStartUrl: () => {
-    const redirect = typeof location !== 'undefined' ? location.href.split('#')[0] : ''
-    return `${serverBase()}/api/v1/auth/google/start?redirect_uri=${enc(redirect)}`
-  },
+  /** Google sign-in (signed out). The server only accepts same-origin relative paths as `redirect_to`. */
+  googleStartUrl: () => `${serverBase()}/api/v1/auth/google/start?redirect_to=${enc('/')}`,
   wearPairCreate: () => request<WearPairCode>('POST', '/auth/wear-pair/create'),
+
+  // Account (sync server only) ----------------------------------------------------
+  account: {
+    updateProfile: async (display_name: string) => userOrThrow(await accountRequest<unknown>('PATCH', '/account/profile', { body: { display_name } })),
+    changePassword: async (input: PasswordChangeInput): Promise<PasswordChangeResult> => {
+      const data = await accountRequest<unknown>('POST', '/account/password', { body: input })
+      const d = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>
+      return { user: userOrThrow(d.user), revoked_sessions: num(d.revoked_sessions) ?? 0 }
+    },
+    unlinkGoogle: async () => userOrThrow(await accountRequest<unknown>('POST', '/account/google/unlink')),
+    /**
+     * Link Google to the signed-in account. The authenticated call returns Google's
+     * authorize URL; the server comes back with `?google_linked=1` or `?google_error=…`
+     * and never replaces the current session.
+     */
+    startGoogleLink: async (): Promise<string> => {
+      const d = await accountRequest<{ authorize_url?: unknown } | undefined>('POST', '/account/google/link/start', { body: {} })
+      const url = typeof d?.authorize_url === 'string' ? d.authorize_url : ''
+      if (!/^https?:\/\//i.test(url)) throw unexpectedResponse()
+      location.assign(url)
+      return url
+    },
+    sessions: async () => normalizeSessions(await accountRequest<unknown>('GET', '/account/sessions')),
+    revokeSession: (id: string) => accountRequest<void>('DELETE', `/account/sessions/${enc(id)}`),
+    revokeOtherSessions: async () => {
+      const d = await accountRequest<{ revoked?: unknown } | undefined>('POST', '/account/sessions/revoke-others')
+      return num(d?.revoked) ?? 0
+    },
+    remove: (confirm_email: string, current_password?: string) =>
+      accountRequest<void>('DELETE', '/account', { body: current_password ? { confirm_email, current_password } : { confirm_email } }),
+  },
+
+  // Administration (server metadata only, never user content) ------------------
+  admin: {
+    overview: async () => normalizeOverview(await accountRequest<unknown>('GET', '/admin/overview')),
+    setRegistrationOpen: async (registration_open: boolean) => {
+      const d = await accountRequest<{ registration_open?: unknown } | undefined>('PATCH', '/admin/config', { body: { registration_open } })
+      if (typeof d?.registration_open !== 'boolean') throw unexpectedResponse()
+      return d.registration_open
+    },
+    users: async () =>
+      asList<unknown>(await accountRequest<unknown>('GET', '/admin/users'), 'users')
+        .map(normalizeAdminUser)
+        .filter((u): u is AdminUserSummary => u !== null),
+    updateUser: async (id: string, patch: AdminUserPatch) => {
+      const u = normalizeAdminUser(unwrap<unknown>(await accountRequest<unknown>('PATCH', `/admin/users/${enc(id)}`, { body: patch }), 'user'))
+      if (!u) throw unexpectedResponse()
+      return u
+    },
+    resetPassword: async (id: string): Promise<AdminResetResult> => {
+      const d = await accountRequest<Record<string, unknown> | undefined>('POST', `/admin/users/${enc(id)}/reset-password`, { body: {} })
+      if (!d || typeof d.temporary_password !== 'string' || !d.temporary_password) throw unexpectedResponse()
+      return { user_id: typeof d.user_id === 'string' ? d.user_id : id, temporary_password: d.temporary_password, revoked_sessions: num(d.revoked_sessions) ?? 0 }
+    },
+    removeUser: (id: string) => accountRequest<void>('DELETE', `/admin/users/${enc(id)}`),
+  },
 
   // Catalog ----------------------------------------------------------------
   catalog: () => request<Catalog>('GET', '/catalog'),
