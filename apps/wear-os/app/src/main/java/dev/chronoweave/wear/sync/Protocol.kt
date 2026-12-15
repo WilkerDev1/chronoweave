@@ -120,8 +120,9 @@ data class GoalDto(
     @SerialName("target_ms") val targetMs: Long = 0L,
     /** "on_track" | "ahead" | "behind" | "met" */
     val pacing: String? = null,
-    /** Optional extensions (not part of the canonical server payload). */
+    /** `"day"` | `"week"` | `"month"` | `"custom"`; may be absent (older servers). See [parseGoalPeriod]. */
     val period: String? = null,
+    /** Optional extensions (not part of the canonical server payload). */
     @JsonNames("color_hex") val color: String? = null,
     @SerialName("activity_ids") val activityIds: List<String> = emptyList(),
 )
@@ -292,24 +293,39 @@ fun TimerDto.toModel(serverTimeMs: Long, skewMs: Long, localNow: Long, previous:
 
 fun QuickActivityDto.toModel() = WearQuickActivity(id = id, title = name, colorHex = color ?: DEFAULT_FAVORITE_COLOR)
 
-fun GoalDto.toModel(localNow: Long) = WearGoalSummary(
-    id = id,
-    title = name,
-    period = if (period?.lowercase()?.startsWith("week") == true) GoalPeriod.WEEK else GoalPeriod.DAY,
-    periodKnown = !period.isNullOrBlank(),
-    elapsedMs = actualMs.coerceAtLeast(0L),
-    targetMs = targetMs.coerceAtLeast(0L),
-    colorHex = color,
-    activityIds = activityIds,
-    snapshotAtEpochMs = localNow,
-    pacing = when (pacing?.lowercase()) {
-        "met" -> Pacing.MET
-        "ahead" -> Pacing.AHEAD
-        "on_track" -> Pacing.ON_TRACK
-        "behind" -> Pacing.BEHIND
-        else -> null
-    },
-)
+/**
+ * Maps the wire `period` to a [GoalPeriod]. Accepts the canonical `day`/`week`/`month`/`custom` and the storage
+ * spellings `daily`/`weekly`/`monthly` (plus `range`), case- and whitespace-insensitive. Null when absent or unknown.
+ */
+fun parseGoalPeriod(raw: String?): GoalPeriod? = when (raw?.trim()?.lowercase()) {
+    "day", "daily", "today" -> GoalPeriod.DAY
+    "week", "weekly" -> GoalPeriod.WEEK
+    "month", "monthly" -> GoalPeriod.MONTH
+    "custom", "range" -> GoalPeriod.CUSTOM
+    else -> null
+}
+
+fun GoalDto.toModel(localNow: Long): WearGoalSummary {
+    val parsed = parseGoalPeriod(period)
+    return WearGoalSummary(
+        id = id,
+        title = name,
+        period = parsed ?: GoalPeriod.DAY,
+        periodKnown = parsed != null,
+        elapsedMs = actualMs.coerceAtLeast(0L),
+        targetMs = targetMs.coerceAtLeast(0L),
+        colorHex = color,
+        activityIds = activityIds,
+        snapshotAtEpochMs = localNow,
+        pacing = when (pacing?.lowercase()) {
+            "met" -> Pacing.MET
+            "ahead" -> Pacing.AHEAD
+            "on_track" -> Pacing.ON_TRACK
+            "behind" -> Pacing.BEHIND
+            else -> null
+        },
+    )
+}
 
 /** Accepts either a bare snapshot or `{ "snapshot": {...} }` (wrapper some action responses use). */
 fun parseSnapshotEnvelope(body: String): SnapshotDto? {

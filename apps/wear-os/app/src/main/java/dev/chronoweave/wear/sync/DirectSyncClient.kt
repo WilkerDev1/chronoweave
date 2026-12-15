@@ -18,7 +18,7 @@ class DirectSyncClient(
         data class NetworkError(val cause: IOException) : Result
     }
 
-    class PairingException(val kind: Kind, message: String) : Exception(message) {
+    class PairingException(val kind: Kind, message: String, val httpCode: Int? = null) : Exception(message) {
         enum class Kind { INVALID_OR_EXPIRED, NETWORK, SERVER }
     }
 
@@ -26,10 +26,10 @@ class DirectSyncClient(
         val body = WireJson.encodeToString(PairExchangeRequestDto.serializer(), PairExchangeRequestDto(code))
         return when (val r = request("POST", "$baseUrl${WearProtocol.HTTP_PAIR_EXCHANGE}", null, body)) {
             is Result.Ok -> runCatching { WireJson.decodeFromString(PairExchangeResponseDto.serializer(), r.body) }
-                .getOrElse { throw PairingException(PairingException.Kind.SERVER, "Respuesta inválida") }
+                .getOrElse { throw PairingException(PairingException.Kind.SERVER, "invalid response") }
             is Result.HttpError -> when (r.code) {
-                400, 401, 403, 404, 409, 410, 422 -> throw PairingException(PairingException.Kind.INVALID_OR_EXPIRED, "HTTP ${r.code}")
-                else -> throw PairingException(PairingException.Kind.SERVER, "HTTP ${r.code}")
+                400, 401, 403, 404, 409, 410, 422 -> throw PairingException(PairingException.Kind.INVALID_OR_EXPIRED, "HTTP ${r.code}", r.code)
+                else -> throw PairingException(PairingException.Kind.SERVER, "HTTP ${r.code}", r.code)
             }
             is Result.NetworkError -> throw PairingException(PairingException.Kind.NETWORK, r.cause.message ?: "network")
         }

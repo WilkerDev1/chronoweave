@@ -195,7 +195,8 @@ class SyncEngine(
     sealed interface PairResult {
         data object Ok : PairResult
         data object InvalidOrExpired : PairResult
-        data class Failed(val reason: String) : PairResult
+        /** [network]: the server could not be reached; else [httpCode] is the server's error status, if any. */
+        data class Failed(val network: Boolean, val httpCode: Int? = null) : PairResult
     }
 
     suspend fun pair(code: String, serverUrl: String): PairResult = withContext(Dispatchers.IO) {
@@ -208,7 +209,8 @@ class SyncEngine(
         } catch (e: DirectSyncClient.PairingException) {
             when (e.kind) {
                 DirectSyncClient.PairingException.Kind.INVALID_OR_EXPIRED -> PairResult.InvalidOrExpired
-                else -> PairResult.Failed(e.message ?: "error")
+                DirectSyncClient.PairingException.Kind.NETWORK -> PairResult.Failed(network = true)
+                DirectSyncClient.PairingException.Kind.SERVER -> PairResult.Failed(network = false, httpCode = e.httpCode)
             }
         }
     }

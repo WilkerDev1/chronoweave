@@ -182,7 +182,11 @@ fun PairingSettingsScreen(
                                         }
                                         is SyncEngine.PairResult.Failed -> {
                                             haptic.performHapticFeedback(HapticFeedbackType.Reject)
-                                            context.getString(R.string.pair_failed, result.reason)
+                                            when {
+                                                result.network -> context.getString(R.string.pair_error_network)
+                                                result.httpCode != null -> context.getString(R.string.pair_failed, "HTTP ${result.httpCode}")
+                                                else -> context.getString(R.string.pair_error_response)
+                                            }
                                         }
                                     }
                                 }

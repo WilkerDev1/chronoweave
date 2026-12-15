@@ -49,8 +49,9 @@ data class WearQuickActivity(
     val colorHex: String,
 )
 
+/** Goal period as sent in `goals_summary[].period` (`day` | `week` | `month` | `custom`). */
 @Serializable
-enum class GoalPeriod { DAY, WEEK }
+enum class GoalPeriod { DAY, WEEK, MONTH, CUSTOM }
 
 @Serializable
 enum class Pacing { MET, AHEAD, ON_TRACK, BEHIND }
@@ -71,8 +72,8 @@ data class WearGoalSummary(
     /** Optional server-computed pacing; when absent the watch computes it locally. */
     val pacing: Pacing? = null,
     /**
-     * False when the server did not send a period (the canonical `goals_summary` has none today): [period] is then
-     * only a DAY fallback, and the UI must not label the goal "Today".
+     * False when the server did not send a recognisable period (older servers, or a value this build does not know):
+     * [period] is then only a DAY fallback for local pacing, and the UI shows no period badge rather than a wrong "Hoy".
      */
     val periodKnown: Boolean = true,
 )

@@ -56,7 +56,7 @@ object TimeMath {
 
     /**
      * Fraction (0..1) of the goal period that has passed. Days use an active window of 07:00–23:00 so a
-     * morning check does not read "Atrasado"; weeks start on Monday.
+     * morning check does not read "Atrasado"; weeks start on Monday, months on day 1.
      */
     fun periodProgress(period: GoalPeriod, now: Long, zone: ZoneId = ZoneId.systemDefault()): Double {
         val t = Instant.ofEpochMilli(now).atZone(zone)
@@ -75,6 +75,13 @@ object TimeMath {
                 val fullDays = ChronoUnit.DAYS.between(monday, dayStart).toDouble()
                 ((fullDays + dayFraction) / 7.0).coerceIn(0.0, 1.0)
             }
+            GoalPeriod.MONTH -> {
+                val fullDays = (t.dayOfMonth - 1).toDouble()
+                ((fullDays + dayFraction) / t.toLocalDate().lengthOfMonth()).coerceIn(0.0, 1.0)
+            }
+            // The watch does not know a custom goal's range: 0 keeps the local fallback neutral ("En ritmo") until
+            // the server's own pacing arrives (it always sends one).
+            GoalPeriod.CUSTOM -> 0.0
         }
     }
 

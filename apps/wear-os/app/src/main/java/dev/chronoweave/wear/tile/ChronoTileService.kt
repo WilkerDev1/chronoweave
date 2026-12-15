@@ -44,7 +44,7 @@ import java.time.Instant
 
 /**
  * Three-slot ProtoLayout Material 3 Tile (DESIGN_WEAR.md › Glance surfaces):
- * - top: active count ("2 activas · 1 pausada") or "Favoritas";
+ * - top: active count ("2 activas · 1 pausada") or "Favoritos";
  * - middle: focused timer name + elapsed h:mm driven by a platform [DynamicInstant] (ticks with zero app wakeups),
  *   or the first favorite; tap opens its detail;
  * - bottom: one edge-hugging button (Pausar / Reanudar / Iniciar) that opens the app to revalidate + execute.

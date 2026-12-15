@@ -1,5 +1,6 @@
 package dev.chronoweave.wear.ui.goals
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,10 +55,28 @@ fun dialGoals(state: WearState): List<WearGoalSummary> {
     )
 }
 
+/** Period badge shown above a goal's title: Hoy · Semana · Mes · Período (Today · Week · Month · Range). */
+@StringRes
+fun goalPeriodLabelRes(period: GoalPeriod): Int = when (period) {
+    GoalPeriod.DAY -> R.string.goal_today
+    GoalPeriod.WEEK -> R.string.goal_week
+    GoalPeriod.MONTH -> R.string.goal_month
+    GoalPeriod.CUSTOM -> R.string.goal_custom
+}
+
+/** Pacing badge text: Cumplido · Adelantado · En ritmo · Atrasado (Met · Ahead · On track · Behind). */
+@StringRes
+fun pacingLabelRes(pacing: Pacing): Int = when (pacing) {
+    Pacing.MET -> R.string.pacing_met
+    Pacing.AHEAD -> R.string.pacing_ahead
+    Pacing.ON_TRACK -> R.string.pacing_on_track
+    Pacing.BEHIND -> R.string.pacing_behind
+}
+
 /**
- * Goals dial: rotate the bezel to cycle through today's / this week's temporal goals. A crisp 4dp progress arc
- * hugs the outer edge (Mineral Sage when met/ahead, Copper otherwise), with tabular `elapsed / target` and a
- * pacing badge (En meta · Adelantado · En curso · Atrasado).
+ * Goals dial: rotate the bezel to cycle through the temporal goals (day, week, month or custom range). A crisp 4dp
+ * progress arc hugs the outer edge (Mineral Sage when met/ahead, Copper otherwise), with a period badge, tabular
+ * `elapsed / target` and a pacing badge.
  */
 @Composable
 fun GoalsDialScreen(state: WearState, now: Long) {
@@ -85,17 +104,9 @@ fun GoalsDialScreen(state: WearState, now: Long) {
 
             PerimeterArc(fraction = fraction, color = arcColor, trackColor = colors.outlineVariant.copy(alpha = 0.4f))
 
-            // Server goals carry no period yet: show no period label rather than a wrong "Today" on a weekly goal.
-            val periodLabel = if (!goal.periodKnown) null
-            else stringResource(if (goal.period == GoalPeriod.WEEK) R.string.goal_week else R.string.goal_today)
-            val pacingLabel = stringResource(
-                when (pacing) {
-                    Pacing.MET -> R.string.pacing_met
-                    Pacing.AHEAD -> R.string.pacing_ahead
-                    Pacing.ON_TRACK -> R.string.pacing_on_track
-                    Pacing.BEHIND -> R.string.pacing_behind
-                },
-            )
+            // No (or an unknown) period from the server: no badge, rather than a wrong "Hoy" on a monthly goal.
+            val periodLabel = if (goal.periodKnown) stringResource(goalPeriodLabelRes(goal.period)) else null
+            val pacingLabel = stringResource(pacingLabelRes(pacing))
             val title = goal.title.ifBlank { stringResource(R.string.goals) }
             val progress = stringResource(R.string.goal_progress, TimeMath.hm(elapsed), TimeMath.hm(goal.targetMs))
             Column(
@@ -105,7 +116,7 @@ fun GoalsDialScreen(state: WearState, now: Long) {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                if (periodLabel != null) Text(periodLabel, style = ChronoType.meta, color = colors.onSurfaceVariant)
+                if (periodLabel != null) Text(periodLabel, style = ChronoType.meta, color = colors.onSurfaceVariant, maxLines = 1)
                 Text(title, style = ChronoType.name, color = colors.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(2.dp))
                 Text(progress, style = ChronoType.rowTimer, color = colors.onSurface)
@@ -132,6 +143,7 @@ private fun PacingBadge(label: String, pacing: Pacing) {
         label,
         style = ChronoType.meta,
         color = fg,
+        maxLines = 1,
         modifier = Modifier.background(bg, RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 4.dp),
     )
 }
