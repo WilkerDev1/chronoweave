@@ -1,0 +1,4 @@
+# systemd-tmpfiles(8): state and backup directories for chronoweave-server.
+d /var/lib/chronoweave         0750 chronoweave chronoweave -
+d /var/lib/chronoweave/backups 0750 chronoweave chronoweave -
+d /etc/chronoweave             0750 root        chronoweave -

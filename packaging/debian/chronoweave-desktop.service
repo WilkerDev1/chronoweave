@@ -1,0 +1,26 @@
+# Optional: start ChronoWeave hidden in the tray at login so timers and
+# background sync keep running without an open window.
+#   systemctl --user enable --now chronoweave-desktop.service
+# Change flags with: systemctl --user edit chronoweave-desktop.service
+#   [Service]
+#   Environment=CHRONOWEAVE_DESKTOP_ARGS=
+# Contract: the Tauri shell must accept --background (start minimised to tray).
+[Unit]
+Description=ChronoWeave desktop background sync
+Documentation=file:///usr/share/metainfo/dev.chronoweave.Tracker.metainfo.xml
+PartOf=graphical-session.target
+After=graphical-session.target
+Requisite=graphical-session.target
+
+[Service]
+Type=simple
+Environment=CHRONOWEAVE_DESKTOP_ARGS=--background
+ExecStart=/usr/bin/chronoweave-desktop $CHRONOWEAVE_DESKTOP_ARGS
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=graphical-session.target

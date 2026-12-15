@@ -1,0 +1,2 @@
+# systemd-sysusers(8): dedicated unprivileged account for chronoweave-server.
+u chronoweave - "ChronoWeave sync server" /var/lib/chronoweave /usr/sbin/nologin

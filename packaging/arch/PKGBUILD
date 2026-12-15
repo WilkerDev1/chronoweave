@@ -1,0 +1,179 @@
+# Maintainer: ChronoWeave maintainers
+#
+# Split package built from the local ChronoWeave checkout:
+#   chronoweave-desktop  Tauri 2 desktop shell (webkit2gtk-4.1, tray)
+#   chronoweave-server   Axum + SQLite sync daemon (system + user units)
+#
+#   cd packaging/arch && makepkg -si           # build + install both
+#   CHRONOWEAVE_SRCROOT=/path/to/tree makepkg  # build another checkout
+#   makepkg --printsrcinfo > .SRCINFO          # refresh metadata
+#
+# Workspace contract (adjust the _desktop_* variables if it changes):
+#   apps/desktop/src-tauri   Cargo package "chronoweave-desktop", bin of the same name
+#   crates/tracker-server    Cargo package/bin "tracker-server"
+#   apps/web                 npm project producing dist/
+
+pkgbase=chronoweave
+pkgname=(chronoweave-desktop chronoweave-server)
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Personal time tracking with timers, calendar and goals"
+arch=(x86_64 aarch64)
+url="https://chronoweave.dev"
+# TODO(license): set the SPDX identifier once a LICENSE file is committed.
+license=('LicenseRef-proprietary')
+makedepends=(
+  cargo
+  cargo-tauri
+  nodejs
+  npm
+  pkgconf
+  gtk3
+  webkit2gtk-4.1
+  libayatana-appindicator
+  librsvg
+  openssl
+)
+options=(!lto !debug)
+source=()
+sha256sums=()
+
+_app_id=dev.chronoweave.Tracker
+_desktop_pkg=chronoweave-desktop
+_desktop_bin=chronoweave-desktop
+_server_pkg=tracker-server
+_server_bin=tracker-server
+_srcroot="${CHRONOWEAVE_SRCROOT:-$(realpath "${startdir:-.}/../..")}"
+
+prepare() {
+  rm -rf "${srcdir:?}/${pkgbase:?}"
+  mkdir -p "${srcdir}/${pkgbase}"
+
+  # Snapshot the working tree (committed or not) without build outputs.
+  tar -C "${_srcroot}" \
+    --exclude=./.git \
+    --exclude=./target \
+    --exclude='node_modules' \
+    --exclude=./research \
+    --exclude=./packaging/arch/src \
+    --exclude=./packaging/arch/pkg \
+    --exclude='*.pkg.tar.*' \
+    --exclude=./packaging/flatpak/build-dir \
+    --exclude=./packaging/flatpak/.flatpak-builder \
+    --exclude=./packaging/flatpak/repo \
+    -cf - . | tar -C "${srcdir}/${pkgbase}" -xf -
+
+  cd "${srcdir}/${pkgbase}"
+  export RUSTUP_TOOLCHAIN=stable
+  local locked=()
+  [[ -f Cargo.lock ]] && locked=(--locked)
+  cargo fetch "${locked[@]}" --target "$(rustc -vV | sed -n 's/^host: //p')"
+
+  cd apps/web
+  if [[ -f package-lock.json ]]; then
+    npm ci --no-audit --no-fund
+  else
+    npm install --no-audit --no-fund
+  fi
+}
+
+build() {
+  cd "${srcdir}/${pkgbase}"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  export CI=true
+
+  npm --prefix apps/web run build
+
+  cargo build --frozen --release -p "${_server_pkg}"
+
+  # Web assets are already built; skip Tauri's beforeBuildCommand.
+  cd apps/desktop
+  cargo tauri build --no-bundle --ci \
+    --config '{"build":{"beforeBuildCommand":""}}'
+}
+
+check() {
+  cd "${srcdir}/${pkgbase}"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo test --frozen --release --workspace --exclude "${_desktop_pkg}"
+}
+
+_install_desktop_assets() {
+  local assets="${srcdir}/${pkgbase}/packaging/assets"
+  install -Dm644 "${assets}/${_app_id}.desktop" -t "${pkgdir}/usr/share/applications/"
+  install -Dm644 "${assets}/${_app_id}.metainfo.xml" -t "${pkgdir}/usr/share/metainfo/"
+  install -Dm644 "${assets}/${_app_id}.svg" -t "${pkgdir}/usr/share/icons/hicolor/scalable/apps/"
+  local png size
+  for png in "${assets}"/icons/*/"${_app_id}.png"; do
+    [[ -e "${png}" ]] || continue
+    size="$(basename "$(dirname "${png}")")"
+    install -Dm644 "${png}" -t "${pkgdir}/usr/share/icons/hicolor/${size}/apps/"
+  done
+}
+
+_install_license() { # <package name>
+  local root="${srcdir}/${pkgbase}" f
+  for f in LICENSE LICENSE.md LICENSE-MIT LICENSE-APACHE COPYING; do
+    [[ -f "${root}/${f}" ]] && install -Dm644 "${root}/${f}" -t "${pkgdir}/usr/share/licenses/$1/"
+  done
+  return 0
+}
+
+package_chronoweave-desktop() {
+  pkgdesc="ChronoWeave desktop app: timers, calendar, goals and reports"
+  depends=(
+    cairo
+    gcc-libs
+    gdk-pixbuf2
+    glib2
+    glibc
+    gtk3
+    hicolor-icon-theme
+    libayatana-appindicator
+    libsoup3
+    openssl
+    webkit2gtk-4.1
+  )
+  optdepends=('chronoweave-server: self-hosted sync server')
+
+  cd "${srcdir}/${pkgbase}"
+  install -Dm755 "target/release/${_desktop_bin}" "${pkgdir}/usr/bin/chronoweave-desktop"
+  _install_desktop_assets
+  install -Dm644 packaging/debian/chronoweave-desktop.service \
+    -t "${pkgdir}/usr/lib/systemd/user/"
+  _install_license chronoweave-desktop
+}
+
+package_chronoweave-server() {
+  pkgdesc="ChronoWeave self-hosted sync server (Axum + SQLite)"
+  depends=(gcc-libs glibc)
+  optdepends=(
+    'sqlite: online backups and manual inspection'
+    'caddy: TLS reverse proxy'
+    'tailscale: private HTTPS via tailscale serve'
+  )
+  backup=(etc/chronoweave/server.env)
+
+  cd "${srcdir}/${pkgbase}"
+  install -Dm755 "target/release/${_server_bin}" "${pkgdir}/usr/bin/chronoweave-server"
+
+  install -d "${pkgdir}/usr/share/chronoweave"
+  cp -r --no-preserve=ownership apps/web/dist "${pkgdir}/usr/share/chronoweave/web"
+  find "${pkgdir}/usr/share/chronoweave/web" -type d -exec chmod 755 {} + \
+    -o -type f -exec chmod 644 {} +
+
+  install -Dm644 packaging/debian/chronoweave-server.service \
+    -t "${pkgdir}/usr/lib/systemd/system/"
+  install -Dm644 packaging/common/chronoweave-server.user.service \
+    "${pkgdir}/usr/lib/systemd/user/chronoweave-server.service"
+  install -Dm644 packaging/common/chronoweave.sysusers \
+    "${pkgdir}/usr/lib/sysusers.d/chronoweave.conf"
+  install -Dm644 packaging/common/chronoweave.tmpfiles \
+    "${pkgdir}/usr/lib/tmpfiles.d/chronoweave.conf"
+  sed 's|^CHRONOWEAVE_WEB_DIR=.*|CHRONOWEAVE_WEB_DIR=/usr/share/chronoweave/web|' \
+    packaging/common/server.env.example |
+    install -Dm600 /dev/stdin "${pkgdir}/etc/chronoweave/server.env"
+  install -Dm644 packaging/README.md -t "${pkgdir}/usr/share/doc/chronoweave-server/"
+  _install_license chronoweave-server
+}

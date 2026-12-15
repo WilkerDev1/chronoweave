@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=ChronoWeave
+GenericName=Time Tracker
+GenericName[es]=Registro de tiempo
+Comment=Track activities, timers and goals across desktop, web and watch
+Comment[es]=Registra actividades, cronómetros y metas en escritorio, web y reloj
+Icon=dev.chronoweave.Tracker
+Exec=chronoweave-desktop
+TryExec=chronoweave-desktop
+Terminal=false
+StartupNotify=true
+StartupWMClass=chronoweave-desktop
+Categories=Office;ProjectManagement;
+Keywords=time;tracker;timer;timesheet;pomodoro;productivity;tiempo;cronómetro;
+SingleMainWindow=true

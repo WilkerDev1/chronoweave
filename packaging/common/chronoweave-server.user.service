@@ -1,0 +1,30 @@
+# Per-user ChronoWeave sync server (no root, data under ~/.local/state).
+#   systemctl --user enable --now chronoweave-server.service
+# Override settings in ~/.config/chronoweave/server.env.
+[Unit]
+Description=ChronoWeave sync server (user instance)
+Documentation=file:///usr/share/doc/chronoweave-server/README.md
+After=network-online.target
+
+[Service]
+Type=simple
+StateDirectory=chronoweave
+Environment=CHRONOWEAVE_BIND=127.0.0.1:4311
+Environment=CHRONOWEAVE_PUBLIC_URL=http://127.0.0.1:4311
+Environment=CHRONOWEAVE_DATA_DIR=%S/chronoweave
+Environment=CHRONOWEAVE_DATABASE_URL=sqlite://%S/chronoweave/tracker.db?mode=rwc
+Environment=CHRONOWEAVE_WEB_DIR=/usr/share/chronoweave/web
+Environment=RUST_LOG=info
+EnvironmentFile=-%E/chronoweave/server.env
+ExecStart=/usr/bin/chronoweave-server
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=default.target

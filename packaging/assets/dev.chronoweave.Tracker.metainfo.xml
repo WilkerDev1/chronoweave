@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream 1.0 metainfo for ChronoWeave (Flatpak, GNOME Software, KDE Discover). -->
+<component type="desktop-application">
+  <id>dev.chronoweave.Tracker</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <!-- TODO(license): replace once the project LICENSE file is chosen. -->
+  <project_license>LicenseRef-proprietary</project_license>
+
+  <name>ChronoWeave</name>
+  <summary>Personal time tracking with timers, calendar and goals</summary>
+  <summary xml:lang="es">Registro personal de tiempo con cronómetros, calendario y metas</summary>
+
+  <developer id="dev.chronoweave">
+    <name>ChronoWeave</name>
+  </developer>
+
+  <description>
+    <p>
+      ChronoWeave keeps your running activity and what you can start next on the first screen.
+      Start, pause and correct entries in place, plan blocks on a calendar, and review where your
+      time went with reports that explain it by project, task and tag.
+    </p>
+    <p>Features:</p>
+    <ul>
+      <li>Persistent timers that survive restarts and keep running in the system tray</li>
+      <li>Calendar planning with logged and planned blocks</li>
+      <li>Projects, tasks, clients and tags to organise history</li>
+      <li>Journal notes and attachments on every entry</li>
+      <li>Goals and detailed reports with CSV and JSON export</li>
+      <li>Optional self-hosted sync server: your data stays on your own hardware</li>
+    </ul>
+    <p xml:lang="es">
+      ChronoWeave muestra en la primera pantalla la actividad en curso y lo que puedes iniciar.
+      Inicia, pausa y corrige entradas en su sitio, planifica bloques en el calendario y revisa
+      tu tiempo con informes por proyecto, tarea y etiqueta.
+    </p>
+  </description>
+
+  <!-- TODO(domain): the app ID implies ownership of chronoweave.dev; update if the
+       project is published under a different domain or forge. -->
+  <url type="homepage">https://chronoweave.dev</url>
+
+  <launchable type="desktop-id">dev.chronoweave.Tracker.desktop</launchable>
+  <icon type="stock">dev.chronoweave.Tracker</icon>
+
+  <provides>
+    <binary>chronoweave-desktop</binary>
+  </provides>
+
+  <categories>
+    <category>Office</category>
+    <category>ProjectManagement</category>
+  </categories>
+
+  <keywords>
+    <keyword>time</keyword>
+    <keyword>tracker</keyword>
+    <keyword>timer</keyword>
+    <keyword>timesheet</keyword>
+    <keyword>productivity</keyword>
+  </keywords>
+
+  <branding>
+    <color type="primary" scheme_preference="light">#FFDBCD</color>
+    <color type="primary" scheme_preference="dark">#763015</color>
+  </branding>
+
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+    <control>touch</control>
+  </supports>
+
+  <content_rating type="oars-1.1"/>
+
+  <releases>
+    <release version="0.1.0" date="2026-12-15" type="development">
+      <description>
+        <p>First Rust and Tauri build of ChronoWeave with a self-hosted sync server.</p>
+      </description>
+    </release>
+  </releases>
+</component>

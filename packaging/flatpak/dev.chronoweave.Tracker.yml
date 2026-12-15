@@ -1,0 +1,92 @@
+# ChronoWeave Flatpak manifest.
+#
+# Build with packaging/flatpak/build-flatpak.sh, which first generates the
+# offline source lists this manifest expects:
+#   generated/cargo-sources.json  (flatpak-cargo-generator.py  <- Cargo.lock)
+#   generated/node-sources.json   (flatpak-node-generator npm  <- package-lock.json)
+#   shared-modules/               (github.com/flathub/shared-modules checkout)
+# The build sandbox has no network: every crate and npm tarball comes from
+# those lists, so the build is reproducible and works fully offline once the
+# flatpak-builder download cache is warm.
+#
+# GNOME 48 is the target; GNOME 47 also works (change runtime-version and the
+# extension branch follows the SDK automatically). Both ship webkit2gtk-4.1.
+
+id: dev.chronoweave.Tracker
+runtime: org.gnome.Platform
+runtime-version: '48'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  - org.freedesktop.Sdk.Extension.node22
+command: chronoweave-desktop
+
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # Sync with the self-hosted ChronoWeave server (LAN / Tailscale).
+  - --share=network
+  # System tray: StatusNotifierItem host + tray-icon's runtime icon cache.
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --filesystem=xdg-run/tray-icon:create
+  # Desktop notifications for timer reminders.
+  - --talk-name=org.freedesktop.Notifications
+
+modules:
+  # libayatana-appindicator (+ libdbusmenu-gtk3, ayatana-ido) for the tray.
+  - shared-modules/libayatana-appindicator/libayatana-appindicator-gtk3.json
+
+  - name: chronoweave
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/node22/bin
+      env:
+        CARGO_HOME: /run/build/chronoweave/cargo
+        CARGO_NET_OFFLINE: 'true'
+        CARGO_TARGET_DIR: /run/build/chronoweave/target
+        RUSTFLAGS: -C strip=symbols
+        XDG_CACHE_HOME: /run/build/chronoweave/flatpak-node/cache
+        npm_config_cache: /run/build/chronoweave/flatpak-node/npm-cache
+        npm_config_offline: 'true'
+        npm_config_audit: 'false'
+        npm_config_fund: 'false'
+        CI: 'true'
+    build-commands:
+      # 1. Web client (Tauri frontendDist).
+      - npm ci --offline --prefix apps/web
+      - npm run --prefix apps/web build
+      # 2. Desktop shell. tauri/custom-protocol is what `cargo tauri build`
+      #    enables: it embeds the built assets instead of the dev server URL.
+      - cargo --offline build --release -p chronoweave-desktop --features tauri/custom-protocol
+      # 3. Install binary + desktop integration.
+      - install -Dm755 "${CARGO_TARGET_DIR}/release/chronoweave-desktop" /app/bin/chronoweave-desktop
+      - install -Dm644 packaging/assets/dev.chronoweave.Tracker.desktop -t /app/share/applications/
+      - install -Dm644 packaging/assets/dev.chronoweave.Tracker.metainfo.xml -t /app/share/metainfo/
+      - install -Dm644 packaging/assets/dev.chronoweave.Tracker.svg -t /app/share/icons/hicolor/scalable/apps/
+      - |
+        for png in packaging/assets/icons/*/dev.chronoweave.Tracker.png; do
+          size="$(basename "$(dirname "$png")")"
+          install -Dm644 "$png" -t "/app/share/icons/hicolor/${size}/apps/"
+        done
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - .git
+          - target
+          - research
+          - apps/web/node_modules
+          - apps/web/dist
+          - packaging/arch/src
+          - packaging/arch/pkg
+          - packaging/flatpak/.flatpak-builder
+          - packaging/flatpak/build-dir
+          - packaging/flatpak/repo
+          - packaging/flatpak/dist
+          - packaging/flatpak/generated
+          - packaging/flatpak/shared-modules
+          - packaging/flatpak/flatpak-builder-tools
+      - generated/cargo-sources.json
+      - generated/node-sources.json

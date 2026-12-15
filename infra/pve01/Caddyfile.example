@@ -1,0 +1,55 @@
+# Caddy in front of ChronoWeave on CT 160 (chronoweave-sync).
+#
+# Install: INSTALL_CADDY=1 infra/pve01/provision-ct.sh
+# Use:     copy to /etc/caddy/Caddyfile inside the CT, adjust the site address,
+#          set CHRONOWEAVE_BIND=127.0.0.1:4311 and CHRONOWEAVE_PUBLIC_URL to the
+#          https:// origin below in /etc/chronoweave/server.env, then
+#            systemctl restart chronoweave-sync caddy
+#
+# Pick ONE site block.
+{
+	# Uncomment for a public domain with Let's Encrypt.
+	# email admin@example.com
+}
+
+# --- A. LAN HTTPS with Caddy's internal CA ---------------------------------
+# Clients must trust the root CA at /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt
+chronoweave-sync.lan, 10.0.0.88 {
+	tls internal
+
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	request_body {
+		max_size 25MB
+	}
+
+	reverse_proxy 127.0.0.1:4311 {
+		# Live timer updates (SSE / WebSocket) must not be buffered.
+		flush_interval -1
+		health_uri /health
+		health_interval 30s
+	}
+
+	log {
+		output stderr
+		format console
+	}
+}
+
+# --- B. Public domain with automatic ACME certificates ---------------------
+# Needs ports 80/443 forwarded to 10.0.0.88 and a DNS record for the name.
+#
+# sync.example.com {
+# 	encode zstd gzip
+# 	header Strict-Transport-Security "max-age=31536000"
+# 	reverse_proxy 127.0.0.1:4311 {
+# 		flush_interval -1
+# 	}
+# }

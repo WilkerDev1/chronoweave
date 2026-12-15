@@ -1,0 +1,14 @@
+# Build outputs
+arch/src/
+arch/pkg/
+arch/*.pkg.tar.*
+arch/*.log
+flatpak/.flatpak-builder/
+flatpak/build-dir/
+flatpak/repo/
+flatpak/dist/
+flatpak/generated/
+flatpak/shared-modules/
+flatpak/flatpak-builder-tools/
+debian/.work/
+debian/dist/
