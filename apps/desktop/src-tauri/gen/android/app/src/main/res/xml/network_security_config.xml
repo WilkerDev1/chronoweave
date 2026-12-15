@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  ChronoWeave network policy (also governs the Wear bridge's HttpURLConnection calls).
+  - Everything defaults to HTTPS with the system trust store, which covers the Tailscale
+    server at https://pve01.tail70ad2d.ts.net (valid Let's Encrypt cert issued by Tailscale).
+  - Cleartext http:// is allowed only for the self-hosted tracker-server on the home LAN
+    (10.0.0.0/24) and for loopback / emulator host. network_security_config has no CIDR
+    syntax, so the known LAN server addresses are listed explicitly; add a <domain> here if
+    the server moves. The bridge's ServerUrlPolicy separately refuses http:// for public hosts.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">tail70ad2d.ts.net</domain>
+    </domain-config>
+
+    <domain-config cleartextTrafficPermitted="true">
+        <!-- Home LAN tracker-server (pve01), port 4311. -->
+        <domain includeSubdomains="false">10.0.0.160</domain>
+        <domain includeSubdomains="false">10.0.0.88</domain>
+        <!-- Loopback and the Android emulator's alias for the host machine. -->
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">10.0.2.2</domain>
+    </domain-config>
+</network-security-config>

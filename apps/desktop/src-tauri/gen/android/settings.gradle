@@ -1,0 +1,8 @@
+include ':app'
+
+apply from: 'tauri.settings.gradle'
+
+// ChronoWeave Wear OS bridge (Wearable Data Layer over Bluetooth), see
+// apps/android-wear-bridge/INTEGRATION.md.
+include ':wear-bridge'
+project(':wear-bridge').projectDir = file('../../../../android-wear-bridge/wear-bridge')
