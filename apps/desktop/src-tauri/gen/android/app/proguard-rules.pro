@@ -22,3 +22,8 @@
 # ChronoWeave Wear bridge plugin: Tauri resolves the class and its @InvokeArg classes by reflection.
 -keep class dev.chronoweave.tracker.WearBridgePlugin { *; }
 -keep class dev.chronoweave.tracker.*Args { *; }
+
+# Keep Room / WorkManager generated implementations (required by notification & wear-bridge workers in R8 release builds).
+-keep class * extends androidx.room.RoomDatabase { <init>(); }
+-keep class androidx.work.impl.WorkDatabase_Impl { <init>(); }
+-keep class * extends androidx.work.ListenableWorker { <init>(android.content.Context, androidx.work.WorkerParameters); }
