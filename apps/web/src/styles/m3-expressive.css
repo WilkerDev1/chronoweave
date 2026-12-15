@@ -1,0 +1,325 @@
+/* ChronoWeave • set data-theme on the document root before first paint. */
+:root, [data-theme="light"] {
+  color-scheme: light;
+  --cw-font-display: "Fraunces", Georgia, serif;
+  --cw-font-sans: "Source Sans 3", system-ui, sans-serif;
+  --cw-font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --cw-shape-none: 0px;
+  --cw-shape-xs: 4px;
+  --cw-shape-sm: 8px;
+  --cw-shape-md: 12px;
+  --cw-shape-lg: 16px;
+  --cw-shape-lg-plus: 20px;
+  --cw-shape-xl: 28px;
+  --cw-shape-xl-plus: 32px;
+  --cw-shape-xxl: 48px;
+  --cw-shape-full: 9999px;
+  --cw-spatial-fast: 200ms cubic-bezier(.2, .9, .3, 1.12);
+  --cw-spatial: 360ms cubic-bezier(.22, .8, .25, 1.08);
+  --cw-spatial-slow: 500ms cubic-bezier(.25, .75, .25, 1.04);
+  --cw-effect-fast: 120ms cubic-bezier(.2, 0, 0, 1);
+  --cw-effect: 200ms cubic-bezier(.2, 0, 0, 1);
+  --cw-effect-slow: 300ms cubic-bezier(.2, 0, 0, 1);
+  --cw-type-display-large: 740 3.5625rem/4rem var(--cw-font-display);
+  --cw-type-display-medium: 720 2.8125rem/3.25rem var(--cw-font-display);
+  --cw-type-display-small: 720 2.25rem/2.75rem var(--cw-font-display);
+  --cw-type-headline-large: 700 2rem/2.5rem var(--cw-font-sans);
+  --cw-type-headline-medium: 700 1.75rem/2.25rem var(--cw-font-sans);
+  --cw-type-headline-small: 680 1.5rem/2rem var(--cw-font-sans);
+  --cw-type-title-large: 660 1.375rem/1.75rem var(--cw-font-sans);
+  --cw-type-title-medium: 650 1rem/1.5rem var(--cw-font-sans);
+  --cw-type-title-small: 650 0.875rem/1.25rem var(--cw-font-sans);
+  --cw-type-body-large: 430 1rem/1.5rem var(--cw-font-sans);
+  --cw-type-body-medium: 430 0.875rem/1.25rem var(--cw-font-sans);
+  --cw-type-body-small: 450 0.75rem/1rem var(--cw-font-sans);
+  --cw-type-label-large: 650 0.875rem/1.25rem var(--cw-font-sans);
+  --cw-type-label-medium: 650 0.75rem/1rem var(--cw-font-sans);
+  --cw-type-label-small: 650 0.6875rem/1rem var(--cw-font-sans);
+  --cw-primary: #943B20;
+  --cw-on-primary: #FFFFFF;
+  --cw-primary-container: #FFDBCD;
+  --cw-on-primary-container: #491804;
+  --cw-secondary: #315F4B;
+  --cw-on-secondary: #FFFFFF;
+  --cw-secondary-container: #CDEBD7;
+  --cw-on-secondary-container: #123727;
+  --cw-tertiary: #765000;
+  --cw-on-tertiary: #FFFFFF;
+  --cw-tertiary-container: #FFE1A2;
+  --cw-on-tertiary-container: #402A00;
+  --cw-error: #A32623;
+  --cw-on-error: #FFFFFF;
+  --cw-error-container: #FFDAD6;
+  --cw-on-error-container: #570004;
+  --cw-surface: #FFF8F2;
+  --cw-on-surface: #241C17;
+  --cw-on-surface-variant: #574941;
+  --cw-surface-dim: #E4D8CE;
+  --cw-surface-bright: #FFF8F2;
+  --cw-surface-container-lowest: #FFFFFF;
+  --cw-surface-container-low: #FBF2E9;
+  --cw-surface-container: #F5ECE2;
+  --cw-surface-container-high: #EFE5DB;
+  --cw-surface-container-highest: #E9DED4;
+  --cw-outline: #796A60;
+  --cw-outline-variant: #D5C5B9;
+  --cw-inverse-surface: #372F29;
+  --cw-inverse-on-surface: #FBF2E9;
+  --cw-inverse-primary: #FFAF91;
+  --cw-surface-tint: #943B20;
+  --cw-background: #FFF8F2;
+  --cw-on-background: #241C17;
+  --cw-surface-variant: #E9DED4;
+  --cw-shadow: #000000;
+  --cw-scrim: #000000;
+  --cw-focus: #773017;
+  --cw-primary-fixed: #FFDBCD;
+  --cw-primary-fixed-dim: #FFAF91;
+  --cw-on-primary-fixed: #391000;
+  --cw-on-primary-fixed-variant: #762909;
+  --cw-secondary-fixed: #CDEBD7;
+  --cw-secondary-fixed-dim: #A5D3B7;
+  --cw-on-secondary-fixed: #062116;
+  --cw-on-secondary-fixed-variant: #204634;
+  --cw-tertiary-fixed: #FFE1A2;
+  --cw-tertiary-fixed-dim: #F7C464;
+  --cw-on-tertiary-fixed: #271900;
+  --cw-on-tertiary-fixed-variant: #563800;
+  --cw-project-copper: #943B20;
+  --cw-project-forest: #315F4B;
+  --cw-project-ocean: #165879;
+  --cw-project-ochre: #765000;
+  --cw-project-brick: #972E3F;
+  --cw-project-teal: #006462;
+  --cw-project-olive: #535D1C;
+  --cw-project-slate: #405869;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --cw-primary: #FFAF91;
+  --cw-on-primary: #552009;
+  --cw-primary-container: #763015;
+  --cw-on-primary-container: #FFDCCC;
+  --cw-secondary: #A5D3B7;
+  --cw-on-secondary: #0D3727;
+  --cw-secondary-container: #254D3B;
+  --cw-on-secondary-container: #D0EFDA;
+  --cw-tertiary: #F7C464;
+  --cw-on-tertiary: #412B00;
+  --cw-tertiary-container: #594000;
+  --cw-on-tertiary-container: #FFE4AC;
+  --cw-error: #FFB4AB;
+  --cw-on-error: #690005;
+  --cw-error-container: #850C12;
+  --cw-on-error-container: #FFDAD6;
+  --cw-surface: #171411;
+  --cw-on-surface: #F5EAE1;
+  --cw-on-surface-variant: #D4C3B8;
+  --cw-surface-dim: #171411;
+  --cw-surface-bright: #403833;
+  --cw-surface-container-lowest: #100E0C;
+  --cw-surface-container-low: #201C19;
+  --cw-surface-container: #26211D;
+  --cw-surface-container-high: #302A25;
+  --cw-surface-container-highest: #3B342E;
+  --cw-outline: #AC9B90;
+  --cw-outline-variant: #574B43;
+  --cw-inverse-surface: #F0E6DE;
+  --cw-inverse-on-surface: #372F29;
+  --cw-inverse-primary: #943B20;
+  --cw-surface-tint: #FFAF91;
+  --cw-background: #171411;
+  --cw-on-background: #F5EAE1;
+  --cw-surface-variant: #3B342E;
+  --cw-shadow: #000000;
+  --cw-scrim: #000000;
+  --cw-focus: #FFC5AA;
+  --cw-primary-fixed: #FFDBCD;
+  --cw-primary-fixed-dim: #FFAF91;
+  --cw-on-primary-fixed: #391000;
+  --cw-on-primary-fixed-variant: #762909;
+  --cw-secondary-fixed: #CDEBD7;
+  --cw-secondary-fixed-dim: #A5D3B7;
+  --cw-on-secondary-fixed: #062116;
+  --cw-on-secondary-fixed-variant: #204634;
+  --cw-tertiary-fixed: #FFE1A2;
+  --cw-tertiary-fixed-dim: #F7C464;
+  --cw-on-tertiary-fixed: #271900;
+  --cw-on-tertiary-fixed-variant: #563800;
+  --cw-project-copper: #FFAF91;
+  --cw-project-forest: #A5D3B7;
+  --cw-project-ocean: #92CDF1;
+  --cw-project-ochre: #F7C464;
+  --cw-project-brick: #FFA8B0;
+  --cw-project-teal: #7AD8CC;
+  --cw-project-olive: #CAD882;
+  --cw-project-slate: #B7CCDB;
+}
+
+
+.cw-app {
+  margin: 0;
+  background: var(--cw-surface);
+  color: var(--cw-on-surface);
+  font: var(--cw-type-body-large);
+  font-optical-sizing: auto;
+  accent-color: var(--cw-primary);
+}
+:where(.cw-app, .cw-sheet) *, .cw-sheet { box-sizing: border-box; }
+.cw-metric, .cw-timer, .cw-app time {
+  font-variant-numeric: lining-nums tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+.cw-timer {
+  font-family: var(--cw-font-mono);
+  font-weight: 600;
+  white-space: nowrap;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+.cw-card, .cw-sheet {
+  padding: 20px;
+  border-radius: var(--cw-shape-lg-plus);
+  color: var(--cw-on-surface);
+  background: var(--cw-surface-container-low);
+}
+.cw-card {
+  display: block;
+  min-inline-size: 0;
+  transition: transform var(--cw-spatial-fast), background-color var(--cw-effect);
+}
+.cw-segments, .cw-rail, .cw-bar {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  background: var(--cw-surface-container);
+  padding: 8px;
+}
+.cw-segments { flex-wrap: wrap; border-radius: var(--cw-shape-xl); }
+.cw-rail { flex-direction: column; inline-size: 88px; }
+.cw-bar {
+  padding-block-end: calc(8px + env(safe-area-inset-bottom, 0px));
+  flex-wrap: wrap;
+}
+.cw-button, .cw-chip, :is(.cw-segments, .cw-rail, .cw-bar) > :is(button, a) {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-inline-size: 44px;
+  min-block-size: 48px;
+  padding: 10px 16px;
+  border: 1px solid transparent;
+  /* Finite pill radius keeps interpolation visible throughout the press. */
+  border-radius: var(--cw-shape-xl);
+  background: var(--cw-primary);
+  color: var(--cw-on-primary);
+  font: var(--cw-type-label-large);
+  text-align: center;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: border-radius var(--cw-spatial), transform var(--cw-spatial-fast),
+    background-color var(--cw-effect-fast), color var(--cw-effect-fast);
+}
+.cw-chip, .cw-button[data-tone="tonal"] {
+  background: var(--cw-secondary-container);
+  color: var(--cw-on-secondary-container);
+}
+.cw-chip { min-block-size: 44px; padding: 8px 12px; border-radius: var(--cw-shape-md); }
+:is(.cw-segments, .cw-rail, .cw-bar) > :is(button, a) {
+  color: var(--cw-on-surface-variant);
+  background: transparent;
+  padding: 8px;
+  flex: 1 1 0;
+}
+:is(.cw-rail, .cw-bar) > :is(button, a) {
+  flex-direction: column;
+  gap: 4px;
+  font: var(--cw-type-label-medium);
+  padding-inline: 4px;
+  border-radius: var(--cw-shape-lg);
+}
+.cw-rail > :is(button, a) { flex: none; }
+:is(.cw-segments, .cw-rail, .cw-bar) > :is([aria-pressed="true"], [aria-selected="true"], [aria-current="page"]),
+.cw-chip[aria-pressed="true"] {
+  color: var(--cw-on-secondary-container);
+  background: var(--cw-secondary-container);
+  border-color: currentColor;
+  border-radius: var(--cw-shape-md);
+}
+:is(.cw-button, .cw-chip)[data-state="running"] {
+  background: var(--cw-primary);
+  color: var(--cw-on-primary);
+  border-radius: var(--cw-shape-lg);
+}
+:is(.cw-button, .cw-chip)[data-state="paused"] {
+  background: var(--cw-tertiary-container);
+  color: var(--cw-on-tertiary-container);
+  border-radius: var(--cw-shape-sm);
+}
+@media (hover: hover) and (pointer: fine) {
+  a.cw-card:hover { transform: translateY(-2px); background: var(--cw-surface-container); }
+  :is(.cw-button, .cw-chip, .cw-segments > button, .cw-rail > *, .cw-bar > *):hover:where(:not(:disabled, [aria-disabled="true"])) {
+    transform: translateY(-1px);
+    border-color: currentColor;
+  }
+}
+:is(.cw-button, .cw-chip, .cw-segments > button, .cw-rail > *, .cw-bar > *):active:not(:disabled, [aria-disabled="true"]) {
+  transform: scale(.97);
+  border-radius: var(--cw-shape-sm);
+}
+:is(.cw-button, .cw-chip, .cw-segments > button, .cw-rail > *, .cw-bar > *):is(:disabled, [aria-disabled="true"]) {
+  cursor: not-allowed;
+  color: var(--cw-on-surface-variant);
+  background: var(--cw-surface-container-highest);
+  border: 1px dashed currentColor;
+}
+.cw-sheet {
+  inline-size: min(35rem, calc(100% - 32px));
+  max-block-size: 90dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 0;
+  border-radius: var(--cw-shape-xl);
+  background: var(--cw-surface-container-high);
+  font: var(--cw-type-body-large);
+}
+.cw-sheet::backdrop { background: rgb(0 0 0 / 48%); }
+@media (width < 600px) {
+  .cw-sheet {
+    margin: auto 0 0;
+    inline-size: 100%;
+    max-inline-size: 100%;
+    padding-block-end: calc(20px + env(safe-area-inset-bottom, 0px));
+    border-radius: var(--cw-shape-xl) var(--cw-shape-xl) 0 0;
+  }
+  .cw-card { padding: 16px; }
+  .cw-rail { display: none; }
+}
+@media (width >= 600px) { .cw-bar { display: none; } }
+:is(.cw-app :focus-visible, .cw-sheet :focus-visible, .cw-button:focus-visible, .cw-chip:focus-visible, .cw-card:focus-visible) {
+  box-shadow: 0 0 0 2px var(--cw-surface);
+  outline: 3px solid var(--cw-focus);
+  outline-offset: 2px;
+  scroll-margin: 8px;
+}
+@media (forced-colors: active) {
+  .cw-app :focus-visible, .cw-sheet :focus-visible { outline-color: Highlight; }
+  .cw-app :is([aria-pressed="true"], [aria-selected="true"], [aria-current="page"]) {
+    outline: 2px solid Highlight;
+    outline-offset: -4px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.cw-app, .cw-sheet, .cw-app *, .cw-sheet *, .cw-card, .cw-button, .cw-chip, .cw-rail > *, .cw-bar > *, .cw-segments > *) {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+  :is(.cw-card, .cw-button, .cw-chip, .cw-rail > *, .cw-bar > *, .cw-segments > *) {
+    transform: none !important;
+  }
+}

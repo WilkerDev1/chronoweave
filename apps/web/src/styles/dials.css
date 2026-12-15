@@ -1,0 +1,408 @@
+/* ChronoWeave · circular dials (frente 2). Scoped to .cw-dial*, --cw-* tokens only. */
+
+.cw-dial-field {
+  display: grid;
+  gap: 12px;
+  min-inline-size: 0;
+}
+.cw-dial-field__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+/* Segmented toggles reuse .cw-segments; this only tightens the container. */
+.cw-dial-toggle.cw-segments {
+  flex-wrap: nowrap;
+  padding: 4px;
+  border-radius: var(--cw-shape-xl);
+}
+.cw-dial-toggle.cw-segments > button {
+  flex: 1 1 auto;
+  min-block-size: 44px;
+  padding: 8px 14px;
+  gap: 6px;
+  white-space: nowrap;
+}
+.cw-dial-toggle[data-size="compact"].cw-segments > button {
+  padding: 6px 12px;
+  font: var(--cw-type-label-medium);
+}
+
+/* ---- Visual dial -------------------------------------------------------- */
+.cw-dial {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  min-inline-size: 0;
+}
+.cw-dial-ends {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  inline-size: 100%;
+  max-inline-size: 336px;
+}
+.cw-dial-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+  min-block-size: 48px;
+  padding: 8px 14px;
+  border: 1px solid var(--cw-outline);
+  border-radius: var(--cw-shape-xl);
+  background: var(--cw-surface-container-lowest);
+  color: var(--cw-on-surface);
+  font: var(--cw-type-label-large);
+  text-align: start;
+  cursor: pointer;
+  transition: border-radius var(--cw-spatial), background-color var(--cw-effect-fast), color var(--cw-effect-fast);
+}
+.cw-dial-end[aria-pressed="true"] {
+  border-color: currentColor;
+  border-radius: var(--cw-shape-md);
+  background: var(--cw-secondary-container);
+  color: var(--cw-on-secondary-container);
+}
+.cw-dial-end__label { flex: none; }
+.cw-dial-end__time {
+  margin-inline-start: auto;
+  font-family: var(--cw-font-mono);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cw-dial__stage {
+  position: relative;
+  inline-size: clamp(264px, 100%, 336px);
+  aspect-ratio: 1;
+  container-type: inline-size;
+  border-radius: var(--cw-shape-xl-plus);
+  background: var(--cw-surface-container-low);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.cw-dial__svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  overflow: visible;
+}
+.cw-dial__track {
+  fill: none;
+  stroke: var(--cw-surface-container-highest);
+  stroke-width: 10;
+}
+.cw-dial__arc,
+.cw-dial__lap {
+  fill: none;
+  stroke-width: 10;
+  stroke-linecap: round;
+}
+.cw-dial__arc[data-tone="primary"] { stroke: var(--cw-primary); }
+.cw-dial__arc[data-tone="secondary"] { stroke: var(--cw-secondary); }
+.cw-dial__lap[data-tone="primary"] { stroke: var(--cw-primary-container); }
+.cw-dial__lap[data-tone="secondary"] { stroke: var(--cw-secondary-container); }
+.cw-dial__arc[data-dashed="true"],
+.cw-dial__lap[data-dashed="true"] { stroke-dasharray: 6 18; }
+
+.cw-dial__tick {
+  stroke: var(--cw-outline-variant);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+.cw-dial__tick[data-kind="major"] { stroke: var(--cw-outline); stroke-width: 2; }
+.cw-dial__tick[data-kind="anchor"] { stroke: var(--cw-on-surface); stroke-width: 3; }
+.cw-dial__numeral {
+  fill: var(--cw-on-surface-variant);
+  font: var(--cw-type-label-small);
+  font-variant-numeric: tabular-nums;
+}
+.cw-dial__numeral[data-kind="anchor"] {
+  fill: var(--cw-on-surface);
+  font: var(--cw-type-label-large);
+  font-weight: 700;
+}
+.cw-dial__hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 48;
+  pointer-events: stroke;
+  cursor: pointer;
+  /* The ring is the only drag surface: the centre and the page keep scrolling. */
+  touch-action: none;
+}
+.cw-dial__leader {
+  stroke: var(--cw-outline);
+  stroke-width: 2;
+  stroke-dasharray: 2 3;
+}
+.cw-dial__anchor[data-tone="primary"],
+.cw-dial__now[data-tone="primary"] { fill: var(--cw-primary); }
+.cw-dial__anchor[data-tone="secondary"],
+.cw-dial__now[data-tone="secondary"] { fill: var(--cw-secondary); }
+.cw-dial__now {
+  stroke: var(--cw-surface-container-low);
+  stroke-width: 3;
+}
+
+.cw-dial__center {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  inline-size: 48%;
+  block-size: 48%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  text-align: center;
+  pointer-events: none;
+  color: var(--cw-on-surface);
+}
+.cw-dial__duration {
+  font-family: var(--cw-font-mono);
+  font-weight: 600;
+  font-size: clamp(1.375rem, 10cqi, 2.125rem);
+  line-height: 1.1;
+  font-variant-numeric: lining-nums tabular-nums;
+  white-space: nowrap;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+.cw-dial__duration small {
+  margin-inline: 1px 2px;
+  font: var(--cw-type-label-medium);
+  color: var(--cw-on-surface-variant);
+}
+.cw-dial__span {
+  font-family: var(--cw-font-mono);
+  font-weight: 600;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--cw-on-surface-variant);
+  white-space: nowrap;
+}
+.cw-dial__meridiem {
+  font: var(--cw-type-label-small);
+  color: var(--cw-on-surface-variant);
+}
+.cw-dial__badges {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+  min-block-size: 20px;
+}
+.cw-dial__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--cw-shape-full);
+  background: var(--cw-secondary-container);
+  color: var(--cw-on-secondary-container);
+  font: var(--cw-type-label-small);
+  white-space: nowrap;
+}
+.cw-dial__badge[data-tone="day"] {
+  background: var(--cw-primary-container);
+  color: var(--cw-on-primary-container);
+}
+
+/* 44×44 HTML handles over the SVG; positioned in CSS px from the measured side. */
+.cw-dial__handle {
+  position: absolute;
+  z-index: 1;
+  box-sizing: border-box;
+  inline-size: 44px;
+  block-size: 44px;
+  display: grid;
+  place-items: center;
+  border: 3px solid var(--cw-surface-container-low);
+  border-radius: var(--cw-shape-full);
+  box-shadow: 0 0 0 1px var(--cw-outline);
+  background: var(--cw-primary-container);
+  color: var(--cw-on-primary-container);
+  transform: translate(-50%, -50%);
+  touch-action: none;
+  cursor: grab;
+  transition: transform var(--cw-spatial-fast), background-color var(--cw-effect-fast), color var(--cw-effect-fast);
+}
+.cw-dial__handle[data-selected="true"] {
+  z-index: 2;
+  box-shadow: none;
+  background: var(--cw-primary);
+  color: var(--cw-on-primary);
+}
+.cw-dial__handle[data-tone="secondary"] {
+  background: var(--cw-secondary-container);
+  color: var(--cw-on-secondary-container);
+}
+.cw-dial__handle[data-tone="secondary"][data-selected="true"] {
+  background: var(--cw-secondary);
+  color: var(--cw-on-secondary);
+}
+.cw-dial__handle[data-dragging="true"] {
+  z-index: 3;
+  cursor: grabbing;
+  transform: translate(-50%, -50%) scale(1.08);
+}
+.cw-dial__handle:focus-visible {
+  outline: 3px solid var(--cw-focus);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--cw-surface);
+}
+.cw-dial__handle[aria-invalid="true"] {
+  border-color: var(--cw-error);
+}
+
+.cw-dial__caption {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 12px;
+  margin: 0;
+  max-inline-size: 42ch;
+  font: var(--cw-type-body-medium);
+  font-variant-numeric: tabular-nums;
+  color: var(--cw-on-surface-variant);
+  text-align: center;
+}
+.cw-dial__zone {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.cw-dial__options {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+.cw-dial__mono {
+  font-family: var(--cw-font-mono);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--cw-on-surface);
+}
+
+/* ---- Manual ------------------------------------------------------------- */
+.cw-dial-manual {
+  display: grid;
+  gap: 12px;
+  min-inline-size: 0;
+}
+.cw-dial-manual__row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: 12px;
+}
+.cw-dial-manual__row[data-cols="2"] {
+  grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr));
+}
+.cw-dial-manual__chips,
+.cw-dial-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.cw-dial-presets { justify-content: center; }
+.cw-dial-chip {
+  font-variant-numeric: tabular-nums;
+}
+.cw-dial-manual__summary,
+.cw-dial-pace {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 0;
+  font: var(--cw-type-body-medium);
+  color: var(--cw-on-surface-variant);
+}
+.cw-dial-pace {
+  justify-content: center;
+  gap: 8px;
+  text-align: center;
+}
+
+/* ---- Issues & a11y ------------------------------------------------------- */
+.cw-dial-issues {
+  display: grid;
+  gap: 8px;
+}
+.cw-dial-issue {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--cw-shape-md);
+  font: var(--cw-type-body-medium);
+  background: var(--cw-surface-container);
+  color: var(--cw-on-surface-variant);
+}
+.cw-dial-issue[data-level="error"] {
+  background: var(--cw-error-container);
+  color: var(--cw-on-error-container);
+}
+.cw-dial-sr {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cw-dial-field,
+  .cw-dial-field * {
+    transition: none !important;
+    animation: none !important;
+  }
+  .cw-dial__handle[data-dragging="true"] { transform: translate(-50%, -50%); }
+}
+
+@media (forced-colors: active) {
+  .cw-dial__stage { border: 1px solid CanvasText; }
+  .cw-dial__track { stroke: Canvas; }
+  .cw-dial__tick,
+  .cw-dial__leader { stroke: CanvasText; }
+  .cw-dial__numeral { fill: CanvasText; }
+  .cw-dial__arc { stroke: Highlight !important; }
+  .cw-dial__lap { stroke: GrayText !important; }
+  .cw-dial__anchor,
+  .cw-dial__now { fill: Highlight !important; stroke: Canvas; }
+  .cw-dial__handle {
+    forced-color-adjust: none;
+    background: Canvas !important;
+    color: CanvasText !important;
+    border: 2px solid CanvasText;
+    box-shadow: none;
+  }
+  .cw-dial__handle[data-selected="true"] {
+    background: Highlight !important;
+    color: HighlightText !important;
+    border-color: Canvas;
+    outline: 1px solid CanvasText;
+  }
+  .cw-dial__handle:focus-visible { outline: 3px solid CanvasText; }
+  .cw-dial-end[aria-pressed="true"] { outline: 2px solid Highlight; outline-offset: -4px; }
+  .cw-dial__badge { border: 1px solid CanvasText; }
+  .cw-dial-issue { border: 1px solid CanvasText; }
+}
