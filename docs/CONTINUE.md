@@ -11,7 +11,7 @@
 ## Pendiente
 
 1. Bitácora: mostrar también los bloques planificados, diferenciados de lo registrado.
-1. Reloj: cerrar las pruebas en emulador y revisar los textos en español.
+1. Reloj: revisar los textos en español y que el servidor envíe el período de cada meta.
 2. Android: probar el APK en emulador y luego en el S24 Ultra.
 3. Móvil y reloj reales: Bluetooth, presencia continua y batería.
 4. Google: crear las credenciales OAuth y definir `GOOGLE_*` en el servidor.
