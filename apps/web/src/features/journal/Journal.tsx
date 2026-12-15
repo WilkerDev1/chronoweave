@@ -3,9 +3,9 @@ import { api, errorMessage, type ProjectJournal } from '../../lib/api'
 import { useLookup } from '../../lib/lookup'
 import { renderMarkdown } from '../../lib/markdown'
 import { storage } from '../../lib/storage'
-import { entriesBetween, loadEntries, useApp } from '../../lib/store'
+import { entriesBetween, loadEntries, rememberEntry, useApp, useNow } from '../../lib/store'
 import { elapsedMs } from '../../lib/timer'
-import { addDays, dayKey, endOfDay, fmtBytes, fmtDuration, fmtLongDay, fmtTime, parseKey, startOfDay, todayKey } from '../../lib/time'
+import { addDays, dayKey, endOfDay, fmtBytes, fmtDayMonth, fmtDuration, fmtLongDay, fmtTime, fmtWeekdayShort, parseKey, startOfDay, todayKey } from '../../lib/time'
 import { attachmentExt, attachmentMime, attachmentName, attachmentSize, type AttachmentMeta, type TimeEntry } from '../../lib/types'
 import { swatchVar } from '../../lib/colors'
 import { openEditor } from '../../components/EntryEditor'
@@ -15,6 +15,18 @@ import { ProjectLabel, ProjectMark } from '../../components/ProjectMark'
 import { Sheet } from '../../components/Sheet'
 import { AttachmentStrip, AttachmentViewer, fileIcon, useBlobUrl } from './Attachments'
 
+/** "Todo" scope looks this many days ahead for upcoming planned blocks. */
+const UPCOMING_DAYS = 14
+/** Upcoming blocks shown before the group collapses behind «Ver N más». */
+const UPCOMING_PREVIEW = 2
+
+/**
+ * Planned blocks share the timeline with logged work but never count as done.
+ * Past (or ongoing) planned blocks sit in their day, newest first, drawn
+ * outlined with a «Planificado» label. Future ones go to a «Próximamente»
+ * group above the timeline, soonest first and collapsed to two blocks, so a
+ * long agenda never pushes recent work off screen.
+ */
 export function Journal() {
   const app = useApp()
   const lk = useLookup(app.catalog)
@@ -27,6 +39,8 @@ export function Journal() {
   const [taskId, setTaskId] = useState('')
   const [tagId, setTagId] = useState('')
   const [withFiles, setWithFiles] = useState(false)
+  const [showPlanned, setShowPlannedState] = useState(() => storage.getUi<boolean>('journal.planned', true) !== false)
+  const [upcomingOpen, setUpcomingOpen] = useState(false)
   const [journal, setJournal] = useState<ProjectJournal | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -40,13 +54,20 @@ export function Journal() {
     storage.setUi('journal.project', id)
   }
 
+  const setShowPlanned = (v: boolean) => {
+    setShowPlannedState(v)
+    storage.setUi('journal.planned', v)
+  }
+
+  const now = useNow(60_000)
   const from = startOfDay(addDays(today, -span + 1), tz)
   const to = endOfDay(today, tz)
+  const ahead = endOfDay(addDays(today, UPCOMING_DAYS), tz)
 
   useEffect(() => {
     if (projectId) return
-    void loadEntries(from, to)
-  }, [projectId, from, to, app.dataVersion])
+    void loadEntries(from, ahead)
+  }, [projectId, from, ahead, app.dataVersion])
 
   useEffect(() => {
     if (!projectId) {
@@ -56,7 +77,9 @@ export function Journal() {
     let alive = true
     setLoading(true)
     setError(null)
-    api.projects.journal(projectId).then(
+    // Always ask for planned blocks; the «Filtros» switch hides them locally so
+    // toggling is instant and needs no refetch.
+    api.projects.journal(projectId, { includePlanned: true }).then(
       (j) => alive && setJournal(j),
       (e) => alive && setError(errorMessage(e)),
     ).finally(() => alive && setLoading(false))
@@ -70,11 +93,13 @@ export function Journal() {
       // Merge fresher local copies (e.g. just-edited notes) over the journal.
       return (journal?.entries ?? []).map((e) => app.entries[e.id] ?? e).filter((e) => !e.deleted_at)
     }
-    return entriesBetween(app, from, to)
-  }, [projectId, journal, app, from, to])
+    // Past days plus the upcoming planned window (logged work never lives ahead).
+    return entriesBetween(app, from, ahead).filter((e) => e.kind === 'planned' || Date.parse(e.start_time) < to)
+  }, [projectId, journal, app, from, to, ahead])
 
   const term = q.trim().toLowerCase()
   const filtered = source
+    .filter((e) => showPlanned || e.kind !== 'planned')
     .filter((e) => !taskId || e.task_id === taskId)
     .filter((e) => !tagId || e.tag_ids.includes(tagId))
     .filter((e) => !withFiles || e.attachments?.length > 0)
@@ -88,20 +113,28 @@ export function Journal() {
     )
     .sort((a, b) => b.start_time.localeCompare(a.start_time))
 
-  const groups = useMemo(() => {
+  const isUpcoming = (e: TimeEntry) => e.kind === 'planned' && Date.parse(e.start_time) > now
+  const upcoming = filtered.filter(isUpcoming).sort((a, b) => a.start_time.localeCompare(b.start_time))
+  const timeline = filtered.filter((e) => !isUpcoming(e))
+  const upcomingMs = upcoming.reduce((sum, e) => sum + elapsedMs(e), 0)
+  const upcomingShown = upcomingOpen ? upcoming : upcoming.slice(0, UPCOMING_PREVIEW)
+
+  const groups = (() => {
     const m = new Map<string, TimeEntry[]>()
-    for (const e of filtered) {
+    for (const e of timeline) {
       const k = dayKey(Date.parse(e.start_time), tz)
       m.set(k, [...(m.get(k) ?? []), e])
     }
     return [...m.entries()]
-  }, [filtered, tz])
+  })()
 
   const project = lk.project(projectId)
   const projects = lk.projects.filter((p) => !p.archived)
   const tasks = projectId ? lk.tasksOf(projectId) : []
-  const activeFilters = (tagId ? 1 : 0) + (taskId ? 1 : 0) + (withFiles ? 1 : 0)
-  const fileCount = journal?.attachments.length ?? 0
+  const activeFilters = (tagId ? 1 : 0) + (taskId ? 1 : 0) + (withFiles ? 1 : 0) + (showPlanned ? 0 : 1)
+  const kindOf = new Map((journal?.entries ?? []).map((e) => [e.id, e.kind]))
+  const files = (journal?.attachments ?? []).filter((a) => showPlanned || !a.entry_id || kindOf.get(a.entry_id) !== 'planned')
+  const fileCount = files.length
   const thisYear = parseKey(today).y
 
   const onTabsKey = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -150,7 +183,7 @@ export function Journal() {
               onClick={() => setTab('entries')}
             >
               <Icon name="menu_book" size={20} filled={tab === 'entries'} /> Entradas
-              <span className="count-badge cw-metric">{source.length}</span>
+              <span className="count-badge cw-metric">{source.filter((e) => showPlanned || e.kind !== 'planned').length}</span>
             </button>
             <button
               id="journal-tab-files"
@@ -185,7 +218,7 @@ export function Journal() {
 
       <div id="journal-panel" role={projectId ? 'tabpanel' : undefined} aria-labelledby={projectId ? `journal-tab-${tab}` : undefined} className="journal-panel">
         {tab === 'files' && projectId ? (
-          <FilesList attachments={journal?.attachments ?? []} entries={journal?.entries ?? []} onShowEntries={() => setTab('entries')} />
+          <FilesList attachments={files} entries={journal?.entries ?? []} onShowEntries={() => setTab('entries')} />
         ) : (
           <>
             {loading && <p className="muted">Cargando diario…</p>}
@@ -195,8 +228,39 @@ export function Journal() {
               </p>
             )}
 
+            {upcoming.length > 0 && (
+              <section className="journal-upcoming" aria-labelledby="journal-upcoming-title">
+                <h2 id="journal-upcoming-title" className="journal-date journal-upcoming-title">
+                  <Icon name="event_upcoming" size={24} />
+                  Próximamente
+                  {!projectId && <span className="journal-upcoming-span">próximos {UPCOMING_DAYS} días</span>}
+                </h2>
+                <p className="journal-upcoming-sum">
+                  <span className="cw-metric">{fmtDuration(upcomingMs, app.settings.duration_format)}</span> planificado en{' '}
+                  <span className="cw-metric">{upcoming.length}</span> {upcoming.length === 1 ? 'bloque' : 'bloques'} · no suma al tiempo registrado
+                </p>
+                <ul className="journal-upcoming-list" id="journal-upcoming-list">
+                  {upcomingShown.map((e) => renderUpcoming(e))}
+                </ul>
+                {upcoming.length > UPCOMING_PREVIEW && (
+                  <button
+                    type="button"
+                    className="text-btn journal-upcoming-toggle"
+                    aria-expanded={upcomingOpen}
+                    aria-controls="journal-upcoming-list"
+                    onClick={() => setUpcomingOpen((o) => !o)}
+                  >
+                    <Icon name={upcomingOpen ? 'expand_less' : 'expand_more'} size={20} />
+                    {upcomingOpen ? 'Ver menos' : `Ver ${upcoming.length - UPCOMING_PREVIEW} más`}
+                  </button>
+                )}
+              </section>
+            )}
+
             {!loading && groups.length === 0 ? (
-              <EmptyState icon="menu_book" title="Nada que mostrar" body="Ajusta los filtros o registra tiempo con notas para construir tu bitácora." />
+              upcoming.length === 0 && (
+                <EmptyState icon="menu_book" title="Nada que mostrar" body="Ajusta los filtros o registra tiempo con notas para construir tu bitácora." />
+              )
             ) : (
               <div className="journal-days">
                 {groups.map(([k, list]) => {
@@ -272,6 +336,7 @@ export function Journal() {
                 setTagId('')
                 setTaskId('')
                 setWithFiles(false)
+                setShowPlanned(true)
               }}
             >
               Limpiar
@@ -314,30 +379,87 @@ export function Journal() {
             <input type="checkbox" role="switch" checked={withFiles} onChange={(e) => setWithFiles(e.target.checked)} />
             <Icon name="attach_file" size={20} /> Solo con adjuntos
           </label>
+          <label className="switch journal-switch">
+            <input type="checkbox" role="switch" checked={showPlanned} onChange={(e) => setShowPlanned(e.target.checked)} />
+            <Icon name="event" size={20} /> Mostrar bloques planificados
+          </label>
+          <p className="muted small">El tiempo planificado nunca suma a tus totales, objetivos ni informes.</p>
         </div>
       </Sheet>
     </div>
   )
 
+  function openEntry(e: TimeEntry) {
+    rememberEntry(e)
+    openEditor({ entryId: e.id })
+  }
+
+  /** Compact row: future plans stay one line each so they never push recent work away. */
+  function renderUpcoming(e: TimeEntry) {
+    const title = e.description || 'Sin descripción'
+    const key = dayKey(Date.parse(e.start_time), tz)
+    const fmt = (iso: string) => fmtTime(Date.parse(iso), tz, app.settings.time_format)
+    const task = lk.taskName(e.task_id)
+    const files = e.attachments?.length ?? 0
+    return (
+      <li key={e.id} className="journal-upcoming-item" data-kind="planned" style={{ ['--ink' as string]: swatchVar(lk.swatch(e.project_id)) }}>
+        <button type="button" className="journal-upcoming-row" onClick={() => openEntry(e)}>
+          <Icon name="event" size={20} className="journal-upcoming-glyph" />
+          <span className="journal-upcoming-main">
+            <span className="journal-upcoming-when">
+              <span className="journal-upcoming-kind">Planificado</span> ·{' '}
+              <time dateTime={key}>
+                {fmtWeekdayShort(key)} {fmtDayMonth(key)}
+              </time>{' '}
+              · <span className="journal-upcoming-range">{fmt(e.start_time)}–{e.end_time ? fmt(e.end_time) : ''}</span>
+            </span>
+            <span className="journal-entry-title journal-upcoming-name">{title}</span>
+            {(task || !projectId) && (
+              <span className="journal-upcoming-scope">{[projectId ? null : lk.projectName(e.project_id), task].filter(Boolean).join(' · ')}</span>
+            )}
+          </span>
+          <span className="journal-upcoming-end">
+            <span className="cw-metric">{fmtDuration(elapsedMs(e), app.settings.duration_format)}</span>
+            {(e.notes.trim() || files > 0) && (
+              <span className="journal-upcoming-extras">
+                {e.notes.trim() && <Icon name="notes" size={16} label="Con notas" />}
+                {files > 0 && <Icon name="attach_file" size={16} label={`${files} ${files === 1 ? 'adjunto' : 'adjuntos'}`} />}
+              </span>
+            )}
+          </span>
+        </button>
+      </li>
+    )
+  }
+
   function renderEntry(e: TimeEntry) {
     const edited = Date.parse(e.updated_at) - Date.parse(e.created_at) > 60_000
     const notesHtml = e.notes ? renderMarkdown(e.notes) : ''
     const title = e.description || 'Sin descripción'
+    const planned = e.kind === 'planned'
     return (
-      <li key={e.id} className="journal-entry" style={{ ['--ink' as string]: swatchVar(lk.swatch(e.project_id)) }}>
+      <li key={e.id} className="journal-entry" data-kind={e.kind} style={{ ['--ink' as string]: swatchVar(lk.swatch(e.project_id)) }}>
         <div className="journal-entry-meta">
+          {planned && (
+            <span className="journal-planned-pill">
+              <Icon name="event" size={16} /> Planificado
+            </span>
+          )}
           <span className="journal-entry-when">
             <time>{fmtTime(Date.parse(e.start_time), tz, app.settings.time_format)}</time>–
             <time>{e.end_time ? fmtTime(Date.parse(e.end_time), tz, app.settings.time_format) : 'ahora'}</time>
           </span>
-          <span className="cw-metric journal-entry-dur">{fmtDuration(elapsedMs(e), app.settings.duration_format)}</span>
-          {e.kind === 'planned' && (
-            <span className="tag-pill">
-              <Icon name="event" size={16} /> Planificado
-            </span>
-          )}
+          <span className="cw-metric journal-entry-dur">
+            {fmtDuration(elapsedMs(e), app.settings.duration_format)}
+            {planned && <span className="sr-only"> planificado, no registrado</span>}
+          </span>
           {edited && <span className="tag-pill">Editado</span>}
-          <button type="button" className="text-btn journal-edit" aria-label={`Editar notas de ${title}`} onClick={() => openEditor({ entryId: e.id })}>
+          <button
+            type="button"
+            className="text-btn journal-edit"
+            aria-label={`Editar notas de ${title}${planned ? ' (planificado)' : ''}`}
+            onClick={() => openEntry(e)}
+          >
             <Icon name="edit_note" size={20} />
             <span className="journal-edit-label">Editar notas</span>
           </button>

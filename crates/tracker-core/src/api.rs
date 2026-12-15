@@ -312,7 +312,9 @@ pub struct JournalQuery {
     pub task_id: Option<Uuid>,
     pub tag_id: Option<Uuid>,
     pub q: Option<String>,
-    /// Include planned entries (default false).
+    /// Include planned entries (default false, so older clients keep the
+    /// logged-only journal). Planned time never counts toward the logged
+    /// totals; it is reported separately in `planned_seconds`.
     pub include_planned: Option<bool>,
     /// Only entries that have notes or attachments.
     pub only_annotated: Option<bool>,
@@ -321,7 +323,11 @@ pub struct JournalQuery {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JournalDay {
     pub date: NaiveDate,
+    /// Logged time only.
     pub total_seconds: i64,
+    /// Planned time of the day (0 unless `include_planned`).
+    #[serde(default)]
+    pub planned_seconds: i64,
     pub entries: Vec<TimeEntry>,
 }
 
@@ -330,11 +336,19 @@ pub struct JournalDay {
 pub struct ProjectJournal {
     pub project: Project,
     pub timezone: String,
+    /// Logged time only; planned blocks never count as done.
     pub total_seconds: i64,
+    /// Logged entries only.
     pub entry_count: u32,
     pub attachment_count: u32,
+    /// Bounds of the logged entries.
     pub first_entry_at: Option<DateTime<Utc>>,
     pub last_entry_at: Option<DateTime<Utc>>,
+    /// Planned time and blocks in the result (0 unless `include_planned`).
+    #[serde(default)]
+    pub planned_seconds: i64,
+    #[serde(default)]
+    pub planned_count: u32,
     pub days: Vec<JournalDay>,
 }
 

@@ -9,9 +9,9 @@
 | `dialMath.test.mjs` | 17 superadas | Diales, medianoche, cambio de hora |
 | `visual_audit.mjs` | 92 superadas | Paleta, desbordes, 3 tamaños, claro y oscuro |
 | `apps/wear-os` (JUnit) | 34 superadas | Protocolo, cola sin conexión, bisel |
-| `run_interactive_qa.mjs` | 255 superadas, 2 avisos | Uso real en Chromium contra un servidor local |
+| `run_interactive_qa.mjs` | 275 superadas, 1 aviso | Uso real en Chromium contra un servidor local |
 
-Los 2 avisos: los bloques planificados aún no aparecen en la Bitácora (decidido añadirlos), y los bloques muy cortos del calendario móvil se pulsan desde su fila de agenda.
+El aviso: los bloques muy cortos del calendario móvil se pulsan desde su fila de agenda.
 
 ## Sin probar todavía
 

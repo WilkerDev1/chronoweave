@@ -155,7 +155,11 @@ async function route(method: string, path: string, opts: RequestOptions): Promis
   }
 
   if (head === 'projects' && action === 'journal') {
-    const entries = d.entries.filter((e) => e.project_id === id && !e.deleted_at).sort((a, b) => b.start_time.localeCompare(a.start_time))
+    // Same contract as the server: planned blocks only on explicit request.
+    const withPlanned = q.include_planned === true || q.include_planned === 'true'
+    const entries = d.entries
+      .filter((e) => e.project_id === id && !e.deleted_at && (withPlanned || e.kind !== 'planned'))
+      .sort((a, b) => b.start_time.localeCompare(a.start_time))
     return { entries, attachments: entries.flatMap((e) => e.attachments) }
   }
 

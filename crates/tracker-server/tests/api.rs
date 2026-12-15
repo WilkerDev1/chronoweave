@@ -442,6 +442,58 @@ async fn entries_crud_conflict_trash_descriptions_journal() {
         .await;
     assert_eq!(filtered["entry_count"], 0);
 
+    // Planned blocks join the journal only when asked, and never count as done.
+    let plan_start = Utc::now() + Duration::days(1);
+    let (s, plan) = t
+        .post(
+            "/api/v1/entries",
+            tok,
+            json!({
+                "description": "Outline chapter", "project_id": pid, "kind": "planned",
+                "start_time": plan_start, "end_time": plan_start + Duration::minutes(45)
+            }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{plan}");
+    let (_, legacy) = t.get(&format!("/api/v1/projects/{pid}/journal"), tok).await;
+    assert_eq!(legacy["entry_count"], 1);
+    assert_eq!(legacy["total_seconds"], 5400);
+    assert_eq!(legacy["planned_seconds"], 0);
+    assert_eq!(legacy["days"].as_array().unwrap().len(), 1);
+    let (s, both) = t
+        .get(
+            &format!("/api/v1/projects/{pid}/journal?include_planned=true"),
+            tok,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{both}");
+    assert_eq!(both["entry_count"], 1);
+    assert_eq!(both["total_seconds"], 5400);
+    assert_eq!(both["planned_seconds"], 45 * 60);
+    assert_eq!(both["planned_count"], 1);
+    let days = both["days"].as_array().unwrap();
+    assert_eq!(days.len(), 2);
+    assert_eq!(days[1]["total_seconds"], 0);
+    assert_eq!(days[1]["planned_seconds"], 45 * 60);
+    assert_eq!(days[1]["entries"][0]["kind"], "planned");
+    let (_, off) = t
+        .get(
+            &format!("/api/v1/projects/{pid}/journal?include_planned=false"),
+            tok,
+        )
+        .await;
+    assert_eq!(off["planned_count"], 0);
+    assert_eq!(off["days"].as_array().unwrap().len(), 1);
+    let (s, _) = t
+        .call(
+            "DELETE",
+            &format!("/api/v1/entries/{}", plan["id"].as_str().unwrap()),
+            Some(tok),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+
     let (s, _) = t
         .call("DELETE", &format!("/api/v1/entries/{id}"), Some(tok), None)
         .await;

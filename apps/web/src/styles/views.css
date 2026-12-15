@@ -483,6 +483,50 @@
 .page.journal .journal-entry .markdown { max-inline-size: 68ch; }
 .page.journal .journal-pick-name { min-inline-size: 0; overflow-wrap: anywhere; }
 .page.journal .journal-switch { min-block-size: 48px; font: var(--cw-type-body-large); color: var(--cw-on-surface); }
+
+/* Planned blocks follow the calendar convention: outlined (never filled),
+   dashed project stripe, calendar glyph and a «Planificado» label. */
+.page.journal .journal-entry[data-kind="planned"] {
+  background: transparent;
+  border: 1px dashed var(--cw-outline);
+  border-inline-start: 6px dashed var(--ink, var(--cw-outline));
+}
+.page.journal .journal-entry[data-kind="planned"] .journal-entry-dur { color: var(--cw-on-surface-variant); }
+.page.journal .journal-planned-pill {
+  display: inline-flex; align-items: center; gap: 4px; padding: 1px 10px;
+  border: 1px dashed currentColor; border-radius: var(--cw-shape-sm);
+  color: var(--cw-on-surface-variant); font: var(--cw-type-label-medium);
+}
+
+/* Próximamente: future planned blocks, soonest first, above the timeline. */
+.page.journal .journal-upcoming {
+  display: grid; gap: 8px; padding-block-end: 20px;
+  border-block-end: 1px solid var(--cw-outline-variant);
+}
+.page.journal .journal-upcoming-title { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin-block-end: 0; }
+.page.journal .journal-upcoming-title .cw-icon { color: var(--cw-on-surface-variant); }
+.page.journal .journal-upcoming-span { font: var(--cw-type-label-large); color: var(--cw-on-surface-variant); }
+.page.journal .journal-upcoming-sum { font: var(--cw-type-body-medium); color: var(--cw-on-surface-variant); margin-block-end: 4px; }
+.page.journal .journal-upcoming-toggle { justify-self: start; min-block-size: 48px; }
+.page.journal .journal-upcoming-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-inline-size: 880px; }
+.page.journal .journal-upcoming-row {
+  inline-size: 100%; min-block-size: 56px;
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px 12px;
+  padding: 8px 16px 8px 12px; text-align: start; cursor: pointer;
+  color: var(--cw-on-surface); background: transparent;
+  border: 1px dashed var(--cw-outline); border-inline-start: 6px dashed var(--ink, var(--cw-outline));
+  border-radius: var(--cw-shape-md);
+}
+.page.journal .journal-upcoming-row:hover { background: var(--cw-surface-container-low); }
+.page.journal .journal-upcoming-glyph { color: var(--cw-on-surface-variant); }
+.page.journal .journal-upcoming-main { display: grid; min-inline-size: 0; }
+.page.journal .journal-upcoming-when { font: var(--cw-type-label-large); color: var(--cw-on-surface-variant); }
+.page.journal .journal-upcoming-kind { color: var(--cw-on-surface); }
+.page.journal .journal-upcoming-range { white-space: nowrap; }
+.page.journal .journal-upcoming-name { font: var(--cw-type-title-medium); overflow-wrap: anywhere; }
+.page.journal .journal-upcoming-scope { font: var(--cw-type-body-small); color: var(--cw-on-surface-variant); overflow-wrap: anywhere; }
+.page.journal .journal-upcoming-end { display: grid; justify-items: end; gap: 2px; font: var(--cw-type-label-large); color: var(--cw-on-surface-variant); }
+.page.journal .journal-upcoming-extras { display: inline-flex; gap: 4px; }
 @media (width < 600px) {
   .page.journal .journal-project-btn { flex: 1 1 100%; }
   .page.journal .journal-date { font-size: 1.25rem; line-height: 1.75rem; }
@@ -829,10 +873,12 @@
   .page.deck :is(.deck-summary, .today-row, .focus-strip > button),
   .page.calendar .cal-compact-row,
   .page.journal :is(.journal-entry, .file-row),
+  .page.journal :is(.journal-planned-pill, .journal-upcoming-row),
   .page.goals .goal-hero,
   .page.reports :is(.report-bar, .report-drawer, .breakdown-track),
   .page.catalog .cat-row { border: 1px solid CanvasText; }
   .page.reports .breakdown-track > span { forced-color-adjust: none; }
+  .page.journal :is(.journal-entry[data-kind="planned"], .journal-upcoming-row) { border-style: dashed; border-inline-start-width: 6px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .page:is(.deck, .calendar, .journal, .goals, .reports, .catalog) * { transition: none !important; }

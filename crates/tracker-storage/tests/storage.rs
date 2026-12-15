@@ -635,3 +635,197 @@ async fn soft_deleted_timers_stop_and_sync_clips_to_server_time() {
     assert!(e.updated_at >= started.updated_at);
     assert!(store.list_active_timers(uid).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn journal_includes_planned_only_on_request_and_never_counts_it() {
+    let (_d, store, uid) = setup().await;
+    let project = store
+        .create_project(
+            uid,
+            ProjectInput {
+                name: "Planner".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let task = store
+        .create_task(
+            uid,
+            TaskInput {
+                project_id: project.id,
+                name: "Draft".into(),
+                id: None,
+            },
+        )
+        .await
+        .unwrap();
+    // 14:00 UTC = 10:00 in Santo Domingo: every block below stays on one local day.
+    let day = (Utc::now() - Duration::days(2)).date_naive();
+    let at = |h: u32| day.and_hms_opt(h, 0, 0).unwrap().and_utc();
+    let mk = |description: &str, kind, start, mins, task_id, notes: &str| EntryInput {
+        id: None,
+        description: description.into(),
+        notes: notes.into(),
+        project_id: Some(project.id),
+        task_id,
+        tag_ids: vec![],
+        quick_activity_id: None,
+        kind,
+        start_time: start,
+        end_time: start + Duration::minutes(mins),
+    };
+    store
+        .create_entry(uid, mk("done", EntryKind::Logged, at(14), 60, None, ""))
+        .await
+        .unwrap();
+    let past_plan = store
+        .create_entry(
+            uid,
+            mk(
+                "past plan",
+                EntryKind::Planned,
+                at(16),
+                30,
+                Some(task.id),
+                "agenda",
+            ),
+        )
+        .await
+        .unwrap();
+    let future = Utc::now() + Duration::days(3);
+    store
+        .create_entry(
+            uid,
+            mk("next plan", EntryKind::Planned, future, 45, None, ""),
+        )
+        .await
+        .unwrap();
+    // Notes and attachments on a planned block behave as on a logged one.
+    let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 9];
+    store
+        .add_attachment(uid, past_plan.id, "plan.png", png.to_vec())
+        .await
+        .unwrap();
+    let report_before = store
+        .analytics(uid, Default::default(), Utc::now())
+        .await
+        .unwrap();
+    let csv_before = store
+        .export_csv(uid, Default::default(), Utc::now())
+        .await
+        .unwrap();
+
+    // Default (older clients): logged only, numbers unchanged.
+    let j = store
+        .get_project_journal(uid, project.id, JournalQuery::default())
+        .await
+        .unwrap();
+    assert_eq!(j.entry_count, 1);
+    assert_eq!(j.total_seconds, 3600);
+    assert_eq!((j.planned_seconds, j.planned_count), (0, 0));
+    assert_eq!(j.attachment_count, 0);
+    assert_eq!(j.days.len(), 1);
+    assert!(
+        j.days[0]
+            .entries
+            .iter()
+            .all(|e| e.kind == EntryKind::Logged)
+    );
+
+    // Explicit request: same logged totals, planned reported apart.
+    let planned_q = || JournalQuery {
+        include_planned: Some(true),
+        ..Default::default()
+    };
+    let j = store
+        .get_project_journal(uid, project.id, planned_q())
+        .await
+        .unwrap();
+    assert_eq!(
+        j.entry_count, 1,
+        "planned blocks are not counted as entries done"
+    );
+    assert_eq!(
+        j.total_seconds, 3600,
+        "planned time is never counted as done"
+    );
+    assert_eq!(j.planned_seconds, 75 * 60);
+    assert_eq!(j.planned_count, 2);
+    assert_eq!(j.attachment_count, 1);
+    assert_eq!(j.first_entry_at, Some(at(14)));
+    assert_eq!(j.last_entry_at, Some(at(15)));
+    assert_eq!(j.days.len(), 2);
+    assert_eq!(j.days[0].entries.len(), 2);
+    assert_eq!(
+        (j.days[0].total_seconds, j.days[0].planned_seconds),
+        (3600, 1800)
+    );
+    assert_eq!(
+        (j.days[1].total_seconds, j.days[1].planned_seconds),
+        (0, 45 * 60)
+    );
+    assert_eq!(j.days[0].entries[1].attachments.len(), 1);
+
+    // Filters work across both kinds.
+    let by_task = store
+        .get_project_journal(
+            uid,
+            project.id,
+            JournalQuery {
+                task_id: Some(task.id),
+                ..planned_q()
+            },
+        )
+        .await
+        .unwrap();
+    let names: Vec<_> = by_task
+        .days
+        .iter()
+        .flat_map(|d| &d.entries)
+        .map(|e| e.description.as_str())
+        .collect();
+    assert_eq!(names, ["past plan"]);
+    let search = store
+        .get_project_journal(
+            uid,
+            project.id,
+            JournalQuery {
+                q: Some("AGENDA".into()),
+                ..planned_q()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!((search.entry_count, search.planned_count), (0, 1));
+    let annotated = store
+        .get_project_journal(
+            uid,
+            project.id,
+            JournalQuery {
+                only_annotated: Some(true),
+                ..planned_q()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!((annotated.entry_count, annotated.planned_count), (0, 1));
+
+    // Reports and CSV are untouched by the journal parameter.
+    let report_after = store
+        .analytics(uid, Default::default(), Utc::now())
+        .await
+        .unwrap();
+    assert_eq!(report_after.total_logged_seconds, 3600);
+    assert_eq!(
+        report_after.total_logged_seconds,
+        report_before.total_logged_seconds
+    );
+    assert_eq!(
+        store
+            .export_csv(uid, Default::default(), Utc::now())
+            .await
+            .unwrap(),
+        csv_before
+    );
+}

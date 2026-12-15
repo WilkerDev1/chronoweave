@@ -469,8 +469,14 @@ export const api = {
     create: (b: Partial<Project>) => request<Project>('POST', '/projects', { body: b }),
     update: (id: string, b: Partial<Project>) => request<Project>('PATCH', `/projects/${id}`, { body: b }),
     remove: (id: string) => request<void>('DELETE', `/projects/${id}`),
-    journal: async (id: string): Promise<ProjectJournal> =>
-      flattenJournal(await request<unknown>('GET', `/projects/${id}/journal`)),
+    /**
+     * `include_planned` is sent explicitly: the server (and the local backend)
+     * default to logged-only so older clients see the journal they expect.
+     */
+    journal: async (id: string, opts: { includePlanned?: boolean } = {}): Promise<ProjectJournal> =>
+      flattenJournal(
+        await request<unknown>('GET', `/projects/${id}/journal`, opts.includePlanned ? { query: { include_planned: true } } : {}),
+      ),
   },
   tasks: {
     create: (b: Partial<Task>) => request<Task>('POST', '/tasks', { body: b }),

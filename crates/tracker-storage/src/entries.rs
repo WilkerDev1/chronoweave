@@ -556,22 +556,43 @@ impl Store {
                     || !e.attachments.is_empty())
         });
 
+        // Planned blocks share the timeline but never count as done: logged and
+        // planned time are summed separately, and the project-level counts and
+        // bounds describe logged work only (unchanged for older clients).
         let mut days: Vec<JournalDay> = Vec::new();
-        let mut total_ms = 0i64;
+        let (mut total_ms, mut planned_ms) = (0i64, 0i64);
+        let (mut logged_count, mut planned_count) = (0u32, 0u32);
         let mut attachment_count = 0u32;
+        let (mut first_entry_at, mut last_entry_at) = (None, None);
         for e in &entries {
             let ms = e.elapsed_ms(now);
-            total_ms += ms;
+            let planned = e.kind == EntryKind::Planned;
+            if planned {
+                planned_ms += ms;
+                planned_count += 1;
+            } else {
+                total_ms += ms;
+                logged_count += 1;
+                first_entry_at.get_or_insert(e.effective_start());
+                last_entry_at = Some(e.effective_end(now));
+            }
             attachment_count += e.attachments.len() as u32;
             let date = local_date(e.effective_start(), tz);
+            let (logged_s, planned_s) = if planned {
+                (0, ms / 1000)
+            } else {
+                (ms / 1000, 0)
+            };
             match days.last_mut() {
                 Some(day) if day.date == date => {
-                    day.total_seconds += ms / 1000;
+                    day.total_seconds += logged_s;
+                    day.planned_seconds += planned_s;
                     day.entries.push(e.clone());
                 }
                 _ => days.push(JournalDay {
                     date,
-                    total_seconds: ms / 1000,
+                    total_seconds: logged_s,
+                    planned_seconds: planned_s,
                     entries: vec![e.clone()],
                 }),
             }
@@ -580,10 +601,12 @@ impl Store {
             project,
             timezone: tz.name().to_string(),
             total_seconds: total_ms / 1000,
-            entry_count: entries.len() as u32,
+            entry_count: logged_count,
             attachment_count,
-            first_entry_at: entries.first().map(|e| e.effective_start()),
-            last_entry_at: entries.last().map(|e| e.effective_end(now)),
+            first_entry_at,
+            last_entry_at,
+            planned_seconds: planned_ms / 1000,
+            planned_count,
             days,
         })
     }

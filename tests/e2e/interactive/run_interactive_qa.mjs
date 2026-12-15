@@ -1361,6 +1361,110 @@ async function journalScope(name) {
   await page.waitFor(`!document.querySelector('dialog[open]')`, 3000, 'picker closes')
 }
 
+/**
+ * Planned blocks in the project Bitácora: explicit include_planned request,
+ * distinct outlined rendering with a «Planificado» label, separate totals,
+ * the «Próximamente» group (collapsed when long), the shared editor, search,
+ * task filter and the remembered «Filtros» switch. Future blocks are created
+ * through the API as fixtures and removed again at the end.
+ */
+async function journalPlanned(r, titles) {
+  const pid = (r?.url ?? '').match(/\/projects\/([^/?]+)\/journal/)?.[1]
+  expect(/[?&]include_planned=true\b/.test(r?.url ?? ''), 'project journal request sends include_planned=true', r?.url?.replace(BASE, ''))
+  expect(titles.includes(S.plan), 'planned block appears in project journal', titles.join(' | '))
+  const look = (title) =>
+    page.eval(`(() => {
+      const li = __qa.all({within:'document', sel:'.journal-entry', text:${JSON.stringify(title)}})[0]
+      if (!li) return null
+      const tx = (el) => el ? [...el.childNodes].filter(n => !(n.nodeType === 1 && n.classList.contains('cw-icon'))).map(n => n.textContent).join('').replace(/\\s+/g, ' ').trim() : null
+      const cs = getComputedStyle(li)
+      return { kind: li.dataset.kind, pill: tx(li.querySelector('.journal-planned-pill')), icon: li.querySelector('.journal-planned-pill .cw-icon')?.textContent ?? null, bg: cs.backgroundColor, border: cs.borderTopStyle + '/' + cs.borderInlineStartStyle }
+    })()`)
+  const p = await look(S.plan)
+  expect(p?.kind === 'planned' && p?.pill === 'Planificado' && p?.icon === 'event', 'planned entry carries the event icon and «Planificado» label', JSON.stringify(p))
+  expect(p?.border === 'dashed/dashed' && /rgba\(0, 0, 0, 0\)|transparent/.test(p?.bg ?? ''), 'planned entry is outlined (dashed, unfilled), not told apart by colour alone', JSON.stringify(p))
+  const l = await look(S.loggedEdited)
+  expect(l?.kind === 'logged' && l?.pill === null && l?.border.startsWith('none') && !/rgba\(0, 0, 0, 0\)/.test(l?.bg ?? ''), 'logged entry stays filled with a solid stripe and no planned label', JSON.stringify(l))
+
+  // Server totals: planned time is reported apart and never counted as done.
+  const plain = (await api('GET', `/projects/${pid}/journal`)).body
+  const both = (await api('GET', `/projects/${pid}/journal?include_planned=true`)).body
+  const plannedSum = (both?.days ?? []).flatMap((d) => d.entries).filter((e) => e.kind === 'planned').reduce((a, e) => a + Math.floor((Date.parse(e.end_time) - Date.parse(e.start_time)) / 1000), 0)
+  expect(both?.total_seconds === plain?.total_seconds && both?.entry_count === plain?.entry_count, 'include_planned keeps logged total_seconds and entry_count unchanged', `plain=${plain?.total_seconds}s/${plain?.entry_count} with=${both?.total_seconds}s/${both?.entry_count}`)
+  expect(both?.planned_count >= 1 && both?.planned_seconds === plannedSum && plain?.planned_seconds === 0, 'planned time reported separately (planned_seconds)', `planned=${both?.planned_seconds}s (${both?.planned_count}) sum=${plannedSum}s default=${plain?.planned_seconds}`)
+
+  // Future blocks (fixtures): soonest first, collapsed past two, recent work stays first in the timeline.
+  const day = 86400_000
+  const mk = async (desc, d, extra = {}) => {
+    const s = Math.floor((Date.now() + d * day) / 900_000) * 900_000
+    const res = await api('POST', '/entries', { description: desc, project_id: pid, kind: 'planned', start_time: new Date(s).toISOString(), end_time: new Date(s + 3600_000).toISOString(), ...extra })
+    return res.body?.id
+  }
+  const taskId = both?.days?.flatMap((d) => d.entries).find((e) => e.task_id)?.task_id
+  const fut = [await mk('QA Plan futuro A', 1, { task_id: taskId }), await mk('QA Plan futuro B', 2), await mk('QA Plan futuro C', 3)]
+  expect(fut.every(Boolean), 'three future planned blocks created (fixtures)', JSON.stringify(fut))
+  await go('#/calendario')
+  await go('#/bitacora')
+  await page.waitFor(`__qa.all({within:'document', sel:'.journal-upcoming .journal-entry-title', text:'QA Plan futuro A'}).length > 0`, 6000, 'upcoming group').catch(() => false)
+  const up = await page.eval(`(() => {
+    const sec = document.querySelector('.journal-upcoming'), days = document.querySelector('.journal-days')
+    const t = sec ? [...sec.querySelectorAll('.journal-entry-title')].map(e => e.textContent) : []
+    const btn = sec?.querySelector('.journal-upcoming-toggle')
+    const tx = (el) => el ? [...el.childNodes].filter(n => !(n.nodeType === 1 && n.classList.contains('cw-icon'))).map(n => n.textContent).join('').replace(/\\s+/g, ' ').trim() : null
+    return { t, before: !!(sec && days && (sec.compareDocumentPosition(days) & Node.DOCUMENT_POSITION_FOLLOWING)), btn: tx(btn), exp: btn?.getAttribute('aria-expanded'), sum: sec?.querySelector('.journal-upcoming-sum')?.textContent.replace(/\\s+/g, ' '), firstDay: [...(days?.querySelector('.journal-day')?.querySelectorAll('.journal-entry-title') ?? [])].map(e => e.textContent), inTimeline: [...(days?.querySelectorAll('.journal-entry-title') ?? [])].some(e => e.textContent.startsWith('QA Plan futuro')) }
+  })()`)
+  expect(up?.before && up.t.join('|') === 'QA Plan futuro A|QA Plan futuro B' && up.btn === 'Ver 1 más' && up.exp === 'false', '«Próximamente» sits above the timeline, soonest first, collapsed to two', JSON.stringify(up))
+  expect(!up?.inTimeline && up?.firstDay?.includes(S.loggedEdited), 'future blocks stay out of the day timeline; today\'s work leads it', JSON.stringify(up?.firstDay))
+  expect(/planificado en 3 bloques · no suma al tiempo registrado/.test(up?.sum ?? ''), 'upcoming group shows its planned total, labelled as not counted', up?.sum)
+  await page.click({ within: 'document', sel: '.journal-upcoming-toggle' })
+  const up2 = await page.eval(`({ t: [...document.querySelectorAll('.journal-upcoming .journal-entry-title')].map(e => e.textContent), exp: document.querySelector('.journal-upcoming-toggle')?.getAttribute('aria-expanded') })`)
+  expect(up2.t.length === 3 && up2.t[2] === 'QA Plan futuro C' && up2.exp === 'true', '«Ver 1 más» expands the upcoming group', JSON.stringify(up2))
+  await page.shot('journal-planned-upcoming')
+
+  // Shared editor opens a planned block that was never loaded by the calendar.
+  await page.click({ within: 'document', sel: '.journal-upcoming .journal-upcoming-row', nth: 2 })
+  const ed = await page.waitFor(`(() => { const d = document.querySelector('dialog[open]'); return d && d.querySelector('form.editor') && d.querySelector('.state-pill')?.textContent.includes('Planificado') && d.querySelector('input[placeholder="¿En qué trabajaste?"]')?.value })()`, 4000).catch(() => null)
+  expect(ed === 'QA Plan futuro C', 'opening a planned journal entry uses the shared editor', String(ed))
+  await closeTopDialog()
+
+  // Search and task filter work across both kinds.
+  await page.setValue({ within: 'document', sel: '.journal-search input' }, 'futuro B')
+  await sleep(200)
+  let t = await page.texts({ within: 'document', sel: '.journal-entry-title' })
+  expect(t.join('|') === 'QA Plan futuro B', 'search finds a planned block', t.join(' | '))
+  await page.setValue({ within: 'document', sel: '.journal-search input' }, '')
+  await sleep(200)
+
+  // «Filtros» switch: hide planned, remembered across reload, Limpiar restores.
+  await page.click({ within: 'document', sel: '.journal-filters-btn' })
+  await page.waitFor(`!!document.querySelector('dialog[open] .form-stack')`, 3000, 'filters sheet')
+  const sw = await page.eval(`(() => { const l = __qa.all({sel:'dialog[open] label.journal-switch', text:'Mostrar bloques planificados'})[0]; const i = l?.querySelector('input'); return i && { checked: i.checked, role: i.getAttribute('role') } })()`)
+  expect(sw?.checked === true && sw?.role === 'switch', '«Mostrar bloques planificados» switch is on by default', JSON.stringify(sw))
+  await page.click({ sel: 'dialog[open] label.journal-switch', text: 'Mostrar bloques planificados' })
+  await page.click({ sel: '.sheet-foot button', text: 'Ver' })
+  await page.waitFor(`!document.querySelector('dialog[open]')`, 3000)
+  const hidden = async () => page.eval(`({ t: [...document.querySelectorAll('.journal-entry-title')].map(e => e.textContent), up: !!document.querySelector('.journal-upcoming'), planned: document.querySelectorAll('.journal-entry[data-kind="planned"]').length, badge: document.querySelector('.journal-filters-btn .count-badge')?.textContent, pref: JSON.parse(localStorage.getItem('cw.ui.v1') || '{}')['journal.planned'] })`)
+  let h = await hidden()
+  expect(h.planned === 0 && !h.up && h.t.includes(S.loggedEdited) && h.badge === '1' && h.pref === false, 'switch off hides every planned block and counts as an active filter', JSON.stringify(h))
+  await page.reload()
+  await page.waitFor(`__qa.all({within:'document', sel:'.journal-entry-title', text:${JSON.stringify(S.loggedEdited)}}).length > 0`, 8000, 'journal after reload')
+  h = await hidden()
+  expect(h.planned === 0 && !h.up && h.pref === false, 'hidden-planned choice is remembered after reload', JSON.stringify(h))
+  await page.click({ within: 'document', sel: '.journal-filters-btn' })
+  await page.waitFor(`!!document.querySelector('dialog[open] .form-stack')`, 3000, 'filters sheet')
+  await page.click({ sel: '.sheet-foot button', text: 'Limpiar' })
+  await page.click({ sel: '.sheet-foot button', text: 'Ver' })
+  await page.waitFor(`!document.querySelector('dialog[open]')`, 3000)
+  await page.waitFor(`!!document.querySelector('.journal-upcoming')`, 3000).catch(() => false)
+  h = await hidden()
+  // Timeline (past plan) and the collapsed «Próximamente» group are separate lists.
+  expect(h.planned >= 1 && h.up && ['QA Plan futuro A', 'QA Plan futuro B'].every((x) => h.t.includes(x)) && h.pref === true, 'Limpiar shows planned blocks again', JSON.stringify(h))
+
+  // Task filter keeps the planned block of that task (checked again with the main filter test below).
+  S.futurePlanTask = 'QA Plan futuro A'
+  S.futurePlans = fut.filter(Boolean)
+}
+
 async function flowJournal() {
   await go('#/bitacora')
   await page.waitFor(`!!document.querySelector('.journal')`, 5000)
@@ -1398,8 +1502,7 @@ async function flowJournal() {
   soft(info?.tags?.includes(S.tag), 'journal shows entry tag pill', info?.tags)
   const others = await page.texts({ within: 'document', sel: '.journal-entry-title' })
   rec('INFO', 'journal entries listed for project', others.join(' | '))
-  const plannedShown = others.includes(S.plan)
-  soft(plannedShown, 'planned block appears in project journal (UI has a Planificado pill for it)', plannedShown ? '' : 'server JournalQuery.include_planned defaults to false and the client never sends it, so the "Planificado" pill in Journal.tsx is unreachable in project view')
+  await journalPlanned(r, others)
 
   // Task filter (Filtros sheet)
   await page.click({ within: 'document', sel: '.journal-filters-btn' })
@@ -1412,6 +1515,7 @@ async function flowJournal() {
     await page.waitFor(`!document.querySelector('dialog[open]')`, 3000)
     const t = await page.texts({ within: 'document', sel: '.journal-entry-title' })
     expect(t.includes(S.loggedEdited) && t.includes(S.quickDesc) && !t.includes(S.timer1), 'task filter keeps only entries of that task (logged block + quick-activity timer), drops project-only timer', t.join(' | '))
+    expect(t.includes(S.futurePlanTask) && !t.includes(S.plan) && !t.includes('QA Plan futuro B'), 'task filter keeps the planned block of that task and drops project-only plans', t.join(' | '))
     const badge = await page.eval(`document.querySelector('.journal-filters-btn .count-badge')?.textContent`)
     soft(badge === '1', 'Filtros button shows 1 active filter', badge)
     await page.click({ within: 'document', sel: '.journal-filters-btn' })
@@ -1450,6 +1554,11 @@ async function flowJournal() {
   const back = await page.eval(`document.querySelector('#journal-tab-entries').getAttribute('aria-selected') === 'true' && document.activeElement?.id`)
   soft(back === 'journal-tab-entries', 'ArrowLeft moves to Entradas tab', String(back))
   await journalScope('Todo')
+  // "Todo" scope: same rules (past plan in its day, future ones in Próximamente).
+  await page.waitFor(`!!document.querySelector('.journal-upcoming')`, 5000).catch(() => false)
+  const todoPlan = await page.eval(`({ past: __qa.all({within:'document', sel:'.journal-days .journal-entry[data-kind="planned"]', text:${JSON.stringify(S.plan)}}).length, up: [...document.querySelectorAll('.journal-upcoming .journal-entry-title')].map(e => e.textContent) })`)
+  expect(todoPlan.past === 1 && todoPlan.up[0] === 'QA Plan futuro A', '"Todo" scope shows planned blocks the same way', JSON.stringify(todoPlan))
+  for (const id of S.futurePlans ?? []) await api('DELETE', `/entries/${id}`)
 }
 
 async function flowGoals() {

@@ -263,6 +263,15 @@ export function findEntry(id: string): TimeEntry | undefined {
   return state.entries[id] ?? state.timers.find((t) => t.id === id)
 }
 
+/**
+ * Makes an entry fetched outside the loaded ranges (e.g. an old or upcoming
+ * block from a project Bitácora) known to the store so the shared editor can
+ * open it. A fresher local copy is never overwritten.
+ */
+export function rememberEntry(e: TimeEntry) {
+  if (!findEntry(e.id)) upsertEntry(e)
+}
+
 export function entriesBetween(s: AppState, from: number, to: number): TimeEntry[] {
   const map = new Map<string, TimeEntry>()
   for (const e of Object.values(s.entries)) map.set(e.id, e)

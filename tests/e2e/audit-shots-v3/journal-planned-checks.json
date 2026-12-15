@@ -1,0 +1,410 @@
+[
+  {
+    "name": "390-light project scope from local backend",
+    "ok": true,
+    "detail": "Diseño editorial"
+  },
+  {
+    "name": "390-light upcoming group: soonest two of four, collapsed",
+    "ok": true,
+    "detail": {
+      "scope": "Diseño editorial",
+      "up": [
+        "Reunión con la editorial",
+        "Bloque de maquetación"
+      ],
+      "upH": 313,
+      "sum": "5 h 30 min planificado en 4 bloques · no suma al tiempo registrado",
+      "toggle": "false",
+      "firstDay": [
+        "Revisión de pruebas de imprenta",
+        "Bloque de maquetación"
+      ],
+      "pl": [
+        {
+          "bg": "rgba(0, 0, 0, 0)",
+          "border": "dashed/dashed",
+          "pill": "event Planificado"
+        }
+      ],
+      "overflow": false
+    }
+  },
+  {
+    "name": "390-light upcoming total labelled as not counted",
+    "ok": true,
+    "detail": "5 h 30 min planificado en 4 bloques · no suma al tiempo registrado"
+  },
+  {
+    "name": "390-light today's work leads the timeline with the earlier plan in its day",
+    "ok": true,
+    "detail": [
+      "Revisión de pruebas de imprenta",
+      "Bloque de maquetación"
+    ]
+  },
+  {
+    "name": "390-light past planned entry outlined with label",
+    "ok": true,
+    "detail": [
+      {
+        "bg": "rgba(0, 0, 0, 0)",
+        "border": "dashed/dashed",
+        "pill": "event Planificado"
+      }
+    ]
+  },
+  {
+    "name": "390-light no horizontal overflow",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "390-light first timeline entry starts within the first viewport",
+    "ok": true,
+    "detail": "top=685px, upcoming=313px"
+  },
+  {
+    "name": "390-light «Ver 2 más» expands to all four",
+    "ok": true,
+    "detail": [
+      "Reunión con la editorial",
+      "Bloque de maquetación",
+      "Revisión final de pliegos",
+      "Entrega a imprenta"
+    ]
+  },
+  {
+    "name": "390-light shared editor opens a future planned block",
+    "ok": true,
+    "detail": {
+      "pill": "event Planificado · 1 h",
+      "desc": "Entrega a imprenta"
+    }
+  },
+  {
+    "name": "390-light switch hides planned and is remembered",
+    "ok": true,
+    "detail": {
+      "n": 0,
+      "badge": "1",
+      "pref": false
+    }
+  },
+  {
+    "name": "390-light hidden choice survives reload",
+    "ok": true,
+    "detail": 0
+  },
+  {
+    "name": "390-light no console errors",
+    "ok": true,
+    "detail": []
+  },
+  {
+    "name": "390-dark project scope from local backend",
+    "ok": true,
+    "detail": "Diseño editorial"
+  },
+  {
+    "name": "390-dark upcoming group: soonest two of four, collapsed",
+    "ok": true,
+    "detail": {
+      "scope": "Diseño editorial",
+      "up": [
+        "Reunión con la editorial",
+        "Bloque de maquetación"
+      ],
+      "upH": 313,
+      "sum": "5 h 30 min planificado en 4 bloques · no suma al tiempo registrado",
+      "toggle": "false",
+      "firstDay": [
+        "Revisión de pruebas de imprenta",
+        "Bloque de maquetación"
+      ],
+      "pl": [
+        {
+          "bg": "rgba(0, 0, 0, 0)",
+          "border": "dashed/dashed",
+          "pill": "event Planificado"
+        }
+      ],
+      "overflow": false
+    }
+  },
+  {
+    "name": "390-dark upcoming total labelled as not counted",
+    "ok": true,
+    "detail": "5 h 30 min planificado en 4 bloques · no suma al tiempo registrado"
+  },
+  {
+    "name": "390-dark today's work leads the timeline with the earlier plan in its day",
+    "ok": true,
+    "detail": [
+      "Revisión de pruebas de imprenta",
+      "Bloque de maquetación"
+    ]
+  },
+  {
+    "name": "390-dark past planned entry outlined with label",
+    "ok": true,
+    "detail": [
+      {
+        "bg": "rgba(0, 0, 0, 0)",
+        "border": "dashed/dashed",
+        "pill": "event Planificado"
+      }
+    ]
+  },
+  {
+    "name": "390-dark no horizontal overflow",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "390-dark first timeline entry starts within the first viewport",
+    "ok": true,
+    "detail": "top=685px, upcoming=313px"
+  },
+  {
+    "name": "390-dark «Ver 2 más» expands to all four",
+    "ok": true,
+    "detail": [
+      "Reunión con la editorial",
+      "Bloque de maquetación",
+      "Revisión final de pliegos",
+      "Entrega a imprenta"
+    ]
+  },
+  {
+    "name": "390-dark shared editor opens a future planned block",
+    "ok": true,
+    "detail": {
+      "pill": "event Planificado · 1 h",
+      "desc": "Entrega a imprenta"
+    }
+  },
+  {
+    "name": "390-dark switch hides planned and is remembered",
+    "ok": true,
+    "detail": {
+      "n": 0,
+      "badge": "1",
+      "pref": false
+    }
+  },
+  {
+    "name": "390-dark hidden choice survives reload",
+    "ok": true,
+    "detail": 0
+  },
+  {
+    "name": "390-dark no console errors",
+    "ok": true,
+    "detail": []
+  },
+  {
+    "name": "1440-light project scope from local backend",
+    "ok": true,
+    "detail": "Diseño editorial"
+  },
+  {
+    "name": "1440-light upcoming group: soonest two of four, collapsed",
+    "ok": true,
+    "detail": {
+      "scope": "Diseño editorial",
+      "up": [
+        "Reunión con la editorial",
+        "Bloque de maquetación"
+      ],
+      "upH": 297,
+      "sum": "5 h 30 min planificado en 4 bloques · no suma al tiempo registrado",
+      "toggle": "false",
+      "firstDay": [
+        "Revisión de pruebas de imprenta",
+        "Bloque de maquetación"
+      ],
+      "pl": [
+        {
+          "bg": "rgba(0, 0, 0, 0)",
+          "border": "dashed/dashed",
+          "pill": "event Planificado"
+        }
+      ],
+      "overflow": false
+    }
+  },
+  {
+    "name": "1440-light upcoming total labelled as not counted",
+    "ok": true,
+    "detail": "5 h 30 min planificado en 4 bloques · no suma al tiempo registrado"
+  },
+  {
+    "name": "1440-light today's work leads the timeline with the earlier plan in its day",
+    "ok": true,
+    "detail": [
+      "Revisión de pruebas de imprenta",
+      "Bloque de maquetación"
+    ]
+  },
+  {
+    "name": "1440-light past planned entry outlined with label",
+    "ok": true,
+    "detail": [
+      {
+        "bg": "rgba(0, 0, 0, 0)",
+        "border": "dashed/dashed",
+        "pill": "event Planificado"
+      }
+    ]
+  },
+  {
+    "name": "1440-light no horizontal overflow",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "1440-light first timeline entry starts within the first viewport",
+    "ok": true,
+    "detail": "top=745px, upcoming=297px"
+  },
+  {
+    "name": "1440-light «Ver 2 más» expands to all four",
+    "ok": true,
+    "detail": [
+      "Reunión con la editorial",
+      "Bloque de maquetación",
+      "Revisión final de pliegos",
+      "Entrega a imprenta"
+    ]
+  },
+  {
+    "name": "1440-light shared editor opens a future planned block",
+    "ok": true,
+    "detail": {
+      "pill": "event Planificado · 1 h",
+      "desc": "Entrega a imprenta"
+    }
+  },
+  {
+    "name": "1440-light switch hides planned and is remembered",
+    "ok": true,
+    "detail": {
+      "n": 0,
+      "badge": "1",
+      "pref": false
+    }
+  },
+  {
+    "name": "1440-light hidden choice survives reload",
+    "ok": true,
+    "detail": 0
+  },
+  {
+    "name": "1440-light no console errors",
+    "ok": true,
+    "detail": []
+  },
+  {
+    "name": "1440-dark project scope from local backend",
+    "ok": true,
+    "detail": "Diseño editorial"
+  },
+  {
+    "name": "1440-dark upcoming group: soonest two of four, collapsed",
+    "ok": true,
+    "detail": {
+      "scope": "Diseño editorial",
+      "up": [
+        "Reunión con la editorial",
+        "Bloque de maquetación"
+      ],
+      "upH": 297,
+      "sum": "5 h 30 min planificado en 4 bloques · no suma al tiempo registrado",
+      "toggle": "false",
+      "firstDay": [
+        "Revisión de pruebas de imprenta",
+        "Bloque de maquetación"
+      ],
+      "pl": [
+        {
+          "bg": "rgba(0, 0, 0, 0)",
+          "border": "dashed/dashed",
+          "pill": "event Planificado"
+        }
+      ],
+      "overflow": false
+    }
+  },
+  {
+    "name": "1440-dark upcoming total labelled as not counted",
+    "ok": true,
+    "detail": "5 h 30 min planificado en 4 bloques · no suma al tiempo registrado"
+  },
+  {
+    "name": "1440-dark today's work leads the timeline with the earlier plan in its day",
+    "ok": true,
+    "detail": [
+      "Revisión de pruebas de imprenta",
+      "Bloque de maquetación"
+    ]
+  },
+  {
+    "name": "1440-dark past planned entry outlined with label",
+    "ok": true,
+    "detail": [
+      {
+        "bg": "rgba(0, 0, 0, 0)",
+        "border": "dashed/dashed",
+        "pill": "event Planificado"
+      }
+    ]
+  },
+  {
+    "name": "1440-dark no horizontal overflow",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "1440-dark first timeline entry starts within the first viewport",
+    "ok": true,
+    "detail": "top=745px, upcoming=297px"
+  },
+  {
+    "name": "1440-dark «Ver 2 más» expands to all four",
+    "ok": true,
+    "detail": [
+      "Reunión con la editorial",
+      "Bloque de maquetación",
+      "Revisión final de pliegos",
+      "Entrega a imprenta"
+    ]
+  },
+  {
+    "name": "1440-dark shared editor opens a future planned block",
+    "ok": true,
+    "detail": {
+      "pill": "event Planificado · 1 h",
+      "desc": "Entrega a imprenta"
+    }
+  },
+  {
+    "name": "1440-dark switch hides planned and is remembered",
+    "ok": true,
+    "detail": {
+      "n": 0,
+      "badge": "1",
+      "pref": false
+    }
+  },
+  {
+    "name": "1440-dark hidden choice survives reload",
+    "ok": true,
+    "detail": 0
+  },
+  {
+    "name": "1440-dark no console errors",
+    "ok": true,
+    "detail": []
+  }
+]
