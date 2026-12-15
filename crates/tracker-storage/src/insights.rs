@@ -1,0 +1,540 @@
+//! Goals, analytics reports, CSV export and the Wear OS compact views.
+
+use std::collections::HashMap;
+
+use chrono::{DateTime, Duration, Utc};
+use sqlx::sqlite::SqliteConnection;
+use tracker_core::analytics::{
+    AnalyticsOptions, AnalyticsReport, STREAK_HISTORY_DAYS, build_report, clipped_intervals,
+    export_csv, goal_current_progress, goal_progress, period_window,
+};
+use tracker_core::api::{
+    GoalInput, GoalPatch, ReportQuery, StartTimerRequest, WEAR_MAX_ACKED_IDS, WEAR_MAX_GOALS,
+    WEAR_PROTOCOL_VERSION, WearAction, WearActionRequest, WearGoalSummary, WearQuickActivity,
+    WearSnapshot, WearTimer, wear_action_time,
+};
+use tracker_core::models::{
+    DEFAULT_PROJECT_COLOR, EntryKind, Goal, GoalPeriod, GoalProgress, GoalScope, Project,
+    QuickActivity, TimeEntry, TimerState,
+};
+use tracker_core::time::{day_bounds, local_date, range_bounds};
+use uuid::Uuid;
+
+use crate::catalog::load_catalog;
+use crate::entries::{
+    TimerOp, active_entries, commit_entry, entries_overlapping, live_entry, start_timer_in,
+    timer_transition_in,
+};
+use crate::record::{fetch, fetch_all};
+use crate::settings::load_settings;
+use crate::{StorageError, StorageResult, Store};
+
+impl Store {
+    // --------------------------------------------------------------- goals
+
+    pub async fn list_goals(&self, user_id: Uuid) -> StorageResult<Vec<Goal>> {
+        self.list(user_id).await
+    }
+
+    pub async fn create_goal(&self, user_id: Uuid, input: GoalInput) -> StorageResult<Goal> {
+        self.create_record(Goal {
+            id: input.id.unwrap_or_else(Uuid::new_v4),
+            user_id,
+            name: input.name,
+            target_seconds: input.target_seconds,
+            period: input.period,
+            scope: input.scope,
+            start_date: input.start_date,
+            end_date: input.end_date,
+            archived: false,
+            revision: 0,
+            updated_at: Utc::now(),
+            deleted_at: None,
+        })
+        .await
+    }
+
+    pub async fn update_goal(&self, user_id: Uuid, id: Uuid, p: GoalPatch) -> StorageResult<Goal> {
+        self.update_record(user_id, id, p.expected_revision, |g: &mut Goal| {
+            if let Some(v) = p.name {
+                g.name = v;
+            }
+            if let Some(v) = p.target_seconds {
+                g.target_seconds = v;
+            }
+            if let Some(v) = p.period {
+                g.period = v;
+            }
+            if let Some(v) = p.scope {
+                g.scope = v;
+            }
+            if let Some(v) = p.start_date {
+                g.start_date = v;
+            }
+            if let Some(v) = p.end_date {
+                g.end_date = v;
+            }
+            if let Some(v) = p.archived {
+                g.archived = v;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn delete_goal(&self, user_id: Uuid, id: Uuid) -> StorageResult<Goal> {
+        self.set_deleted(user_id, id, true).await
+    }
+
+    /// Progress of every active goal for the period containing `now`.
+    pub async fn goals_progress(
+        &self,
+        user_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> StorageResult<Vec<GoalProgress>> {
+        let mut c = self.reader().await?;
+        let settings = load_settings(&mut c, user_id).await?.settings;
+        let tz = settings.tz();
+        let goals: Vec<Goal> = fetch_all(&mut c, user_id, false).await?;
+        let goals: Vec<Goal> = goals.into_iter().filter(|g| !g.archived).collect();
+        if goals.is_empty() {
+            return Ok(Vec::new());
+        }
+        let today = local_date(now, tz);
+        let (from, _) = day_bounds(today - Duration::days(STREAK_HISTORY_DAYS), tz);
+        let (_, to) = day_bounds(today + Duration::days(31), tz);
+        let entries = entries_overlapping(&mut c, user_id, from, to).await?;
+        Ok(goals
+            .iter()
+            .map(|g| goal_progress(g, &entries, tz, settings.week_start, now))
+            .collect())
+    }
+
+    // ------------------------------------------------------------ reports
+
+    /// Analytics for a local-date range (default: the last 7 days).
+    pub async fn analytics(
+        &self,
+        user_id: Uuid,
+        q: ReportQuery,
+        now: DateTime<Utc>,
+    ) -> StorageResult<AnalyticsReport> {
+        let mut c = self.reader().await?;
+        let settings = load_settings(&mut c, user_id).await?.settings;
+        let tz = settings.tz();
+        let today = local_date(now, tz);
+        let to_date = q.to.unwrap_or(today);
+        let from_date = q.from.unwrap_or(to_date - Duration::days(6));
+        if from_date > to_date {
+            return Err(StorageError::invalid("from", "must not be after `to`"));
+        }
+        if (to_date - from_date).num_days() > 3 * 366 {
+            return Err(StorageError::invalid("from", "range is limited to 3 years"));
+        }
+        let mut opts = AnalyticsOptions::new(from_date, to_date, tz, now);
+        if let Some(v) = q.min_productive_seconds {
+            opts.min_productive_seconds = v.max(1);
+        }
+        if let Some(v) = q.deep_work_threshold_seconds {
+            opts.deep_work_threshold_seconds = v.max(60);
+        }
+        // Load the report window plus history for streaks and goals.
+        let history_start = from_date.min(today) - Duration::days(STREAK_HISTORY_DAYS);
+        let (from, _) = range_bounds(history_start, to_date, tz);
+        let (_, to) = range_bounds(from_date, to_date.max(today), tz);
+        let entries = entries_overlapping(&mut c, user_id, from, to).await?;
+        let catalog = load_catalog(&mut c, user_id).await?;
+        let goals: Vec<Goal> = fetch_all(&mut c, user_id, false).await?;
+        Ok(build_report(
+            &entries,
+            &catalog,
+            &goals,
+            settings.week_start,
+            &opts,
+        ))
+    }
+
+    /// CSV of the entries overlapping the local-date range.
+    pub async fn export_csv(
+        &self,
+        user_id: Uuid,
+        q: ReportQuery,
+        now: DateTime<Utc>,
+    ) -> StorageResult<String> {
+        let mut c = self.reader().await?;
+        let tz = load_settings(&mut c, user_id).await?.settings.tz();
+        let today = local_date(now, tz);
+        let to_date = q.to.unwrap_or(today);
+        let from_date = q.from.unwrap_or(to_date - Duration::days(30));
+        if from_date > to_date {
+            return Err(StorageError::invalid("from", "must not be after `to`"));
+        }
+        let (from, to) = range_bounds(from_date, to_date, tz);
+        let entries = entries_overlapping(&mut c, user_id, from, to).await?;
+        let catalog = load_catalog(&mut c, user_id).await?;
+        Ok(export_csv(&entries, &catalog, tz, now))
+    }
+
+    // --------------------------------------------------------------- wear
+
+    /// Battery-friendly snapshot for watches (see [`WearSnapshot`]). Elapsed
+    /// time of each timer is `accumulated_ms + (server_time_ms -
+    /// running_since_ms)` (when running); watches tick locally from that
+    /// base, so there is no drift.
+    pub async fn wear_snapshot(
+        &self,
+        user_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> StorageResult<WearSnapshot> {
+        let mut c = self.reader().await?;
+        wear_snapshot_in(&mut c, user_id, now).await
+    }
+
+    /// Applies one watch action and returns the fresh snapshot (single round
+    /// trip). With a `client_action_id` the action is idempotent: its receipt
+    /// is written in the same transaction as the timer change, and a replay
+    /// returns the current snapshot without applying anything. Actions that
+    /// would not change anything (pausing a paused timer, stopping a stopped
+    /// one) succeed as no-ops so queued offline taps never fail.
+    pub async fn wear_action(
+        &self,
+        user_id: Uuid,
+        req: WearActionRequest,
+    ) -> StorageResult<WearSnapshot> {
+        req.validate()?;
+        let now = Utc::now();
+        let at = wear_action_time(req.client_ts_ms, now);
+        let action_id = req.client_action_id.as_deref().map(str::trim);
+        let mut tx = self.begin().await?;
+        if let Some(aid) = action_id {
+            let seen: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM wear_action_receipts WHERE user_id = ? AND client_action_id = ?",
+            )
+            .bind(user_id.to_string())
+            .bind(aid)
+            .fetch_optional(tx.conn())
+            .await?;
+            if seen.is_some() {
+                drop(tx);
+                return self.wear_snapshot(user_id, Utc::now()).await;
+            }
+        }
+        let target = match (req.entry_id, req.entry_client_ref.as_deref().map(str::trim)) {
+            (Some(id), _) => Some(id),
+            (None, Some(r)) => {
+                let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+                    "SELECT created_entry_id, entry_id FROM wear_action_receipts WHERE user_id = ? AND client_action_id = ?",
+                )
+                .bind(user_id.to_string())
+                .bind(r)
+                .fetch_optional(tx.conn())
+                .await?;
+                let id = row
+                    .and_then(|(created, touched)| created.or(touched))
+                    .and_then(|id| Uuid::parse_str(&id).ok())
+                    .ok_or(StorageError::NotFound("time entry"))?;
+                Some(id)
+            }
+            (None, None) => None,
+        };
+        let required =
+            || target.ok_or_else(|| StorageError::invalid("entry_id", "required for this action"));
+        let (touched, created) = match req.action {
+            WearAction::Start => {
+                if let Some(qa) = req.quick_activity_id {
+                    let r = start_timer_in(
+                        &mut tx,
+                        user_id,
+                        StartTimerRequest {
+                            quick_activity_id: Some(qa),
+                            started_at: Some(at),
+                            ..Default::default()
+                        },
+                        now,
+                    )
+                    .await?;
+                    (Some(r.started.id), Some(r.started.id))
+                } else if let Some(id) = target {
+                    let e = live_entry(tx.conn(), user_id, id).await?;
+                    match e.state {
+                        TimerState::Running => (Some(id), None),
+                        TimerState::Paused => {
+                            timer_transition_in(
+                                &mut tx,
+                                user_id,
+                                id,
+                                Some(at),
+                                TimeEntry::resume,
+                                true,
+                                now,
+                            )
+                            .await?;
+                            (Some(id), None)
+                        }
+                        // "Start again": a new timer with the same details.
+                        TimerState::Completed => {
+                            let qa_alive = match e.quick_activity_id {
+                                Some(q) => fetch::<QuickActivity>(tx.conn(), user_id, q)
+                                    .await?
+                                    .is_some_and(|q| q.deleted_at.is_none()),
+                                None => false,
+                            };
+                            let r = start_timer_in(
+                                &mut tx,
+                                user_id,
+                                StartTimerRequest {
+                                    description: Some(e.description.clone()),
+                                    project_id: e.project_id,
+                                    task_id: e.task_id,
+                                    tag_ids: Some(e.tag_ids.clone()),
+                                    quick_activity_id: e.quick_activity_id.filter(|_| qa_alive),
+                                    started_at: Some(at),
+                                    ..Default::default()
+                                },
+                                now,
+                            )
+                            .await?;
+                            (Some(r.started.id), Some(r.started.id))
+                        }
+                    }
+                } else {
+                    return Err(StorageError::invalid(
+                        "quick_activity_id",
+                        "quick_activity_id or entry_id is required to start",
+                    ));
+                }
+            }
+            WearAction::Pause | WearAction::Resume | WearAction::Stop => {
+                let id = required()?;
+                let e = live_entry(tx.conn(), user_id, id).await?;
+                let op: Option<(TimerOp, bool)> = match (req.action, e.state) {
+                    (WearAction::Pause, TimerState::Running) => Some((TimeEntry::pause, false)),
+                    (WearAction::Resume, TimerState::Paused | TimerState::Completed) => {
+                        Some((TimeEntry::resume_or_reopen, true))
+                    }
+                    (WearAction::Stop, TimerState::Running | TimerState::Paused) => {
+                        Some((TimeEntry::stop, false))
+                    }
+                    _ => None,
+                };
+                if let Some((op, stop_others)) = op {
+                    timer_transition_in(&mut tx, user_id, id, Some(at), op, stop_others, now)
+                        .await?;
+                }
+                (Some(id), None)
+            }
+            WearAction::Adjust => {
+                let id = required()?;
+                let delta = req.adjust_delta_secs.unwrap_or_default();
+                let mut e = live_entry(tx.conn(), user_id, id).await?;
+                e.adjust_elapsed(delta.saturating_mul(1000), now)?;
+                commit_entry(&mut tx, &mut e, now, None).await?;
+                (Some(id), None)
+            }
+        };
+        if let Some(aid) = action_id {
+            sqlx::query(
+                "INSERT INTO wear_action_receipts (user_id, client_action_id, action, entry_id, created_entry_id, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?)",
+            )
+            .bind(user_id.to_string())
+            .bind(aid)
+            .bind(wear_action_name(req.action))
+            .bind(touched.map(|u| u.to_string()))
+            .bind(created.map(|u| u.to_string()))
+            .bind(now.timestamp_millis())
+            .execute(tx.conn())
+            .await?;
+            // Receipts only need to outlive a watch's offline queue.
+            sqlx::query("DELETE FROM wear_action_receipts WHERE user_id = ? AND created_at < ?")
+                .bind(user_id.to_string())
+                .bind(now.timestamp_millis() - WEAR_RECEIPT_TTL_MS)
+                .execute(tx.conn())
+                .await?;
+        }
+        tx.commit().await?;
+        self.wear_snapshot(user_id, Utc::now()).await
+    }
+}
+
+/// Wear receipts are kept for 30 days.
+const WEAR_RECEIPT_TTL_MS: i64 = 30 * 86_400_000;
+
+fn wear_action_name(a: WearAction) -> &'static str {
+    match a {
+        WearAction::Start => "start",
+        WearAction::Pause => "pause",
+        WearAction::Resume => "resume",
+        WearAction::Stop => "stop",
+        WearAction::Adjust => "adjust",
+    }
+}
+
+fn period_rank(p: GoalPeriod) -> u8 {
+    match p {
+        GoalPeriod::Daily => 0,
+        GoalPeriod::Weekly => 1,
+        GoalPeriod::Monthly => 2,
+        GoalPeriod::Custom => 3,
+    }
+}
+
+async fn wear_snapshot_in(
+    c: &mut SqliteConnection,
+    user_id: Uuid,
+    now: DateTime<Utc>,
+) -> StorageResult<WearSnapshot> {
+    let settings = load_settings(&mut *c, user_id).await?.settings;
+    let tz = settings.tz();
+    let active = active_entries(&mut *c, user_id).await?;
+    let projects: HashMap<Uuid, Project> = fetch_all::<Project>(&mut *c, user_id, true)
+        .await?
+        .into_iter()
+        .map(|p| (p.id, p))
+        .collect();
+    let quick: Vec<QuickActivity> = fetch_all(&mut *c, user_id, false).await?;
+    let quick_by_id: HashMap<Uuid, &QuickActivity> = quick.iter().map(|q| (q.id, q)).collect();
+
+    // Watch-side references of timers the watch itself started.
+    let mut client_refs: HashMap<Uuid, String> = HashMap::new();
+    if !active.is_empty() {
+        let placeholders = vec!["?"; active.len()].join(", ");
+        let sql = format!(
+            "SELECT created_entry_id, client_action_id FROM wear_action_receipts
+             WHERE user_id = ? AND created_entry_id IN ({placeholders})"
+        );
+        let mut q = sqlx::query_as::<_, (String, String)>(&sql).bind(user_id.to_string());
+        for e in &active {
+            q = q.bind(e.id.to_string());
+        }
+        for (entry, aid) in q.fetch_all(&mut *c).await? {
+            if let Ok(id) = Uuid::parse_str(&entry) {
+                client_refs.insert(id, aid);
+            }
+        }
+    }
+
+    let active_timers = active
+        .iter()
+        .map(|e| {
+            let project = e.project_id.and_then(|id| projects.get(&id));
+            let qa = e.quick_activity_id.and_then(|id| quick_by_id.get(&id));
+            let name = if !e.description.trim().is_empty() {
+                e.description.clone()
+            } else if let Some(p) = project {
+                p.name.clone()
+            } else if let Some(q) = qa {
+                q.name.clone()
+            } else {
+                "Timer".into()
+            };
+            let color = project
+                .map(|p| p.color.clone())
+                .or_else(|| qa.map(|q| q.color.clone()))
+                .unwrap_or_else(|| DEFAULT_PROJECT_COLOR.into());
+            WearTimer {
+                entry_id: e.id,
+                id: e.id,
+                title: name.clone(),
+                name,
+                color,
+                state: e.state,
+                elapsed_ms: e.elapsed_ms(now),
+                accumulated_ms: e.accumulated_ms(),
+                running_since_ms: e.running_since().map(|t| t.timestamp_millis()),
+                quick_activity_id: e.quick_activity_id,
+                client_ref: client_refs.get(&e.id).cloned(),
+            }
+        })
+        .collect();
+
+    let today_date = local_date(now, tz);
+    let (day_start, day_end) = day_bounds(today_date, tz);
+    let today: Vec<TimeEntry> = entries_overlapping(&mut *c, user_id, day_start, day_end).await?;
+    let today_total_ms = today
+        .iter()
+        .filter(|e| e.kind == EntryKind::Logged)
+        .map(|e| {
+            clipped_intervals(e, day_start, day_end, now)
+                .iter()
+                .map(|(s, t)| (*t - *s).num_milliseconds())
+                .sum::<i64>()
+        })
+        .sum();
+
+    // Goals: current-period progress only (no streak history).
+    let mut goals: Vec<Goal> = fetch_all::<Goal>(&mut *c, user_id, false)
+        .await?
+        .into_iter()
+        .filter(|g| !g.archived)
+        .collect();
+    goals.sort_by(|a, b| {
+        period_rank(a.period)
+            .cmp(&period_rank(b.period))
+            .then_with(|| (a.scope != GoalScope::All).cmp(&(b.scope != GoalScope::All)))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    let daily_goal_target_ms = goals
+        .iter()
+        .find(|g| g.period == GoalPeriod::Daily)
+        .map(|g| g.target_seconds.saturating_mul(1000));
+    goals.truncate(WEAR_MAX_GOALS);
+    let goals_summary = if goals.is_empty() {
+        Vec::new()
+    } else {
+        let windows: Vec<_> = goals
+            .iter()
+            .map(|g| period_window(g, today_date, settings.week_start))
+            .collect();
+        let from = windows.iter().map(|w| w.0).min().unwrap_or(today_date);
+        let to = windows.iter().map(|w| w.1).max().unwrap_or(today_date);
+        let (from, to) = range_bounds(from, to, tz);
+        let entries = if from >= day_start && to <= day_end {
+            today
+        } else {
+            entries_overlapping(&mut *c, user_id, from, to).await?
+        };
+        goals
+            .iter()
+            .map(|g| {
+                let p = goal_current_progress(g, &entries, tz, settings.week_start, now);
+                WearGoalSummary {
+                    id: g.id,
+                    name: g.name.clone(),
+                    actual_ms: p.actual_seconds.saturating_mul(1000),
+                    target_ms: p.target_seconds.saturating_mul(1000),
+                    pacing: p.pacing_status,
+                }
+            })
+            .collect()
+    };
+
+    let acked_action_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT client_action_id FROM wear_action_receipts WHERE user_id = ?
+         ORDER BY created_at DESC, rowid DESC LIMIT ?",
+    )
+    .bind(user_id.to_string())
+    .bind(WEAR_MAX_ACKED_IDS as i64)
+    .fetch_all(&mut *c)
+    .await?;
+
+    Ok(WearSnapshot {
+        v: WEAR_PROTOCOL_VERSION,
+        server_time_ms: now.timestamp_millis(),
+        today_total_ms,
+        daily_goal_target_ms,
+        active_timers,
+        quick_activities: quick
+            .iter()
+            .filter(|q| q.pinned_to_wear && !q.archived)
+            .map(|q| WearQuickActivity {
+                id: q.id,
+                name: q.name.clone(),
+                color: q.color.clone(),
+                icon: q.icon.clone(),
+            })
+            .collect(),
+        goals_summary,
+        acked_action_ids,
+    })
+}

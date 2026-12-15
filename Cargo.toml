@@ -1,0 +1,62 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/tracker-core",
+    "crates/tracker-storage",
+    "crates/tracker-server",
+    "apps/desktop/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+license = "MIT"
+
+[workspace.dependencies]
+tracker-core = { path = "crates/tracker-core" }
+tracker-storage = { path = "crates/tracker-storage" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+chrono-tz = "0.10"
+uuid = { version = "1", features = ["v4", "serde"] }
+thiserror = "2"
+sha2 = "0.10"
+base64 = "0.22"
+rand = "0.9"
+
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "signal", "fs", "net"] }
+sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio"] }
+
+axum = { version = "0.8", features = ["multipart", "macros"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["cors", "compression-gzip", "trace", "fs", "limit"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+jsonwebtoken = "9"
+argon2 = "0.5"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+futures-util = "0.3"
+tokio-stream = { version = "0.1", features = ["sync"] }
+http-body-util = "0.1"
+tempfile = "3"
+
+# Password hashing and digests are painfully slow unoptimised; keep tests fast.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = true
+
+# Desktop/Android binaries favour size; the server keeps opt-level 3.
+[profile.release.package.chronoweave-desktop]
+opt-level = "s"

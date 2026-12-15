@@ -1,5 +1,20 @@
 node_modules/
 dist/
+/target/
+apps/desktop/src-tauri/target/
+apps/web/dist/
+apps/wear-os/.gradle/
+apps/wear-os/build/
+apps/wear-os/app/build/
+apps/wear-os/local.properties
+apps/android-wear-bridge/.gradle/
+apps/android-wear-bridge/build/
+apps/android-wear-bridge/wear-bridge/build/
+apps/android-wear-bridge/local.properties
+data/
+*.db
+*.db-shm
+*.db-wal
 .env
 research/toggl-artifact/
 research/evidence/javascript.json
@@ -7,3 +22,7 @@ research/screenshots/
 .runtime/
 .impeccable/review/
 backups/
+
+# Fragmentos del bundle propietario de Toggl: solo referencia local, no se versionan
+research/evidence/bundle-fragments.json
+research/evidence/calendar-source.txt

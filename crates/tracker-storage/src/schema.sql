@@ -1,0 +1,223 @@
+-- tracker schema (latest, currently v2; SQLite, WAL). Fresh databases run this
+-- file; older ones are upgraded step by step in `lib.rs::migrate`. All timestamps are INTEGER milliseconds since
+-- the Unix epoch (UTC). UUIDs are stored as canonical hyphenated TEXT.
+--
+-- Synchronised entities follow one pattern: the `data` column holds the
+-- canonical JSON document of the entity (what the API and sync protocol
+-- exchange); the remaining columns are projections written in the same
+-- statement, used for ownership, foreign keys, filtering and indexes.
+
+CREATE TABLE IF NOT EXISTS users (
+    id            TEXT PRIMARY KEY NOT NULL,
+    email         TEXT NOT NULL UNIQUE,
+    display_name  TEXT NOT NULL,
+    avatar_url    TEXT,
+    password_hash TEXT,
+    google_sub    TEXT UNIQUE,
+    auth_provider TEXT NOT NULL CHECK (auth_provider IN ('email', 'google', 'both')),
+    created_at    INTEGER NOT NULL,
+    updated_at    INTEGER NOT NULL
+);
+
+-- `ttl_seconds` (v2): lifetime granted at issue time, preserved across rotations.
+CREATE TABLE IF NOT EXISTS refresh_tokens (
+    id          TEXT PRIMARY KEY NOT NULL,
+    user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash  TEXT NOT NULL UNIQUE,
+    family_id   TEXT NOT NULL,
+    device_name TEXT,
+    created_at  INTEGER NOT NULL,
+    expires_at  INTEGER NOT NULL,
+    revoked_at  INTEGER,
+    replaced_by TEXT,
+    ttl_seconds INTEGER
+);
+CREATE INDEX IF NOT EXISTS refresh_tokens_user_idx ON refresh_tokens(user_id);
+CREATE INDEX IF NOT EXISTS refresh_tokens_family_idx ON refresh_tokens(family_id);
+
+CREATE TABLE IF NOT EXISTS wear_pairing_codes (
+    id          TEXT PRIMARY KEY NOT NULL,
+    user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    code_hash   TEXT NOT NULL,
+    created_at  INTEGER NOT NULL,
+    expires_at  INTEGER NOT NULL,
+    used_at     INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS wear_pairing_active_idx ON wear_pairing_codes(code_hash) WHERE used_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS oauth_states (
+    state         TEXT PRIMARY KEY NOT NULL,
+    code_verifier TEXT NOT NULL,
+    redirect_to   TEXT,
+    created_at    INTEGER NOT NULL,
+    expires_at    INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS clients (
+    id         TEXT PRIMARY KEY NOT NULL,
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL,
+    archived   INTEGER NOT NULL DEFAULT 0,
+    revision   INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    deleted_at INTEGER,
+    data       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS clients_user_idx ON clients(user_id);
+
+CREATE TABLE IF NOT EXISTS projects (
+    id         TEXT PRIMARY KEY NOT NULL,
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    client_id  TEXT REFERENCES clients(id) ON DELETE RESTRICT,
+    name       TEXT NOT NULL,
+    pinned     INTEGER NOT NULL DEFAULT 0,
+    archived   INTEGER NOT NULL DEFAULT 0,
+    revision   INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    deleted_at INTEGER,
+    data       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS projects_user_idx ON projects(user_id);
+CREATE INDEX IF NOT EXISTS projects_client_idx ON projects(client_id);
+
+CREATE TABLE IF NOT EXISTS tasks (
+    id         TEXT PRIMARY KEY NOT NULL,
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+    name       TEXT NOT NULL,
+    archived   INTEGER NOT NULL DEFAULT 0,
+    revision   INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    deleted_at INTEGER,
+    data       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tasks_user_idx ON tasks(user_id);
+CREATE INDEX IF NOT EXISTS tasks_project_idx ON tasks(project_id);
+
+CREATE TABLE IF NOT EXISTS tags (
+    id         TEXT PRIMARY KEY NOT NULL,
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL,
+    archived   INTEGER NOT NULL DEFAULT 0,
+    revision   INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    deleted_at INTEGER,
+    data       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tags_user_idx ON tags(user_id);
+
+CREATE TABLE IF NOT EXISTS quick_activities (
+    id             TEXT PRIMARY KEY NOT NULL,
+    user_id        TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    project_id     TEXT REFERENCES projects(id) ON DELETE RESTRICT,
+    task_id        TEXT REFERENCES tasks(id) ON DELETE RESTRICT,
+    name           TEXT NOT NULL,
+    sort_order     INTEGER NOT NULL DEFAULT 0,
+    pinned_to_wear INTEGER NOT NULL DEFAULT 0,
+    archived       INTEGER NOT NULL DEFAULT 0,
+    revision       INTEGER NOT NULL,
+    updated_at     INTEGER NOT NULL,
+    deleted_at     INTEGER,
+    data           TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS quick_activities_user_idx ON quick_activities(user_id, sort_order);
+
+CREATE TABLE IF NOT EXISTS goals (
+    id         TEXT PRIMARY KEY NOT NULL,
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL,
+    archived   INTEGER NOT NULL DEFAULT 0,
+    revision   INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    deleted_at INTEGER,
+    data       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS goals_user_idx ON goals(user_id);
+
+CREATE TABLE IF NOT EXISTS time_entries (
+    id                TEXT PRIMARY KEY NOT NULL,
+    user_id           TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    project_id        TEXT REFERENCES projects(id) ON DELETE RESTRICT,
+    task_id           TEXT REFERENCES tasks(id) ON DELETE RESTRICT,
+    quick_activity_id TEXT,
+    kind              TEXT NOT NULL CHECK (kind IN ('logged', 'planned')),
+    state             TEXT NOT NULL CHECK (state IN ('running', 'paused', 'completed')),
+    description       TEXT NOT NULL DEFAULT '',
+    start_time        INTEGER NOT NULL,
+    end_time          INTEGER,
+    revision          INTEGER NOT NULL,
+    updated_at        INTEGER NOT NULL,
+    deleted_at        INTEGER,
+    data              TEXT NOT NULL,
+    CHECK (end_time IS NULL OR end_time >= start_time)
+);
+CREATE INDEX IF NOT EXISTS time_entries_user_start_idx ON time_entries(user_id, start_time);
+CREATE INDEX IF NOT EXISTS time_entries_project_idx ON time_entries(project_id, start_time);
+CREATE INDEX IF NOT EXISTS time_entries_state_idx ON time_entries(user_id, state) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS time_entries_deleted_idx ON time_entries(user_id, deleted_at) WHERE deleted_at IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS attachment_blobs (
+    sha256 TEXT PRIMARY KEY NOT NULL,
+    size   INTEGER NOT NULL,
+    data   BLOB NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS attachments (
+    id         TEXT PRIMARY KEY NOT NULL,
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    entry_id   TEXT NOT NULL REFERENCES time_entries(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL,
+    mime_type  TEXT NOT NULL,
+    size       INTEGER NOT NULL CHECK (size > 0 AND size <= 26214400),
+    sha256     TEXT NOT NULL REFERENCES attachment_blobs(sha256),
+    created_at INTEGER NOT NULL,
+    deleted_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS attachments_entry_idx ON attachments(entry_id);
+CREATE INDEX IF NOT EXISTS attachments_user_idx ON attachments(user_id);
+
+CREATE TABLE IF NOT EXISTS user_settings (
+    user_id    TEXT PRIMARY KEY NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    revision   INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    data       TEXT NOT NULL
+);
+
+-- Delta-sync log. Compacted: only the latest row per entity is kept, `seq`
+-- stays strictly monotonic (AUTOINCREMENT never reuses values).
+CREATE TABLE IF NOT EXISTS sync_log (
+    seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    entity_type  TEXT NOT NULL,
+    entity_id    TEXT NOT NULL,
+    revision     INTEGER NOT NULL,
+    deleted      INTEGER NOT NULL DEFAULT 0,
+    payload_json TEXT NOT NULL,
+    updated_at   INTEGER NOT NULL,
+    client_id    TEXT
+);
+CREATE INDEX IF NOT EXISTS sync_log_user_seq_idx ON sync_log(user_id, seq);
+CREATE INDEX IF NOT EXISTS sync_log_entity_idx ON sync_log(user_id, entity_type, entity_id);
+
+-- Idempotency receipts for pushed changes.
+CREATE TABLE IF NOT EXISTS sync_receipts (
+    user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    change_id   TEXT NOT NULL,
+    result_json TEXT NOT NULL,
+    created_at  INTEGER NOT NULL,
+    PRIMARY KEY (user_id, change_id)
+);
+
+-- Idempotency receipts for Wear OS actions (v2). Written in the same
+-- transaction as the timer mutation they acknowledge.
+CREATE TABLE IF NOT EXISTS wear_action_receipts (
+    user_id          TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    client_action_id TEXT NOT NULL,
+    action           TEXT NOT NULL,
+    entry_id         TEXT,
+    created_entry_id TEXT,
+    created_at       INTEGER NOT NULL,
+    PRIMARY KEY (user_id, client_action_id)
+);
+CREATE INDEX IF NOT EXISTS wear_action_receipts_recent_idx ON wear_action_receipts(user_id, created_at);
+CREATE INDEX IF NOT EXISTS wear_pairing_user_idx ON wear_pairing_codes(user_id);
