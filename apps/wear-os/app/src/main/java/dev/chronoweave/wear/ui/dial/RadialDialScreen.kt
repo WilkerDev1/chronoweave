@@ -1,0 +1,185 @@
+package dev.chronoweave.wear.ui.dial
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.wear.compose.foundation.ScrollInfoProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.wear.compose.material3.ButtonDefaults
+import androidx.wear.compose.material3.CompactButton
+import androidx.wear.compose.material3.EdgeButton
+import androidx.wear.compose.material3.EdgeButtonSize
+import androidx.wear.compose.material3.MaterialTheme
+import androidx.wear.compose.material3.ScreenScaffold
+import androidx.wear.compose.material3.Text
+import dev.chronoweave.wear.R
+import dev.chronoweave.wear.data.WearState
+import dev.chronoweave.wear.ui.components.activityColor
+import dev.chronoweave.wear.ui.components.bezelSteps
+import dev.chronoweave.wear.ui.theme.ChronoType
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
+
+/** Quick focus-block presets (null = free running). */
+val FOCUS_PRESETS_MIN: List<Int?> = listOf(null, 15, 25, 45, 60, 90)
+
+/** Angle (degrees, 0 = 12 o'clock, clockwise) of node [i] of [n] around the rim. */
+fun nodeAngleDeg(i: Int, n: Int): Float = if (n <= 0) 0f else i * 360f / n
+
+/** Nearest node to a touch angle (degrees, 0 = 12 o'clock, clockwise). */
+fun nearestNode(angleDeg: Float, n: Int): Int {
+    if (n <= 0) return 0
+    val step = 360f / n
+    return (((angleDeg % 360f + 360f) % 360f + step / 2f) / step).toInt() % n
+}
+
+/**
+ * Radial Quick-Start Dial for the rotating bezel: pinned favorites sit as nodes on the watch rim; each detent
+ * moves the highlight, the centre shows the highlighted activity big, the chip picks a focus block, and the
+ * centre tap or EdgeButton starts it — without stopping any other running clock.
+ */
+@Composable
+fun RadialDialScreen(
+    state: WearState,
+    onStart: (activityId: String, focusTargetMs: Long?) -> Unit,
+    onOpenActive: (timerId: String) -> Unit,
+) {
+    val favorites = state.quickActivities
+    val colors = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
+    var index by rememberSaveable { mutableIntStateOf(0) }
+    var preset by rememberSaveable { mutableIntStateOf(0) }
+    val n = favorites.size
+    if (index >= n) index = 0
+    val selected = favorites.getOrNull(index)
+    val activeTimer = selected?.let { fav -> state.activeTimers.firstOrNull { it.quickActivityId == fav.id } }
+
+    fun launch() {
+        val fav = selected ?: return
+        if (activeTimer != null) {
+            onOpenActive(activeTimer.id)
+        } else {
+            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+            onStart(fav.id, FOCUS_PRESETS_MIN[preset]?.let { it * 60_000L })
+        }
+    }
+
+    ScreenScaffold(
+        scrollInfoProvider = ScrollInfoProvider(rememberScrollState()),
+        edgeButton = {
+            EdgeButton(
+                onClick = ::launch,
+                enabled = selected != null,
+                buttonSize = EdgeButtonSize.Small,
+                colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
+            ) {
+                Text(stringResource(if (activeTimer != null) R.string.action_open else R.string.action_start))
+            }
+        },
+    ) { _ ->
+        Box(
+            Modifier
+                .fillMaxSize()
+                .bezelSteps(enabled = n > 1) { steps -> index = ((index + steps) % n + n) % n }
+                .semantics { contentDescription = selected?.title ?: "" },
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(n) {
+                        detectTapGestures { pos ->
+                            val c = Offset(size.width / 2f, size.height / 2f)
+                            val dx = pos.x - c.x
+                            val dy = pos.y - c.y
+                            val radius = size.width / 2f
+                            if (hypot(dx, dy) > radius * 0.62f && n > 0) {
+                                val deg = ((atan2(dx, -dy) * 180f / PI.toFloat()) + 360f) % 360f
+                                val hit = nearestNode(deg, n)
+                                if (hit != index) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    index = hit
+                                }
+                            }
+                        }
+                    },
+            ) {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val rimRadius = size.minDimension / 2f - 14.dp.toPx()
+                drawCircle(colors.outlineVariant, radius = rimRadius, center = center, style = Stroke(1.dp.toPx()))
+                favorites.forEachIndexed { i, fav ->
+                    val rad = (nodeAngleDeg(i, n) - 90f) * PI.toFloat() / 180f
+                    val p = Offset(center.x + rimRadius * cos(rad), center.y + rimRadius * sin(rad))
+                    val isSel = i == index
+                    val isActive = state.activeTimers.any { it.quickActivityId == fav.id }
+                    if (isSel) drawCircle(colors.primary, radius = 11.dp.toPx(), center = p, style = Stroke(2.dp.toPx()))
+                    drawCircle(activityColor(fav.colorHex), radius = (if (isSel) 7 else 5).dp.toPx(), center = p)
+                    if (isActive && !isSel) drawCircle(colors.primary, radius = 8.dp.toPx(), center = p, style = Stroke(1.dp.toPx()))
+                }
+            }
+            Column(
+                modifier = Modifier.padding(horizontal = 36.dp).padding(bottom = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                if (selected == null) {
+                    Text(stringResource(R.string.favorites), style = ChronoType.name, color = colors.onSurfaceVariant)
+                } else {
+                    Text(
+                        text = selected.title,
+                        style = ChronoType.name.copy(fontSize = 20.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold),
+                        color = colors.onSurface,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.pointerInput(selected.id) { detectTapGestures { launch() } },
+                    )
+                    Text(
+                        if (activeTimer != null) stringResource(R.string.already_active) else "${index + 1}/$n",
+                        style = ChronoType.meta,
+                        color = if (activeTimer != null) colors.primary else colors.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    if (activeTimer == null) {
+                        val label = FOCUS_PRESETS_MIN[preset]?.let { stringResource(R.string.focus_minutes, it) } ?: stringResource(R.string.focus_free)
+                        CompactButton(
+                            onClick = { preset = (preset + 1) % FOCUS_PRESETS_MIN.size },
+                            label = { Text("${stringResource(R.string.focus_block)} · $label", style = ChronoType.meta) },
+                            colors = ButtonDefaults.filledTonalButtonColors(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

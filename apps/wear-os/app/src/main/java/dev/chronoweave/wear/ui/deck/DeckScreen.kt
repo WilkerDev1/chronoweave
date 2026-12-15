@@ -1,0 +1,325 @@
+package dev.chronoweave.wear.ui.deck
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
+import androidx.wear.compose.foundation.lazy.items
+import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
+import androidx.wear.compose.material3.Button
+import androidx.wear.compose.material3.ButtonDefaults
+import androidx.wear.compose.material3.CompactButton
+import androidx.wear.compose.material3.EdgeButton
+import androidx.wear.compose.material3.EdgeButtonSize
+import androidx.wear.compose.material3.FilledIconButton
+import androidx.wear.compose.material3.Icon
+import androidx.wear.compose.material3.IconButtonDefaults
+import androidx.wear.compose.material3.ListHeader
+import androidx.wear.compose.material3.MaterialTheme
+import androidx.wear.compose.material3.ScreenScaffold
+import androidx.wear.compose.material3.SurfaceTransformation
+import androidx.wear.compose.material3.Text
+import androidx.wear.compose.material3.lazy.rememberTransformationSpec
+import androidx.wear.compose.material3.lazy.transformedHeight
+import dev.chronoweave.wear.R
+import dev.chronoweave.wear.data.TimeMath
+import dev.chronoweave.wear.data.WearQuickActivity
+import dev.chronoweave.wear.data.WearState
+import dev.chronoweave.wear.data.WearTimer
+import dev.chronoweave.wear.services.GlanceText
+import dev.chronoweave.wear.ui.components.StatusGlyph
+import dev.chronoweave.wear.ui.components.activityColor
+import dev.chronoweave.wear.ui.components.centerItemKey
+import dev.chronoweave.wear.ui.components.rememberBezelSnapBehavior
+import dev.chronoweave.wear.ui.theme.ChronoMotion
+import dev.chronoweave.wear.ui.theme.ChronoShapes
+import dev.chronoweave.wear.ui.theme.ChronoType
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.onEach
+
+/**
+ * Home deck: "What is running?" first, "What can I start?" second.
+ * Bezel: snap-scrolls the list; when it settles on a timer row, that timer becomes the focused/selected one
+ * (Tile + Ongoing follow it), so one tap controls the intended clock.
+ */
+@Composable
+fun DeckScreen(
+    state: WearState,
+    now: Long,
+    onOpenDetail: (String) -> Unit,
+    onToggle: (String) -> Unit,
+    onStart: (String) -> Unit,
+    onSelect: (String) -> Unit,
+    onOpenDial: () -> Unit,
+    onOpenGoals: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val listState = rememberTransformingLazyColumnState()
+    val spec = rememberTransformationSpec()
+    val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
+
+    // Bezel focus switch across active timers: commit the selection only once scrolling settles.
+    val timerIds = state.activeTimers.map { it.id }.toSet()
+    LaunchedEffect(listState, timerIds) {
+        var userScrolled = false // only an actual bezel/touch scroll counts as an explicit selection
+        snapshotFlow { listState.isScrollInProgress to listState.centerItemKey() }
+            .onEach { if (it.first) userScrolled = true }
+            .filter { !it.first && userScrolled }
+            .distinctUntilChanged()
+            .collect { (_, key) -> (key as? String)?.removePrefix("t:")?.takeIf { it in timerIds }?.let(onSelect) }
+    }
+
+    val onlyFavorite = state.activeTimers.isEmpty() && state.quickActivities.size == 1
+    ScreenScaffold(
+        scrollState = listState,
+        edgeButton = {
+            EdgeButton(
+                onClick = {
+                    if (onlyFavorite) {
+                        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                        onStart(state.quickActivities.first().id)
+                    } else {
+                        onOpenDial()
+                    }
+                },
+                buttonSize = EdgeButtonSize.Small,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.secondary,
+                    contentColor = MaterialTheme.colorScheme.onSecondary,
+                ),
+            ) {
+                Text(if (onlyFavorite) stringResource(R.string.action_start) else stringResource(R.string.favorites))
+            }
+        },
+    ) { contentPadding ->
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val sideInset = maxWidth * 0.052f // 5.2% side insets at the equator
+            TransformingLazyColumn(
+                state = listState,
+                contentPadding = contentPadding,
+                rotaryScrollableBehavior = rememberBezelSnapBehavior(listState),
+                modifier = Modifier.fillMaxSize().padding(horizontal = sideInset),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                item(key = "header") {
+                    ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) {
+                        Text(GlanceText.countLabel(context, state), style = ChronoType.name)
+                    }
+                }
+                item(key = "status") {
+                    StatusPills(state, now, onOpenGoals, onOpenSettings)
+                }
+                items(state.activeTimers, key = { "t:" + it.id }) { timer ->
+                    TimerRow(
+                        timer = timer,
+                        now = now,
+                        focused = timer.id == state.focusedTimer?.id && state.activeTimers.size > 1,
+                        onOpen = { onOpenDetail(timer.id) },
+                        onToggle = {
+                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                            onToggle(timer.id)
+                        },
+                    )
+                }
+                if (state.quickActivities.isNotEmpty()) {
+                    item(key = "fav_header") {
+                        ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) {
+                            Text(stringResource(R.string.favorites), style = ChronoType.meta, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    items(state.quickActivities, key = { "f:" + it.id }) { fav ->
+                        val active = state.activeTimers.firstOrNull { it.quickActivityId == fav.id }
+                        FavoritePill(
+                            activity = fav,
+                            active = active != null,
+                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                            transformation = SurfaceTransformation(spec),
+                            onClick = {
+                                if (active != null) {
+                                    onOpenDetail(active.id) // already active: focus its clock instead of duplicating
+                                } else {
+                                    haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                                    onStart(fav.id) // never interrupts other running clocks
+                                }
+                            },
+                        )
+                    }
+                }
+                if (!state.isPaired) {
+                    item(key = "pair") {
+                        Button(
+                            onClick = onOpenSettings,
+                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                            transformation = SurfaceTransformation(spec),
+                            colors = ButtonDefaults.filledTonalButtonColors(),
+                            icon = { Icon(painterResource(R.drawable.ic_settings), contentDescription = null) },
+                            label = { Text(stringResource(R.string.pair_title)) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Compact top pills: today's goal progress (→ Goals dial) and sync state / queue (→ Pairing & settings). */
+@Composable
+private fun StatusPills(state: WearState, now: Long, onOpenGoals: () -> Unit, onOpenSettings: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
+        val goal = state.dailyGoalMs
+        val goalLabel = if (goal != null && goal > 0) {
+            "${(TimeMath.fraction(state.todayTotalNow(now), goal) * 100).toInt()}%"
+        } else {
+            TimeMath.compact(state.todayTotalNow(now))
+        }
+        CompactButton(
+            onClick = onOpenGoals,
+            icon = { Icon(painterResource(R.drawable.ic_goal), contentDescription = stringResource(R.string.goals), modifier = Modifier.size(16.dp)) },
+            label = { Text(goalLabel, style = ChronoType.meta) },
+            colors = ButtonDefaults.filledTonalButtonColors(),
+        )
+        val pending = state.pendingActions.size
+        val syncIcon = when {
+            pending > 0 || state.lastSyncError != null -> R.drawable.ic_offline
+            else -> R.drawable.ic_sync
+        }
+        CompactButton(
+            onClick = onOpenSettings,
+            icon = { Icon(painterResource(syncIcon), contentDescription = stringResource(R.string.settings), modifier = Modifier.size(16.dp)) },
+            label = if (pending > 0) ({ Text(pluralStringResource(R.plurals.pending_count, pending, pending), style = ChronoType.meta) }) else null,
+            colors = ButtonDefaults.filledTonalButtonColors(),
+        )
+    }
+}
+
+/**
+ * 64dp+ active row. Leading area (glyph + name + elapsed) opens details; trailing 48dp target pauses/resumes.
+ * Separate targets and accessibility actions, no nested buttons, Stop never sits next to Pause here.
+ */
+@Composable
+private fun TimerRow(
+    timer: WearTimer,
+    now: Long,
+    focused: Boolean,
+    onOpen: () -> Unit,
+    onToggle: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val running = timer.isRunning
+    val corner by animateDpAsState(if (running) ChronoShapes.running else ChronoShapes.paused, ChronoMotion.spatial(), label = "corner")
+    val container by animateColorAsState(if (running) colors.primaryContainer else colors.tertiaryContainer, ChronoMotion.ink(), label = "container")
+    val onContainer = if (running) colors.onPrimaryContainer else colors.onTertiaryContainer
+    val shape = RoundedCornerShape(corner)
+    val stateLabel = stringResource(if (running) R.string.state_running else R.string.state_paused)
+    val toggleLabel = stringResource(if (running) R.string.action_pause else R.string.action_resume)
+    val elapsed = TimeMath.clock(timer.currentElapsedMs(now))
+    // Large type: move Pause to the detail view rather than squeezing two targets onto a narrow chord.
+    val showToggle = LocalDensity.current.fontScale < 1.3f
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 64.dp)
+            .clip(shape)
+            .background(container)
+            .then(if (focused) Modifier.border(2.dp, colors.primary, shape) else Modifier)
+            .semantics {
+                customActions = listOf(CustomAccessibilityAction(toggleLabel) { onToggle(); true })
+            },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 64.dp)
+                .clickable(onClickLabel = stringResource(R.string.a11y_open_detail), onClick = onOpen)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "${timer.title}, $stateLabel, ${TimeMath.compact(timer.currentElapsedMs(now))}"
+                }
+                .padding(start = 12.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StatusGlyph(running = running, color = if (running) activityColor(timer.colorHex) else colors.tertiary)
+            Spacer(Modifier.width(8.dp))
+            Column {
+                Text(timer.title, style = ChronoType.name, color = onContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(elapsed, style = ChronoType.rowTimer, color = onContainer, maxLines = 1)
+            }
+        }
+        if (showToggle) {
+            FilledIconButton(
+                onClick = onToggle,
+                modifier = Modifier.padding(end = 6.dp).size(48.dp),
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = if (running) colors.primary else colors.tertiary,
+                    contentColor = if (running) colors.onPrimary else colors.onTertiary,
+                ),
+            ) {
+                Icon(painterResource(if (running) R.drawable.ic_pause else R.drawable.ic_play), contentDescription = toggleLabel)
+            }
+        }
+    }
+}
+
+/** 52dp Mineral Sage pill with Play. */
+@Composable
+private fun FavoritePill(
+    activity: WearQuickActivity,
+    active: Boolean,
+    modifier: Modifier,
+    transformation: androidx.wear.compose.material3.SurfaceTransformation,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Button(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 52.dp),
+        transformation = transformation,
+        shape = ChronoShapes.pill,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = colors.secondaryContainer,
+            contentColor = colors.onSecondaryContainer,
+            secondaryContentColor = colors.secondary,
+            iconColor = colors.secondary,
+        ),
+        icon = { Icon(painterResource(R.drawable.ic_play), contentDescription = null) },
+        label = { Text(activity.title, style = ChronoType.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        secondaryLabel = if (active) ({ Text(stringResource(R.string.already_active), style = ChronoType.meta) }) else null,
+    )
+}

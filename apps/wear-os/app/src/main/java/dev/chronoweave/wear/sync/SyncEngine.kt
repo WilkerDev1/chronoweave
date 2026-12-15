@@ -1,0 +1,250 @@
+package dev.chronoweave.wear.sync
+
+import dev.chronoweave.wear.data.PendingWearAction
+import dev.chronoweave.wear.data.SyncChannel
+import dev.chronoweave.wear.data.WearActionType
+import dev.chronoweave.wear.data.WearState
+import dev.chronoweave.wear.data.WearStateStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+/** Scheduling hooks so the engine stays free of WorkManager/Android types (and unit-testable). */
+interface SyncScheduler {
+    /** Rare catch-up job, only while the queue is non-empty (network-constrained, exponential backoff). */
+    fun scheduleCatchUp()
+    fun cancelCatchUp()
+}
+
+enum class SyncOutcome { SYNCED_PHONE, SYNCED_DIRECT, OFFLINE, NOT_PAIRED, SKIPPED }
+
+/**
+ * Dual sync engine. Battery discipline:
+ * - never loops or polls; runs only on app open / manual sync, ~1.5 s after a local action (debounced),
+ *   on a Data Layer push from the phone, or from the WorkManager catch-up while actions are queued;
+ * - prefers the paired phone over Bluetooth (one tiny message) and falls back to direct HTTP;
+ * - STOP actions are held for the Undo window so Undo costs zero network.
+ */
+class SyncEngine(
+    private val scope: CoroutineScope,
+    private val store: WearStateStore,
+    private val bridge: WearableDataLayerBridge?,
+    private val direct: DirectSyncClient,
+    private val scheduler: SyncScheduler,
+    private val onStateChanged: (WearState) -> Unit,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    private val mutex = Mutex()
+    private var debounceJob: Job? = null
+
+    /** Debounced flush after a local action. Coalesces bursts (e.g. pause+resume) into one round-trip. */
+    fun scheduleFlush(action: PendingWearAction? = null) {
+        val delayMs = if (action?.type == WearActionType.STOP) UNDO_WINDOW_MS + 200 else ACTION_DEBOUNCE_MS
+        debounceJob?.cancel()
+        debounceJob = scope.launch {
+            delay(delayMs)
+            syncNow(force = true)
+        }
+        scheduler.scheduleCatchUp() // survives process death; cancelled as soon as the queue drains
+    }
+
+    /** App open: sync unless we synced very recently and nothing is queued. */
+    fun syncOnOpen() {
+        scope.launch {
+            val s = store.current()
+            val fresh = clock() - s.lastSyncEpochMs < OPEN_THROTTLE_MS
+            if (s.pendingActions.isEmpty() && fresh) return@launch
+            syncNow(force = false)
+        }
+    }
+
+    suspend fun syncNow(force: Boolean = true): SyncOutcome = mutex.withLock {
+        val outcome = withContext(Dispatchers.IO) { runSync() }
+        val after = store.current()
+        updateCatchUp(after)
+        onStateChanged(after)
+        outcome
+    }
+
+    /**
+     * Catch-up only helps actions the watch itself can still deliver. Phone-acked actions are owned by the
+     * phone's durable queue; without a direct server pairing the watch just waits for the phone's push.
+     */
+    private fun updateCatchUp(state: WearState) {
+        val needed = state.pendingActions.any { !it.phoneAcked } || (state.isPaired && state.pendingActions.isNotEmpty())
+        if (needed) scheduler.scheduleCatchUp() else scheduler.cancelCatchUp()
+    }
+
+    private suspend fun runSync(): SyncOutcome {
+        val now = clock()
+        // Never send what the phone or server would refuse without an ack (it would be retried forever).
+        val invalid = store.current().pendingActions.filter { it.toRequest().validationError() != null }.map { it.clientActionId }.toSet()
+        if (invalid.isNotEmpty()) {
+            store.update { s -> s.copy(pendingActions = s.pendingActions.filterNot { it.clientActionId in invalid }, lastSyncError = ERR_REJECTED) }
+        }
+        val state = store.current()
+        val flushable = flushablePrefix(state.pendingActions, now)
+
+        // 1) Paired phone over Bluetooth: cheapest radio path.
+        val phone = bridge?.reachablePhoneNodeId()
+        if (phone != null) {
+            // Phone-acked actions already sit in the phone's durable queue: never resend them over Bluetooth.
+            val toSend = flushable.filter { !it.phoneAcked && (it.sentAtMs == null || now - it.sentAtMs > PHONE_RESEND_MS) }
+            val sentIds = HashSet<String>()
+            for (a in toSend) {
+                if (bridge.sendAction(phone, a.toRequest())) sentIds += a.clientActionId else break
+            }
+            if (sentIds.size == toSend.size) {
+                bridge.requestSync(phone, if (sentIds.isEmpty()) "sync" else "action")
+                store.update { s ->
+                    s.copy(
+                        pendingActions = s.pendingActions.map { if (it.clientActionId in sentIds) it.copy(sentAtMs = now, attempts = it.attempts + 1) else it },
+                        lastSyncChannel = SyncChannel.PHONE,
+                        lastSyncError = null,
+                    )
+                }
+                // Phone acks via acked_action_ids on its next snapshot push; if it never arrives the direct path retries.
+                if (!state.isPaired) return SyncOutcome.SYNCED_PHONE
+                if (flushable.all { it.clientActionId in sentIds || it.sentAtMs != null }) return SyncOutcome.SYNCED_PHONE
+            }
+        }
+
+        // 2) Direct HTTP to tracker-server (Wi-Fi / LTE / BT proxy).
+        if (!state.isPaired) {
+            store.update { it.copy(lastSyncError = if (phone == null) ERR_NOT_PAIRED else null) }
+            return if (phone != null) SyncOutcome.SYNCED_PHONE else SyncOutcome.NOT_PAIRED
+        }
+        var token = state.accessToken!!
+        val base = state.serverUrl
+        var gotSnapshot = false
+        var refreshed = false
+
+        for (action in flushable) {
+            var result = direct.postAction(base, token, action.toRequest())
+            if (result is DirectSyncClient.Result.HttpError && result.code == 401 && !refreshed) {
+                refreshed = true
+                val newToken = refreshTokens(base) ?: return markOffline(ERR_AUTH)
+                token = newToken
+                result = direct.postAction(base, token, action.toRequest())
+            }
+            when (result) {
+                is DirectSyncClient.Result.Ok -> {
+                    val snap = parseSnapshotEnvelope(result.body)
+                    store.update { s ->
+                        val dropped = s.copy(pendingActions = s.pendingActions.filterNot { it.clientActionId == action.clientActionId })
+                        if (snap != null) Reconciler.apply(dropped, snap, clock(), SyncChannel.DIRECT) else dropped
+                    }
+                    gotSnapshot = snap != null
+                }
+                is DirectSyncClient.Result.HttpError -> when (result.code) {
+                    // Rejected for good (unknown entry, conflicting state): drop it; the snapshot below corrects the UI.
+                    400, 404, 409, 410, 422 -> store.update { s ->
+                        s.copy(pendingActions = s.pendingActions.filterNot { it.clientActionId == action.clientActionId }, lastSyncError = ERR_REJECTED)
+                    }
+                    401, 403 -> return markOffline(ERR_AUTH)
+                    else -> return markOffline("HTTP ${result.code}")
+                }
+                is DirectSyncClient.Result.NetworkError -> return markOffline(ERR_OFFLINE)
+            }
+        }
+
+        if (!gotSnapshot || flushable.isEmpty()) {
+            when (val r = direct.fetchSnapshot(base, token)) {
+                is DirectSyncClient.Result.Ok -> {
+                    val snap = parseSnapshotEnvelope(r.body) ?: return markOffline(ERR_BAD_SNAPSHOT)
+                    store.update { Reconciler.apply(it, snap, clock(), SyncChannel.DIRECT) }
+                }
+                is DirectSyncClient.Result.HttpError -> return markOffline(if (r.code == 401) ERR_AUTH else "HTTP ${r.code}")
+                is DirectSyncClient.Result.NetworkError -> return markOffline(ERR_OFFLINE)
+            }
+        }
+        return SyncOutcome.SYNCED_DIRECT
+    }
+
+    private suspend fun refreshTokens(base: String): String? {
+        val rt = store.current().refreshToken ?: return null
+        val res = direct.refresh(base, rt) ?: return null
+        store.update { it.copy(accessToken = res.accessToken, refreshToken = res.refreshToken ?: it.refreshToken) }
+        return res.accessToken
+    }
+
+    private suspend fun markOffline(reason: String): SyncOutcome {
+        store.update { s ->
+            s.copy(
+                lastSyncError = reason,
+                pendingActions = s.pendingActions.map { it.copy(attempts = it.attempts + 1) },
+            )
+        }
+        return SyncOutcome.OFFLINE
+    }
+
+    /** Snapshot pushed by the phone over the Data Layer. */
+    suspend fun applyRemoteSnapshot(snapshot: SnapshotDto) {
+        mutex.withLock {
+            val next = store.update { Reconciler.apply(it, snapshot, clock(), SyncChannel.PHONE) }
+            updateCatchUp(next)
+            onStateChanged(next)
+        }
+    }
+
+    sealed interface PairResult {
+        data object Ok : PairResult
+        data object InvalidOrExpired : PairResult
+        data class Failed(val reason: String) : PairResult
+    }
+
+    suspend fun pair(code: String, serverUrl: String): PairResult = withContext(Dispatchers.IO) {
+        val base = DirectSyncClient.normalizeBaseUrl(serverUrl)
+        try {
+            val tokens = direct.exchangePairCode(base, code)
+            store.update { it.copy(serverUrl = base, accessToken = tokens.accessToken, refreshToken = tokens.refreshToken, lastSyncError = null) }
+            syncNow(force = true)
+            PairResult.Ok
+        } catch (e: DirectSyncClient.PairingException) {
+            when (e.kind) {
+                DirectSyncClient.PairingException.Kind.INVALID_OR_EXPIRED -> PairResult.InvalidOrExpired
+                else -> PairResult.Failed(e.message ?: "error")
+            }
+        }
+    }
+
+    /**
+     * Pairing pushed by the phone over `/chronoweave/pair_config`: a six-digit code is exchanged at
+     * `POST /api/v1/auth/wear-pair/exchange`; a scoped token is stored as-is.
+     */
+    suspend fun applyPairConfig(config: PairConfigDto): PairResult {
+        if (!config.isUsable(clock())) return PairResult.InvalidOrExpired
+        if (config.isPairingCode) return pair(config.credential, config.serverUrl)
+        val base = DirectSyncClient.normalizeBaseUrl(config.serverUrl)
+        store.update { it.copy(serverUrl = base, accessToken = config.credential, refreshToken = null, lastSyncError = null) }
+        syncNow(force = true)
+        return PairResult.Ok
+    }
+
+    companion object {
+        const val ACTION_DEBOUNCE_MS = 1_500L
+        const val UNDO_WINDOW_MS = 5_000L
+        const val OPEN_THROTTLE_MS = 30_000L
+        const val PHONE_RESEND_MS = 60_000L
+
+        const val ERR_OFFLINE = "offline"
+        const val ERR_AUTH = "auth"
+        const val ERR_NOT_PAIRED = "not_paired"
+        const val ERR_REJECTED = "rejected"
+        const val ERR_BAD_SNAPSHOT = "bad_snapshot"
+
+        /**
+         * Actions that may leave the watch now: everything up to (not including) the first STOP still inside
+         * its Undo window. Order is preserved so the server sees exactly the user's sequence.
+         */
+        fun flushablePrefix(queue: List<PendingWearAction>, now: Long, undoWindowMs: Long = UNDO_WINDOW_MS): List<PendingWearAction> {
+            val held = queue.indexOfFirst { it.type == WearActionType.STOP && now - it.clientTsMs < undoWindowMs }
+            return if (held < 0) queue else queue.subList(0, held)
+        }
+    }
+}

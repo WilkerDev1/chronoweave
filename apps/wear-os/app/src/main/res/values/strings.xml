@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ChronoWeave</string>
+
+    <!-- Counts / status -->
+    <plurals name="running_count">
+        <item quantity="one">%d activa</item>
+        <item quantity="other">%d activas</item>
+    </plurals>
+    <plurals name="paused_count">
+        <item quantity="one">%d pausada</item>
+        <item quantity="other">%d pausadas</item>
+    </plurals>
+    <plurals name="other_active">
+        <item quantity="one">+%d activa</item>
+        <item quantity="other">+%d activas</item>
+    </plurals>
+    <plurals name="pending_count">
+        <item quantity="one">%d en cola</item>
+        <item quantity="other">%d en cola</item>
+    </plurals>
+    <string name="count_separator">%1$s · %2$s</string>
+    <string name="favorites">Favoritas</string>
+    <string name="nothing_running">Nada en marcha</string>
+    <string name="privacy_generic_name">Actividad</string>
+
+    <!-- Actions -->
+    <string name="action_start">Iniciar</string>
+    <string name="action_pause">Pausar</string>
+    <string name="action_resume">Reanudar</string>
+    <string name="action_stop">Detener</string>
+    <string name="action_undo">Deshacer</string>
+    <string name="action_adjust">Ajustar</string>
+    <string name="action_confirm">Confirmar</string>
+    <string name="action_cancel">Cancelar</string>
+    <string name="action_open">Abrir</string>
+    <string name="action_dial">Dial</string>
+    <string name="state_running">En marcha</string>
+    <string name="state_paused">Pausada</string>
+    <string name="stopped_banner">%1$s detenida</string>
+    <string name="already_active">Activa</string>
+    <string name="step_label">±%1$d min</string>
+    <string name="focus_free">Libre</string>
+    <string name="focus_minutes">%1$dm</string>
+    <string name="focus_block">Bloque</string>
+    <string name="tile_stale">Ya no está activa</string>
+    <string name="a11y_timer_row">%1$s, %2$s, %3$s</string>
+    <string name="a11y_open_detail">Abrir detalle</string>
+    <string name="a11y_dial_hint">Gira el bisel para elegir</string>
+
+    <!-- Goals -->
+    <string name="goals">Objetivos</string>
+    <string name="goals_empty">Sin objetivos hoy</string>
+    <string name="goal_today">Hoy</string>
+    <string name="goal_week">Semana</string>
+    <string name="pacing_met">En meta</string>
+    <string name="pacing_ahead">Adelantado</string>
+    <string name="pacing_on_track">En curso</string>
+    <string name="pacing_behind">Atrasado</string>
+    <string name="goal_progress">%1$s / %2$s</string>
+    <string name="goal_position">%1$d/%2$d</string>
+
+    <!-- Pairing / settings -->
+    <string name="settings">Ajustes</string>
+    <string name="pair_title">Vincular reloj</string>
+    <string name="pair_code">Código de 6 dígitos</string>
+    <string name="pair_code_hint">Genera el código en la app web o escritorio</string>
+    <string name="pair_enter_code">Introducir código</string>
+    <string name="pair_button">Vincular</string>
+    <string name="pair_ok">Vinculado</string>
+    <string name="pair_expired">Código caducado o inválido. Genera uno nuevo en la app web o escritorio.</string>
+    <string name="pair_failed">No se pudo vincular: %1$s</string>
+    <string name="pair_invalid_format">Introduce 6 dígitos</string>
+    <string name="paired">Vinculado</string>
+    <string name="not_paired">Sin vincular</string>
+    <string name="unpair">Desvincular</string>
+    <string name="server_url">Servidor</string>
+    <string name="server_edit">Editar servidor</string>
+    <string name="sync_now">Sincronizar</string>
+    <string name="syncing">Sincronizando…</string>
+    <string name="sync_mode">Modo de sincronización</string>
+    <string name="sync_phone">Teléfono · Bluetooth</string>
+    <string name="sync_direct">Directo · Wi‑Fi/LTE</string>
+    <string name="sync_offline">Sin conexión</string>
+    <string name="sync_never">Nunca sincronizado</string>
+    <string name="sync_last">Última: %1$s</string>
+    <string name="sync_error_auth">Sesión caducada, vuelve a vincular</string>
+    <string name="sync_error_offline">Sin red, se reintentará</string>
+    <string name="privacy_mode">Modo privado</string>
+    <string name="privacy_mode_hint">Nombres genéricos en Tile y esfera</string>
+    <string name="pending_sync">Pendiente de sincronizar</string>
+
+    <!-- Glance surfaces -->
+    <string name="tile_label">ChronoWeave</string>
+    <string name="complication_label">ChronoWeave</string>
+    <string name="ongoing_short">%1$s</string>
+    <string name="ongoing_more"> · +%1$d</string>
+    <string name="comp_running_desc">%1$s en marcha</string>
+    <string name="comp_paused_desc">%1$s en pausa</string>
+    <string name="comp_idle_desc">Ninguna actividad en marcha</string>
+    <string name="comp_goal_desc">Objetivo diario %1$d%%</string>
+    <string name="notification_channel">Temporizadores activos</string>
+    <string name="permission_needed">Permite notificaciones para ver el temporizador en la esfera</string>
+</resources>

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <application>
+        <!--
+          Play Services binds this service when the watch sends /chronoweave/action or
+          /chronoweave/request_sync, even while the phone app is backgrounded.
+          exported="true" is required for Wearable listener services; Play Services only
+          delivers Data Layer events from apps with the same applicationId and signing key.
+        -->
+        <service
+            android:name="dev.chronoweave.wearbridge.ChronoWearPhoneListenerService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.MESSAGE_RECEIVED" />
+                <data
+                    android:scheme="wear"
+                    android:host="*"
+                    android:pathPrefix="/chronoweave" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>
