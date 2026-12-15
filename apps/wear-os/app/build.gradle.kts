@@ -18,7 +18,7 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
-        buildConfigField("String", "DEFAULT_SERVER_URL", "\"http://10.0.0.160:4311\"")
+        buildConfigField("String", "DEFAULT_SERVER_URL", "\"https://pve01.tail70ad2d.ts.net\"")
     }
 
     buildTypes {

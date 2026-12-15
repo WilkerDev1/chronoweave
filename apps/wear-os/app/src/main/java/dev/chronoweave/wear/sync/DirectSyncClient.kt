@@ -87,7 +87,11 @@ class DirectSyncClient(
         fun normalizeBaseUrl(raw: String): String {
             var url = raw.trim().trimEnd('/')
             if (url.isEmpty()) return url
-            if (!url.startsWith("http://") && !url.startsWith("https://")) url = "http://$url"
+            if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                // Tailscale MagicDNS names are only served over TLS; bare LAN hosts keep plain HTTP.
+                val host = url.substringBefore('/').substringBefore(':')
+                url = if (host.endsWith(".ts.net")) "https://$url" else "http://$url"
+            }
             return url
         }
     }

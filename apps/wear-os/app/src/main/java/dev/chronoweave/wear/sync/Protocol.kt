@@ -296,6 +296,7 @@ fun GoalDto.toModel(localNow: Long) = WearGoalSummary(
     id = id,
     title = name,
     period = if (period?.lowercase()?.startsWith("week") == true) GoalPeriod.WEEK else GoalPeriod.DAY,
+    periodKnown = !period.isNullOrBlank(),
     elapsedMs = actualMs.coerceAtLeast(0L),
     targetMs = targetMs.coerceAtLeast(0L),
     colorHex = color,

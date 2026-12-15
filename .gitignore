@@ -11,7 +11,7 @@ apps/android-wear-bridge/.gradle/
 apps/android-wear-bridge/build/
 apps/android-wear-bridge/wear-bridge/build/
 apps/android-wear-bridge/local.properties
-data/
+/data/
 *.db
 *.db-shm
 *.db-wal

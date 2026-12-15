@@ -85,7 +85,9 @@ fun GoalsDialScreen(state: WearState, now: Long) {
 
             PerimeterArc(fraction = fraction, color = arcColor, trackColor = colors.outlineVariant.copy(alpha = 0.4f))
 
-            val periodLabel = stringResource(if (goal.period == GoalPeriod.WEEK) R.string.goal_week else R.string.goal_today)
+            // Server goals carry no period yet: show no period label rather than a wrong "Today" on a weekly goal.
+            val periodLabel = if (!goal.periodKnown) null
+            else stringResource(if (goal.period == GoalPeriod.WEEK) R.string.goal_week else R.string.goal_today)
             val pacingLabel = stringResource(
                 when (pacing) {
                     Pacing.MET -> R.string.pacing_met
@@ -99,11 +101,11 @@ fun GoalsDialScreen(state: WearState, now: Long) {
             Column(
                 modifier = Modifier
                     .padding(horizontal = 28.dp)
-                    .semantics(mergeDescendants = true) { contentDescription = "$title, $periodLabel, $progress, $pacingLabel" },
+                    .semantics(mergeDescendants = true) { contentDescription = listOfNotNull(title, periodLabel, progress, pacingLabel).joinToString(", ") },
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Text(periodLabel, style = ChronoType.meta, color = colors.onSurfaceVariant)
+                if (periodLabel != null) Text(periodLabel, style = ChronoType.meta, color = colors.onSurfaceVariant)
                 Text(title, style = ChronoType.name, color = colors.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(2.dp))
                 Text(progress, style = ChronoType.rowTimer, color = colors.onSurface)

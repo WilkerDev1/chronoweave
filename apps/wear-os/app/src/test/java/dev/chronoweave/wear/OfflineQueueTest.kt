@@ -69,6 +69,17 @@ class OfflineQueueTest {
     }
 
     @Test
+    fun unpairDropsAccountDataAndQueuedActions() = runTest {
+        val store = InMemoryStateStore(initial().copy(accessToken = "a", refreshToken = "r", privacyMode = true))
+        repo(store).start("qa-read") // queued, would otherwise reach the next paired account
+        val out = store.current().signedOut()
+        assertFalse(out.isPaired)
+        assertTrue(out.activeTimers.isEmpty() && out.quickActivities.isEmpty() && out.pendingActions.isEmpty())
+        assertEquals("http://10.0.0.88:4311", out.serverUrl)
+        assertTrue(out.privacyMode)
+    }
+
+    @Test
     fun undoStopWhileHeldDropsTheStopWithoutNetwork() = runTest {
         val store = InMemoryStateStore(initial())
         val repo = repo(store)

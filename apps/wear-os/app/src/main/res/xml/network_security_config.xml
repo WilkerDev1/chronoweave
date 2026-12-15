@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- tracker-server runs on the home LAN over plain HTTP (default http://10.0.0.88:4311). -->
+<!-- Default server is https://pve01.tail70ad2d.ts.net (Tailscale, TLS). Cleartext stays allowed for a user-entered
+     home-LAN URL such as http://10.0.0.160:4311. -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true" />
 </network-security-config>

@@ -44,4 +44,32 @@ object ChronoPalette {
             else -> fallback
         }
     }.getOrDefault(fallback)
+
+    /** WCAG relative luminance of an opaque ARGB color (0 = black, 1 = white). */
+    fun luminance(argb: Int): Double {
+        fun ch(v: Int): Double {
+            val c = v / 255.0
+            return if (c <= 0.03928) c / 12.92 else Math.pow((c + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * ch((argb shr 16) and 0xFF) + 0.7152 * ch((argb shr 8) and 0xFF) + 0.0722 * ch(argb and 0xFF)
+    }
+
+    /**
+     * Activity colors come from the web palette, where most are deep tones meant for light backgrounds
+     * (#943B20, #165879, ...). On the watch they sit on OLED black and dark containers, so lift them toward white,
+     * keeping the hue, until luminance reaches [minLuminance] (about 3:1 against primaryContainer).
+     */
+    fun legibleOnDark(argb: Int, minLuminance: Double = 0.25): Int {
+        var c = argb or 0xFF000000.toInt()
+        var steps = 0
+        while (luminance(c) < minLuminance && steps < 20) {
+            fun mix(v: Int) = v + ((255 - v) * 0.12).toInt().coerceAtLeast(1)
+            val r = mix((c shr 16) and 0xFF).coerceAtMost(255)
+            val g = mix((c shr 8) and 0xFF).coerceAtMost(255)
+            val b = mix(c and 0xFF).coerceAtMost(255)
+            c = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            steps++
+        }
+        return c
+    }
 }

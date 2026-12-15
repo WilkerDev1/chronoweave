@@ -95,7 +95,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun unpair() = viewModelScope.launch {
-        graph.store.update { it.copy(accessToken = null, refreshToken = null, lastSyncError = null) }
+        val next = graph.store.update { it.signedOut() }
+        graph.surfaces.refresh(next) // drop the Ongoing Activity, Tile and complications of the old account
     }
 
     fun clearMessage() {

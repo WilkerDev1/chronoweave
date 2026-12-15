@@ -9,14 +9,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.wear.compose.foundation.ScrollInfoProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -40,6 +38,7 @@ import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.Text
 import dev.chronoweave.wear.R
 import dev.chronoweave.wear.data.WearState
+import dev.chronoweave.wear.ui.components.FixedScreenScrollInfo
 import dev.chronoweave.wear.ui.components.activityColor
 import dev.chronoweave.wear.ui.components.bezelSteps
 import dev.chronoweave.wear.ui.theme.ChronoType
@@ -53,14 +52,32 @@ import kotlin.math.sin
 /** Quick focus-block presets (null = free running). */
 val FOCUS_PRESETS_MIN: List<Int?> = listOf(null, 15, 25, 45, 60, 90)
 
-/** Angle (degrees, 0 = 12 o'clock, clockwise) of node [i] of [n] around the rim. */
-fun nodeAngleDeg(i: Int, n: Int): Float = if (n <= 0) 0f else i * 360f / n
+/*
+ * Visible rim arcs. The top wedge sits under TimeText and the bottom wedge under the full-height EdgeButton (on a
+ * 454 px round screen its top edge meets the rim about 59 deg either side of 6 o'clock), so nodes placed there were
+ * hidden: with 4 favorites, node 0 was under the clock and node 2 under "Start", invisible even when selected.
+ * Nodes are spread evenly along the two visible arcs instead, clockwise from the upper right.
+ */
+private const val TOP_GAP_DEG = 22f
+private const val BOTTOM_GAP_START_DEG = 120f
+private const val BOTTOM_GAP_END_DEG = 240f
+private const val ARC_DEG = BOTTOM_GAP_START_DEG - TOP_GAP_DEG // each side: 98 deg
+
+/** Angle (degrees, 0 = 12 o'clock, clockwise) of node [i] of [n] on the visible rim arcs. */
+fun nodeAngleDeg(i: Int, n: Int): Float {
+    if (n <= 0) return 0f
+    val p = (i + 0.5f) * (2 * ARC_DEG) / n
+    return if (p < ARC_DEG) TOP_GAP_DEG + p else BOTTOM_GAP_END_DEG + (p - ARC_DEG)
+}
 
 /** Nearest node to a touch angle (degrees, 0 = 12 o'clock, clockwise). */
 fun nearestNode(angleDeg: Float, n: Int): Int {
     if (n <= 0) return 0
-    val step = 360f / n
-    return (((angleDeg % 360f + 360f) % 360f + step / 2f) / step).toInt() % n
+    val a = (angleDeg % 360f + 360f) % 360f
+    return (0 until n).minBy { i ->
+        val d = abs(nodeAngleDeg(i, n) - a) % 360f
+        minOf(d, 360f - d)
+    }
 }
 
 /**
@@ -95,7 +112,8 @@ fun RadialDialScreen(
     }
 
     ScreenScaffold(
-        scrollInfoProvider = ScrollInfoProvider(rememberScrollState()),
+        // Not ScrollInfoProvider(rememberScrollState()): that reports lastItemOffset = 0 and hides the EdgeButton.
+        scrollInfoProvider = FixedScreenScrollInfo,
         edgeButton = {
             EdgeButton(
                 onClick = ::launch,

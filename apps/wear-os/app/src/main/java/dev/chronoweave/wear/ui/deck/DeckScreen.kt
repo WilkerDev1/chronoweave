@@ -106,25 +106,46 @@ fun DeckScreen(
     }
 
     val onlyFavorite = state.activeTimers.isEmpty() && state.quickActivities.size == 1
+    // Nothing to start or control and no account yet: the edge button becomes the single, enabled copper "Pair" call to
+    // action (the in-list pair pill is dropped so the action is not duplicated and the short list never overlaps the
+    // edge button, which would make ScreenScaffold shrink it and fade its label).
+    val pairCta = !state.isPaired && state.activeTimers.isEmpty() && state.quickActivities.isEmpty()
+    val edgeColors = if (pairCta) {
+        ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
+        )
+    } else {
+        ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.secondary,
+            contentColor = MaterialTheme.colorScheme.onSecondary,
+        )
+    }
     ScreenScaffold(
         scrollState = listState,
         edgeButton = {
             EdgeButton(
                 onClick = {
-                    if (onlyFavorite) {
-                        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                        onStart(state.quickActivities.first().id)
-                    } else {
-                        onOpenDial()
+                    when {
+                        pairCta -> onOpenSettings()
+                        onlyFavorite -> {
+                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                            onStart(state.quickActivities.first().id)
+                        }
+                        else -> onOpenDial()
                     }
                 },
                 buttonSize = EdgeButtonSize.Small,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.secondary,
-                    contentColor = MaterialTheme.colorScheme.onSecondary,
-                ),
+                colors = edgeColors,
             ) {
-                Text(if (onlyFavorite) stringResource(R.string.action_start) else stringResource(R.string.favorites))
+                Text(
+                    when {
+                        pairCta -> stringResource(R.string.pair_button)
+                        onlyFavorite -> stringResource(R.string.action_start)
+                        else -> stringResource(R.string.favorites)
+                    },
+                    color = edgeColors.contentColor,
+                )
             }
         },
     ) { contentPadding ->
@@ -139,7 +160,7 @@ fun DeckScreen(
             ) {
                 item(key = "header") {
                     ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) {
-                        Text(GlanceText.countLabel(context, state), style = ChronoType.name)
+                        Text(if (pairCta) stringResource(R.string.not_paired) else GlanceText.countLabel(context, state), style = ChronoType.name)
                     }
                 }
                 item(key = "status") {
@@ -181,7 +202,7 @@ fun DeckScreen(
                         )
                     }
                 }
-                if (!state.isPaired) {
+                if (!state.isPaired && !pairCta) {
                     item(key = "pair") {
                         Button(
                             onClick = onOpenSettings,

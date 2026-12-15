@@ -6,7 +6,9 @@ import dev.chronoweave.wear.ui.components.BezelStepper
 import dev.chronoweave.wear.ui.dial.nearestNode
 import dev.chronoweave.wear.ui.settings.sanitizePairCode
 import dev.chronoweave.wear.sync.DirectSyncClient
+import dev.chronoweave.wear.ui.theme.ChronoPalette
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BezelAndTimeMathTest {
@@ -58,8 +60,14 @@ class BezelAndTimeMathTest {
     fun radialDialHitTesting() {
         assertEquals(0, nearestNode(10f, 4))
         assertEquals(1, nearestNode(80f, 4))
-        assertEquals(0, nearestNode(350f, 4))
+        assertEquals(3, nearestNode(350f, 4))
         assertEquals(2, nearestNode(181f, 4))
+        // No node sits under TimeText (top) or under the EdgeButton (bottom wedge).
+        for (n in 1..12) for (i in 0 until n) {
+            val a = dev.chronoweave.wear.ui.dial.nodeAngleDeg(i, n)
+            org.junit.Assert.assertTrue("n=$n i=$i a=$a", a in 22f..120f || a in 240f..338f)
+            assertEquals(i, nearestNode(a, n))
+        }
     }
 
     @Test
@@ -67,5 +75,17 @@ class BezelAndTimeMathTest {
         assertEquals("123456", sanitizePairCode("12 34-56"))
         assertEquals("http://10.0.0.88:4311", DirectSyncClient.normalizeBaseUrl(" 10.0.0.88:4311/ "))
         assertEquals("https://pve01.lan", DirectSyncClient.normalizeBaseUrl("https://pve01.lan"))
+        assertEquals("https://pve01.tail70ad2d.ts.net", DirectSyncClient.normalizeBaseUrl(" pve01.tail70ad2d.ts.net/ "))
+        assertEquals("http://10.0.0.160:4311", DirectSyncClient.normalizeBaseUrl("10.0.0.160:4311"))
+    }
+
+    @Test
+    fun activityColorsAreLiftedForTheDarkUi() {
+        for (hex in listOf("#943B20", "#165879", "#315F4B", "#765000", "#000000")) {
+            val lifted = ChronoPalette.legibleOnDark(ChronoPalette.parse(hex))
+            assertTrue("$hex too dark", ChronoPalette.luminance(lifted) >= 0.25)
+        }
+        // Already light colors are untouched.
+        assertEquals(ChronoPalette.primary, ChronoPalette.legibleOnDark(ChronoPalette.primary))
     }
 }

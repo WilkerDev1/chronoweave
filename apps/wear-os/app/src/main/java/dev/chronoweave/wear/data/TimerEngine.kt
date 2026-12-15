@@ -1,0 +1,166 @@
+package dev.chronoweave.wear.data
+
+/** A local user intent against the timer book. */
+sealed interface TimerIntent {
+    data class Start(val activity: WearQuickActivity, val focusTargetMs: Long? = null) : TimerIntent
+    data class Pause(val timerId: String) : TimerIntent
+    data class Resume(val timerId: String) : TimerIntent
+    data class Stop(val timerId: String) : TimerIntent
+    data class Adjust(val timerId: String, val deltaMs: Long) : TimerIntent
+}
+
+/** Result of applying an intent: the new timers, the new selection and the action to sync (if any). */
+data class TimerMutation(
+    val timers: List<WearTimer>,
+    val selectedTimerId: String?,
+    val action: PendingWearAction?,
+    /** Set when a Stop removed a timer, so the UI can offer Undo. */
+    val removed: WearTimer? = null,
+    val removedIndex: Int = -1,
+)
+
+/**
+ * Pure, deterministic multi-timer reducer. No Android, no clocks: callers pass `now` and the action id.
+ * Every intent touches exactly one timer; all other clocks are preserved bit-for-bit.
+ */
+object TimerEngine {
+
+    fun localTimerId(clientActionId: String) = "local-$clientActionId"
+
+    fun apply(
+        timers: List<WearTimer>,
+        selectedTimerId: String?,
+        intent: TimerIntent,
+        nowEpochMs: Long,
+        clientActionId: String,
+    ): TimerMutation = when (intent) {
+        is TimerIntent.Start -> start(timers, selectedTimerId, intent, nowEpochMs, clientActionId)
+        is TimerIntent.Pause -> pause(timers, selectedTimerId, intent.timerId, nowEpochMs, clientActionId)
+        is TimerIntent.Resume -> resume(timers, selectedTimerId, intent.timerId, nowEpochMs, clientActionId)
+        is TimerIntent.Stop -> stop(timers, selectedTimerId, intent.timerId, nowEpochMs, clientActionId)
+        is TimerIntent.Adjust -> adjust(timers, selectedTimerId, intent.timerId, intent.deltaMs, nowEpochMs, clientActionId)
+    }
+
+    private fun start(
+        timers: List<WearTimer>,
+        selected: String?,
+        intent: TimerIntent.Start,
+        now: Long,
+        actionId: String,
+    ): TimerMutation {
+        val existing = timers.firstOrNull { it.quickActivityId == intent.activity.id }
+        if (existing != null) {
+            // A favorite that is already active: focus its row; resume it if it was paused.
+            return if (existing.isRunning) {
+                TimerMutation(timers, existing.id, action = null)
+            } else {
+                resume(timers, existing.id, existing.id, now, actionId)
+            }
+        }
+        val timer = WearTimer(
+            id = localTimerId(actionId),
+            title = intent.activity.title,
+            colorHex = intent.activity.colorHex,
+            state = TimerState.RUNNING,
+            accumulatedMs = 0L,
+            runningSinceEpochMs = now,
+            focusTargetMs = intent.focusTargetMs,
+            quickActivityId = intent.activity.id,
+            startedAtEpochMs = now,
+            clientRef = actionId,
+        )
+        val action = PendingWearAction(
+            clientActionId = actionId,
+            type = WearActionType.START,
+            timerId = timer.id,
+            quickActivityId = intent.activity.id,
+            focusTargetMs = intent.focusTargetMs,
+            clientTsMs = now,
+            title = intent.activity.title,
+            colorHex = intent.activity.colorHex,
+        )
+        return TimerMutation(timers + timer, timer.id, action)
+    }
+
+    private fun pause(timers: List<WearTimer>, selected: String?, id: String, now: Long, actionId: String): TimerMutation {
+        val target = timers.firstOrNull { it.id == id } ?: return TimerMutation(timers, selected, null)
+        if (!target.isRunning) return TimerMutation(timers, selected, null)
+        val paused = target.copy(state = TimerState.PAUSED, accumulatedMs = target.currentElapsedMs(now), runningSinceEpochMs = now)
+        return TimerMutation(
+            timers.replace(paused), selected,
+            PendingWearAction(actionId, WearActionType.PAUSE, timerId = id, clientTsMs = now),
+        )
+    }
+
+    private fun resume(timers: List<WearTimer>, selected: String?, id: String, now: Long, actionId: String): TimerMutation {
+        val target = timers.firstOrNull { it.id == id } ?: return TimerMutation(timers, selected, null)
+        if (target.isRunning) return TimerMutation(timers, selected, null)
+        // Rebase: the paused span is excluded because accumulatedMs is frozen and the anchor moves to now.
+        val running = target.copy(state = TimerState.RUNNING, runningSinceEpochMs = now)
+        return TimerMutation(
+            timers.replace(running), selected ?: id,
+            PendingWearAction(actionId, WearActionType.RESUME, timerId = id, clientTsMs = now),
+        )
+    }
+
+    private fun stop(timers: List<WearTimer>, selected: String?, id: String, now: Long, actionId: String): TimerMutation {
+        val index = timers.indexOfFirst { it.id == id }
+        if (index < 0) return TimerMutation(timers, selected, null)
+        val removed = timers[index]
+        val remaining = timers.filterNot { it.id == id }
+        return TimerMutation(
+            remaining,
+            if (selected == id) null else selected,
+            PendingWearAction(actionId, WearActionType.STOP, timerId = id, clientTsMs = now),
+            // Frozen snapshot rebased on `now`, so Undo restores the clock without double counting.
+            removed = removed.copy(accumulatedMs = removed.currentElapsedMs(now), runningSinceEpochMs = now),
+            removedIndex = index,
+        )
+    }
+
+    private fun adjust(
+        timers: List<WearTimer>,
+        selected: String?,
+        id: String,
+        deltaMs: Long,
+        now: Long,
+        actionId: String,
+    ): TimerMutation {
+        val target = timers.firstOrNull { it.id == id } ?: return TimerMutation(timers, selected, null)
+        val before = target.currentElapsedMs(now)
+        val after = (before + deltaMs).coerceAtLeast(0L)
+        val applied = after - before
+        // The wire carries whole seconds and rejects a zero delta: a sub-second change cannot be synced.
+        if (applied / 1000L == 0L) return TimerMutation(timers, selected, null)
+        // Rebase both states on `now` so running clocks keep ticking from the adjusted value with zero drift.
+        val adjusted = target.copy(accumulatedMs = after, runningSinceEpochMs = now)
+        return TimerMutation(
+            timers.replace(adjusted), selected,
+            PendingWearAction(actionId, WearActionType.ADJUST, timerId = id, adjustDeltaSecs = applied / 1000L, clientTsMs = now),
+        )
+    }
+
+    /** Re-inserts a stopped timer at its original position (Undo). Elapsed keeps counting if it was running. */
+    fun restore(timers: List<WearTimer>, timer: WearTimer, index: Int): List<WearTimer> {
+        if (timers.any { it.id == timer.id }) return timers
+        val at = index.coerceIn(0, timers.size)
+        return timers.toMutableList().apply { add(at, timer) }
+    }
+
+    /**
+     * Appends [action] to the queue, coalescing consecutive ADJUSTs of the same timer
+     * (bezel scrubbing commits once, but repeated commits should still cost one round-trip).
+     */
+    fun enqueue(queue: List<PendingWearAction>, action: PendingWearAction): List<PendingWearAction> {
+        val last = queue.lastOrNull()
+        if (action.type == WearActionType.ADJUST && last != null &&
+            last.type == WearActionType.ADJUST && last.timerId == action.timerId && last.attempts == 0 && last.sentAtMs == null
+        ) {
+            val merged = last.copy(adjustDeltaSecs = (last.adjustDeltaSecs ?: 0L) + (action.adjustDeltaSecs ?: 0L), clientTsMs = action.clientTsMs)
+            return if (merged.adjustDeltaSecs == 0L) queue.dropLast(1) else queue.dropLast(1) + merged
+        }
+        return queue + action
+    }
+
+    private fun List<WearTimer>.replace(t: WearTimer) = map { if (it.id == t.id) t else it }
+}

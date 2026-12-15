@@ -28,4 +28,5 @@ fun StatusGlyph(running: Boolean, color: Color, modifier: Modifier = Modifier) {
     }
 }
 
-fun activityColor(hex: String?): Color = Color(ChronoPalette.parse(hex))
+/** Activity color, lifted for legibility on the dark watch UI (see [ChronoPalette.legibleOnDark]). */
+fun activityColor(hex: String?): Color = Color(ChronoPalette.legibleOnDark(ChronoPalette.parse(hex)))

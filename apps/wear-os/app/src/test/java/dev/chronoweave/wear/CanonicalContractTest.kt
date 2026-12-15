@@ -118,6 +118,7 @@ class CanonicalContractTest {
         assertEquals(listOf(WearQuickActivity("22222222-2222-4222-8222-222222222222", "Deep Work", "#943B20")), merged.quickActivities)
         val g = merged.goals.single()
         assertEquals(GoalPeriod.DAY, g.period)
+        assertEquals(false, g.periodKnown) // canonical goals_summary has no period: no "Today" label
         assertEquals(Pacing.ON_TRACK, g.pacing)
         assertEquals(5_400_000L, g.elapsedMs)
         assertEquals(21_600_000L, merged.dailyGoalMs)

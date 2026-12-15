@@ -16,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -149,14 +150,21 @@ private fun ChronoApp(vm: MainViewModel, deepLink: DeepLinks.Request?, onDeepLin
         }
     }
 
+    // Destination lambdas are kept by the nav graph and do not see later values of captured locals, so the
+    // per-second clock and the state are read through State objects inside each destination. Capturing `now`
+    // directly froze every elapsed clock until some unrelated change rebuilt the graph.
+    val nowState = rememberUpdatedState(now)
+    val stateRef = rememberUpdatedState(state)
+    val syncingState = rememberUpdatedState(syncing)
+
     AppScaffold(timeText = { if (!ambient.isAmbient) TimeText() }) {
-        val s = state
-        if (s != null) {
+        if (state != null) {
             SwipeDismissableNavHost(navController = nav, startDestination = Routes.DECK) {
                 composable(Routes.DECK) {
+                    val s = stateRef.value ?: return@composable
                     DeckScreen(
                         state = s,
-                        now = now,
+                        now = nowState.value,
                         onOpenDetail = { id -> vm.select(id); nav.navigate(Routes.detail(id)) },
                         onToggle = { vm.toggle(it) },
                         onStart = { vm.start(it) },
@@ -168,10 +176,11 @@ private fun ChronoApp(vm: MainViewModel, deepLink: DeepLinks.Request?, onDeepLin
                 }
                 composable(Routes.DETAIL) { entry ->
                     val id = entry.arguments?.getString("id").orEmpty()
+                    val s = stateRef.value ?: return@composable
                     TimerDetailScreen(
                         state = s,
                         timerId = id,
-                        now = now,
+                        now = nowState.value,
                         onToggle = { vm.toggle(it) },
                         onAdjust = { tid, delta -> vm.adjust(tid, delta) },
                         onStop = { tid -> vm.stop(tid); nav.popBackStack() },
@@ -179,6 +188,7 @@ private fun ChronoApp(vm: MainViewModel, deepLink: DeepLinks.Request?, onDeepLin
                     )
                 }
                 composable(Routes.DIAL) {
+                    val s = stateRef.value ?: return@composable
                     RadialDialScreen(
                         state = s,
                         onStart = { activityId, focus ->
@@ -188,11 +198,15 @@ private fun ChronoApp(vm: MainViewModel, deepLink: DeepLinks.Request?, onDeepLin
                         onOpenActive = { tid -> nav.navigate(Routes.detail(tid)) },
                     )
                 }
-                composable(Routes.GOALS) { GoalsDialScreen(state = s, now = now) }
+                composable(Routes.GOALS) {
+                    val s = stateRef.value ?: return@composable
+                    GoalsDialScreen(state = s, now = nowState.value)
+                }
                 composable(Routes.SETTINGS) {
+                    val s = stateRef.value ?: return@composable
                     PairingSettingsScreen(
                         state = s,
-                        syncing = syncing,
+                        syncing = syncingState.value,
                         onPair = vm::pair,
                         onSetServerUrl = { vm.setServerUrl(it) },
                         onSyncNow = { vm.syncNow() },
