@@ -16,6 +16,7 @@
 #   4. Push it into the CT (pct push via pve01, or direct ssh) and run
 #      chronoweave-activate: atomic symlink swap, restart, rollback on failure
 #   5. Verify GET http://$CT_IP:4311/health from this machine
+#      (off the LAN set VERIFY_URL to the Tailscale /health URL)
 set -euo pipefail
 
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -42,7 +43,7 @@ die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
 case "${1:-}" in
-  -h | --help) sed -n '2,20p' "${BASH_SOURCE[0]}"; exit 0 ;;
+  -h | --help) sed -n '2,21p' "${BASH_SOURCE[0]}"; exit 0 ;;
   "") ;;
   *) die "unknown argument: $1 (configuration is via environment variables, see --help)" ;;
 esac
@@ -182,8 +183,8 @@ EOF
   *) die "TRANSPORT must be pct or ssh" ;;
 esac
 
-# --- 5. Verify from the LAN ---------------------------------------------------
-url="http://${CT_IP}:${SERVER_PORT}${HEALTH_PATH}"
+# --- 5. Verify from this machine (off the LAN: VERIFY_URL=https://pve01.<tailnet>.ts.net/health)
+url="${VERIFY_URL:-http://${CT_IP}:${SERVER_PORT}${HEALTH_PATH}}"
 log "Verifying ${url}"
 if body="$(curl -fsS --max-time 5 --retry 10 --retry-delay 1 --retry-connrefused "${url}")"; then
   printf '%s\n' "${body}"
