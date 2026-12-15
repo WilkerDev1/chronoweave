@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.env
+research/toggl-artifact/
+research/evidence/javascript.json
+research/screenshots/
+.runtime/
+.impeccable/review/
+backups/

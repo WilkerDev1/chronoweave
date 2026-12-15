@@ -1,0 +1,16 @@
+[Unit]
+Description=Local Tracker personal time tracking
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ishiro/Proyectos/2_Personales/tracker
+Environment=NODE_ENV=production
+Environment=API_PORT=4311
+ExecStartPre=/usr/bin/docker compose up -d --wait db
+ExecStartPre=/usr/bin/npm run db:migrate
+ExecStart=/usr/bin/npm start
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
