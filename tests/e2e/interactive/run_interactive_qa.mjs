@@ -2,13 +2,18 @@
 // ChronoWeave — interactive full-stack QA harness (zero npm deps, Node >= 22).
 //
 //   node tests/e2e/interactive/run_interactive_qa.mjs [--port 14399] [--out DIR] [--chromium /usr/bin/chromium]
-//        [--server target/debug/tracker-server] [--web apps/web/dist] [--keep-db]
+//        [--server target/debug/tracker-server] [--web apps/web/dist] [--keep-db] [--timeout-scale 2]
+//
+// --timeout-scale (or QA_TIMEOUT_SCALE) multiplies every wait: use it on slow or
+// power-limited machines so slowness is not reported as a failure.
 //
 // Boots the real compiled Rust server against a throw-away SQLite DB, drives a
 // headless Chromium over the raw DevTools protocol with real mouse / keyboard /
 // file-chooser input, and walks every user flow end to end:
-//   auth → catalog → concurrent timers → calendar (+ drag/resize/keyboard) →
-//   bitácora → goals → reports → Wear OS pairing → theme/trash/backup → mobile.
+//   CORS (second server with CHRONOWEAVE_PUBLIC_URL) → auth → catalog →
+//   concurrent timers → manual / dial registration → calendar (+ drag/resize/keyboard) →
+//   bitácora → goals (form + dial) → reports → Wear OS pairing → sheet dirty guard →
+//   theme/trash/backup → logout clears focus → mobile (bottom bar + «Más») .
 // Every HTTP response >= 400, console error, page exception and error snackbar
 // is captured. Results land in <out>/results.json and screenshots in <out>/.
 // The server process and the temp DB directory are always cleaned up.
@@ -40,6 +45,8 @@ const DOWNLOADS = join(OUT, 'downloads')
 const DESKTOP = { width: 1440, height: 900 }
 const MOBILE = { width: 390, height: 844 }
 
+const SCALE = Math.max(1, Number(opt('timeout-scale', process.env.QA_TIMEOUT_SCALE ?? '1')) || 1)
+const T = (ms) => Math.round(ms * SCALE)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 // ---------------------------------------------------------------------------
@@ -108,33 +115,50 @@ function makePng(path, w = 24, h = 24) {
 // Server lifecycle
 // ---------------------------------------------------------------------------
 let server = null
-async function startServer() {
-  mkdirSync(TMP, { recursive: true })
+const extraServers = new Set()
+/** Spawns the server on `port` with a fresh DB under `dir`; resolves once /health answers. */
+async function spawnServer(port, dir, extraEnv = {}) {
+  mkdirSync(dir, { recursive: true })
   const log = []
-  server = spawn(SERVER_BIN, [], {
+  // Strip inherited CHRONOWEAVE_* / TRACKER_* so the developer's shell cannot change the run.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CHRONOWEAVE|TRACKER)_/.test(k)))
+  const proc = spawn(SERVER_BIN, [], {
     env: {
-      ...process.env,
-      TRACKER_BIND: `127.0.0.1:${PORT}`,
-      TRACKER_DB_PATH: join(TMP, 'tracker.db'),
+      ...env,
+      TRACKER_BIND: `127.0.0.1:${port}`,
+      TRACKER_DB_PATH: join(dir, 'tracker.db'),
       TRACKER_WEB_DIR: WEB_DIR,
       RUST_LOG: process.env.RUST_LOG ?? 'warn,tracker_server=info',
+      ...extraEnv,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
-  server.stdout.on('data', (d) => log.push(String(d)))
-  server.stderr.on('data', (d) => log.push(String(d)))
-  server.on('exit', (code) => log.push(`[server exited ${code}]`))
-  for (let i = 0; i < 150; i++) {
+  proc.stdout.on('data', (d) => log.push(String(d)))
+  proc.stderr.on('data', (d) => log.push(String(d)))
+  proc.on('exit', (code) => log.push(`[server exited ${code}]`))
+  for (let i = 0; i < T(300); i++) {
     try {
-      const r = await fetch(`${BASE}/health`)
-      if (r.ok) return log
+      const r = await fetch(`http://127.0.0.1:${port}/health`)
+      if (r.ok) return { proc, log }
     } catch {
       /* not up yet */
     }
-    if (server.exitCode !== null) break
+    if (proc.exitCode !== null) break
     await sleep(100)
   }
-  throw new Error(`server did not become healthy: ${log.join('').slice(-1500)}`)
+  proc.kill('SIGKILL')
+  throw new Error(`server on :${port} did not become healthy: ${log.join('').slice(-1500)}`)
+}
+async function stopProc(proc) {
+  if (!proc || proc.exitCode !== null) return
+  proc.kill('SIGTERM')
+  for (let i = 0; i < 30 && proc.exitCode === null; i++) await sleep(100)
+  if (proc.exitCode === null) proc.kill('SIGKILL')
+}
+async function startServer() {
+  const s = await spawnServer(PORT, TMP)
+  server = s.proc
+  return s.log
 }
 
 // ---------------------------------------------------------------------------
@@ -162,7 +186,7 @@ async function launchChromium() {
   )
   const wsUrl = await new Promise((res, rej) => {
     let buf = ''
-    const t = setTimeout(() => rej(new Error('Chromium did not expose DevTools within 20s')), 20_000)
+    const t = setTimeout(() => rej(new Error('Chromium did not expose DevTools in time')), T(20_000))
     chrome.stderr.on('data', (d) => {
       buf += d
       const m = buf.match(/DevTools listening on (ws:\/\/\S+)/)
@@ -329,7 +353,7 @@ class Page {
         timer: setTimeout(() => {
           this.waiters.delete(w)
           res(null)
-        }, ms),
+        }, T(ms)),
       }
       this.waiters.add(w)
     })
@@ -348,6 +372,7 @@ class Page {
     return r.result.value
   }
   async waitFor(expr, ms = 8000, what = expr) {
+    ms = T(ms)
     const end = Date.now() + ms
     let last
     while (Date.now() < end) {
@@ -433,6 +458,10 @@ class Page {
       ArrowRight: { code: 'ArrowRight', vk: 39 },
       Enter: { code: 'Enter', vk: 13, text: '\r' },
       Escape: { code: 'Escape', vk: 27 },
+      Home: { code: 'Home', vk: 36 },
+      End: { code: 'End', vk: 35 },
+      PageUp: { code: 'PageUp', vk: 33 },
+      PageDown: { code: 'PageDown', vk: 34 },
     }[key]
     const base = { key, code: map.code, windowsVirtualKeyCode: map.vk, nativeVirtualKeyCode: map.vk, modifiers: shift ? 8 : 0 }
     await this.send('Input.dispatchKeyEvent', { type: map.text ? 'keyDown' : 'rawKeyDown', ...base, ...(map.text ? { text: map.text, unmodifiedText: map.text } : {}) })
@@ -481,7 +510,7 @@ function trackDownloads(cdp) {
   })
 }
 async function waitDownload(after, pred, ms = 10_000) {
-  const end = Date.now() + ms
+  const end = Date.now() + T(ms)
   while (Date.now() < end) {
     const d = [...downloads.values()].find((x) => x.t >= after && pred(x) && x.state === 'completed')
     if (d) return { ...d, path: join(DOWNLOADS, d.guid) }
@@ -545,10 +574,15 @@ const S = {
   quick: 'Pin Wear QA',
   quickDesc: 'Sesión fijada QA',
   timer1: 'QA Timer Uno',
+  manualDesc: 'QA Registro manual',
+  dialDesc: 'QA Registro dial',
   plan: 'QA Plan bloque',
   logged: 'QA Registro real',
   loggedEdited: 'QA Registro real editado',
   notes: '## Notas QA\n\n- punto con **negrita**\n- enlace [ejemplo](https://example.com)\n\n`código` en línea',
+  dialGoal: 'Meta dial QA',
+  guardGoal: 'Borrador QA sin guardar',
+  focusDesc: 'QA Foco veinticinco',
   png: join(TMP, 'qa-attachment.png'),
 }
 
@@ -566,8 +600,9 @@ async function step(name, fn) {
   await page.shot(name)
 }
 
+/** Desktop navigation through the rail (the rail also holds Proyectos). */
 const go = async (hash) => {
-  await page.click({ within: 'document', sel: `.shell-rail a[href="${hash}"], .shell-bar a[href="${hash}"]` })
+  await page.click({ within: 'document', sel: `.shell-rail a[href="${hash}"]` })
   await page.waitFor(`location.hash === ${JSON.stringify(hash)}`, 4000)
   await sleep(350)
 }
@@ -575,16 +610,134 @@ const closeTopDialog = async () => {
   await page.eval(`(() => { const d = [...document.querySelectorAll('dialog[open]')].pop(); d && d.close() })()`)
   await sleep(200)
 }
+const openDialogs = () => page.eval(`document.querySelectorAll('dialog[open]').length`)
+
+/** Opens the avatar (account) menu if needed and picks the item whose text or aria-label contains `item`. */
+async function accountMenu(item) {
+  if (!(await page.eval(`!!document.querySelector('#account-menu')`))) await page.click({ within: 'document', sel: '.topbar button.avatar-btn' })
+  await page.waitFor(`!!document.querySelector('#account-menu')`, 3000, 'account menu')
+  await page.click({ within: '#account-menu', sel: 'button[role="menuitem"]', text: item })
+}
+async function closeAccountMenu() {
+  if (!(await page.eval(`!!document.querySelector('#account-menu')`))) return
+  await page.eval(`document.querySelector('#account-menu button[role="menuitem"]')?.focus()`)
+  await page.key('Escape')
+  await page.waitFor(`!document.querySelector('#account-menu')`, 2000).catch(() => null)
+}
+async function settingsTz() {
+  const settings = (await api('GET', '/settings')).body
+  return settings?.timezone ?? settings?.settings?.timezone ?? 'UTC'
+}
+async function loginForm(email, password) {
+  await page.waitFor(`!!document.querySelector('.auth-card')`, 8000, 'auth screen')
+  await page.click({ within: 'document', sel: 'button[role="tab"]', text: 'Iniciar sesión' })
+  await page.type({ within: 'document', sel: 'input[type="email"]' }, email)
+  await page.type({ within: 'document', sel: '#auth-pass' }, password)
+  const w = page.waitResponse('POST', /\/auth\/login$/)
+  await page.click({ within: 'document', sel: 'form.form-stack button[type="submit"]', text: 'Entrar' })
+  return w
+}
+/** Real mouse drag along a circle around (cx, cy), from angle a0 to a1 (degrees, 0 = 12 o'clock, clockwise). */
+async function arcDrag(cx, cy, radius, a0, a1, steps = 12) {
+  const pt = (deg) => {
+    const t = (deg * Math.PI) / 180
+    return { x: cx + radius * Math.sin(t), y: cy - radius * Math.cos(t) }
+  }
+  const p0 = pt(a0)
+  await page.mouse('mouseMoved', p0.x, p0.y)
+  await page.mouse('mousePressed', p0.x, p0.y, 1)
+  for (let i = 1; i <= steps; i++) {
+    const p = pt(a0 + ((a1 - a0) * i) / steps)
+    await page.mouse('mouseMoved', p.x, p.y, 1)
+    await sleep(15)
+  }
+  const p1 = pt(a1)
+  await page.mouse('mouseReleased', p1.x, p1.y)
+  await sleep(200)
+}
+/** Geometry of a dial handle relative to the dial's SVG centre. */
+async function dialHandleGeom(handleSel, scroll = true) {
+  if (scroll) {
+    await page.eval(`document.querySelector(${JSON.stringify(handleSel)})?.scrollIntoView({ block: 'center', behavior: 'instant' })`)
+    // Let any smooth scroll settle: the stage must stay put for 3 consecutive frames.
+    await page.waitFor(`new Promise(res => { const h = document.querySelector(${JSON.stringify(handleSel)}); let last = null, same = 0, n = 0; const f = () => { const t = h.getBoundingClientRect().top; same = t === last ? same + 1 : 0; last = t; if (same >= 3 || ++n > 120) res(true); else requestAnimationFrame(f) }; requestAnimationFrame(f) })`, 4000)
+  }
+  return page.eval(`(() => {
+    const h = document.querySelector(${JSON.stringify(handleSel)})
+    if (!h) return null
+    const svg = h.closest('.cw-dial__stage').querySelector('svg.cw-dial__svg').getBoundingClientRect()
+    const r = h.getBoundingClientRect()
+    const cx = svg.left + svg.width / 2, cy = svg.top + svg.height / 2
+    const hx = r.left + r.width / 2, hy = r.top + r.height / 2
+    const deg = ((Math.atan2(hx - cx, -(hy - cy)) * 180) / Math.PI + 360) % 360
+    return { cx, cy, svgTop: svg.top, radius: Math.hypot(hx - cx, hy - cy), deg, now: Number(h.getAttribute('aria-valuenow')), text: h.getAttribute('aria-valuetext') }
+  })()`)
+}
+const parseJson = (t) => {
+  try {
+    return JSON.parse(t ?? 'null')
+  } catch {
+    return null
+  }
+}
 
 // ===========================================================================
 // Flows
 // ===========================================================================
+
+/**
+ * CORS for the native apps: a second, throw-away server started with
+ * CHRONOWEAVE_PUBLIC_URL (and no CHRONOWEAVE_CORS_ORIGINS) must answer the Tauri
+ * webview origins as well as its public origin, and nothing else.
+ */
+async function flowCors() {
+  const port = PORT + 1
+  const dir = `${TMP}-cors`
+  const publicUrl = 'https://cw.qa.example'
+  const s = await spawnServer(port, dir, { CHRONOWEAVE_PUBLIC_URL: `${publicUrl}/` })
+  extraServers.add(s.proc)
+  const base = `http://127.0.0.1:${port}`
+  try {
+    const pre = await fetch(`${base}/api/v1/auth/login`, {
+      method: 'OPTIONS',
+      headers: { Origin: 'http://tauri.localhost', 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type,authorization' },
+    })
+    const h = (r, k) => r.headers.get(k) ?? ''
+    expect(
+      pre.status < 300 && h(pre, 'access-control-allow-origin') === 'http://tauri.localhost' && /POST/i.test(h(pre, 'access-control-allow-methods')) && /authorization/i.test(h(pre, 'access-control-allow-headers')) && /content-type/i.test(h(pre, 'access-control-allow-headers')),
+      'preflight from http://tauri.localhost allowed (POST, Authorization, Content-Type)',
+      `status=${pre.status} allow-origin=${h(pre, 'access-control-allow-origin')} methods=${h(pre, 'access-control-allow-methods')} headers=${h(pre, 'access-control-allow-headers')}`,
+    )
+    const get = await fetch(`${base}/api/v1/auth/providers`, { headers: { Origin: 'http://tauri.localhost' } })
+    expect(get.ok && h(get, 'access-control-allow-origin') === 'http://tauri.localhost', 'GET from http://tauri.localhost carries Access-Control-Allow-Origin', `status=${get.status} allow-origin=${h(get, 'access-control-allow-origin') || '(none)'}`)
+    const reg = await fetch(`${base}/api/v1/auth/register`, {
+      method: 'POST',
+      headers: { Origin: 'http://tauri.localhost', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: `cors+${Date.now()}@chronoweave.test`, password: 'CorsPassw0rd!', display_name: 'Cors QA', timezone: 'UTC' }),
+    })
+    expect(reg.status < 300 && h(reg, 'access-control-allow-origin') === 'http://tauri.localhost', 'POST /auth/register from http://tauri.localhost succeeds with CORS header', `status=${reg.status} allow-origin=${h(reg, 'access-control-allow-origin') || '(none)'}`)
+    for (const o of ['tauri://localhost', 'https://tauri.localhost', publicUrl]) {
+      const r = await fetch(`${base}/api/v1/auth/providers`, { headers: { Origin: o } })
+      expect(h(r, 'access-control-allow-origin') === o, `origin ${o} allowed`, `allow-origin=${h(r, 'access-control-allow-origin') || '(none)'}`)
+    }
+    const evil = await fetch(`${base}/api/v1/auth/login`, { method: 'OPTIONS', headers: { Origin: 'https://evil.example', 'Access-Control-Request-Method': 'POST' } })
+    expect(!h(evil, 'access-control-allow-origin'), 'foreign origin gets no Access-Control-Allow-Origin', `status=${evil.status} allow-origin=${h(evil, 'access-control-allow-origin') || '(none)'}`)
+  } finally {
+    await stopProc(s.proc)
+    extraServers.delete(s.proc)
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
 async function flowAuth() {
   await page.goto(`${BASE}/`)
   await page.waitFor(`!!document.querySelector('.auth-card')`, 15_000, 'auth screen')
   expect(true, 'auth screen renders on first visit')
-  const probe = await page.waitFor(`(() => { const c = document.querySelector('.server-box .sync-chip'); return c && c.dataset.status !== 'syncing' && c.dataset.status })()`, 8000)
-  expect(probe === 'synced', 'server probe chip shows Conectado against same origin', `status=${probe}`)
+  const probe = await page.waitFor(
+    `(() => { const b = document.querySelector('.auth-card .server-box'); return b && b.dataset.status !== 'syncing' && { status: b.dataset.status, text: b.querySelector('.server-status')?.textContent, host: b.querySelector('.server-host')?.textContent } })()`,
+    8000,
+  )
+  expect(probe.status === 'synced' && /Conectado/.test(probe.text ?? '') && probe.host === `127.0.0.1:${PORT}`, 'server probe shows Conectado against same origin', JSON.stringify(probe))
 
   // validation errors first (empty form)
   await page.click({ within: 'document', sel: 'button[role="tab"]', text: 'Crear cuenta' })
@@ -599,9 +752,12 @@ async function flowAuth() {
   await page.click({ within: 'document', sel: 'form.form-stack button[type="submit"]', text: 'Crear cuenta' })
   const r = await reg
   expect(r && r.status < 300, 'POST /auth/register succeeds', `status=${r?.status}`)
+  const browserTz = await page.eval(`Intl.DateTimeFormat().resolvedOptions().timeZone`)
+  const regTz = parseJson(r?.postData)?.timezone
+  expect(regTz === browserTz, 'register request carries the browser timezone', `body.timezone=${regTz}; browser=${browserTz}`)
   await page.waitFor(`!!document.querySelector('.shell .topbar')`, 10_000, 'shell')
   expect(true, 'logged-in shell loads after registration')
-  const initials = await page.eval(`document.querySelector('.avatar')?.textContent.trim()`)
+  const initials = await page.eval(`document.querySelector('.topbar .avatar')?.textContent.trim()`)
   expect(initials === 'AQ', 'avatar shows user initials', initials)
 
   await page.reload()
@@ -609,20 +765,16 @@ async function flowAuth() {
   expect(persisted === 'shell', 'session persists across full reload', persisted)
   const me = await api('GET', '/auth/me')
   expect(me.status === 200 && JSON.stringify(me.body).includes(S.email), 'GET /auth/me returns the registered user', `status=${me.status}`)
+  S.tz = await settingsTz()
 
   // logout → wrong password → login
-  await page.click({ within: 'document', sel: 'button.avatar' })
   const lo = page.waitResponse('POST', /\/auth\/logout$/)
-  await page.click({ within: 'document', sel: '.menu button[role="menuitem"]', text: 'Cerrar sesión' })
+  await accountMenu('Salir')
   const lor = await lo
   expect(lor && lor.status < 300, 'POST /auth/logout succeeds', `status=${lor?.status}`)
   await page.waitFor(`!!document.querySelector('.auth-card')`, 8000, 'auth after logout')
-  await page.click({ within: 'document', sel: 'button[role="tab"]', text: 'Iniciar sesión' })
-  await page.type({ within: 'document', sel: 'input[type="email"]' }, S.email)
-  await page.type({ within: 'document', sel: '#auth-pass' }, 'definitely-wrong')
-  const bad = page.waitResponse('POST', /\/auth\/login$/)
-  await page.click({ within: 'document', sel: 'form.form-stack button[type="submit"]', text: 'Entrar' })
-  const br = await bad
+  const bad = loginForm(S.email, 'definitely-wrong')
+  const br = await (await bad)
   await sleep(300)
   const passErr = await page.eval(`document.querySelector('#err-pass')?.textContent || ''`)
   expect(br?.status === 401 && /incorrectos/.test(passErr), 'wrong password → 401 + inline "Correo o contraseña incorrectos."', `status=${br?.status}; msg=${passErr}`)
@@ -635,30 +787,39 @@ async function flowAuth() {
   expect(true, 'shell loads after email login')
 }
 
+/** Creates a client or tag through the header action and its single-field sheet. */
+async function createNamed(tabId, addLabel, name, re) {
+  await page.click({ within: 'document', sel: `#cat-tab-${tabId}` })
+  await page.click({ within: 'document', sel: '.catalog-head button.catalog-add', text: addLabel })
+  await page.waitFor(`!!document.querySelector('dialog[open] input.input')`, 3000, `${addLabel} sheet`)
+  await page.type({ sel: 'input.input' }, name)
+  const w = page.waitResponse('POST', re)
+  await page.click({ sel: '.sheet-foot button', text: 'Guardar' })
+  const r = await w
+  await page.waitFor(`!document.querySelector('dialog[open]')`, 3000, `${addLabel} sheet closes`)
+  return r
+}
+
 async function flowCatalog() {
   await go('#/proyectos')
   await page.waitFor(`!!document.querySelector('.catalog')`, 5000)
 
   // Client
-  await page.click({ within: 'document', sel: '#cat-tab-clients' })
-  await page.type({ within: 'document', sel: 'input[placeholder="Nombre de la empresa o persona"]' }, S.client)
-  let w = page.waitResponse('POST', /\/api\/v1\/clients$/)
-  await page.click({ within: 'document', sel: '#cat-panel form.inline-add button[type="submit"]' })
-  let r = await w
+  let r = await createNamed('clients', 'Nuevo cliente', S.client, /\/api\/v1\/clients$/)
   expect(r && r.status < 300, 'POST /clients creates client', `status=${r?.status}`)
-  await page.waitFor(`__qa.all({within:'document', sel:'.plain-name', text:${JSON.stringify(S.client)}}).length > 0`, 4000)
+  await page.waitFor(`__qa.all({within:'document', sel:'#cat-panel .cat-name', text:${JSON.stringify(S.client)}}).length > 0`, 4000)
   expect(true, 'client row visible in Clientes tab')
 
   // Project with non-copper (Océano) swatch + client
   await page.click({ within: 'document', sel: '#cat-tab-projects' })
-  await page.click({ within: 'document', sel: 'button', text: 'Nuevo proyecto' })
+  await page.click({ within: 'document', sel: '.catalog-head button.catalog-add', text: 'Nuevo proyecto' })
   await page.waitFor(`!!document.querySelector('dialog[open]')`, 3000)
   await page.type({ sel: 'input.input' }, S.project)
   await page.click({ sel: 'button.swatch[title="Océano"]' })
   const checked = await page.eval(`document.querySelector('dialog[open] button.swatch[title="Océano"]').getAttribute('aria-checked')`)
   expect(checked === 'true', 'swatch radio Océano becomes aria-checked', checked)
   await page.selectByText({ sel: 'select' }, S.client)
-  w = page.waitResponse('POST', /\/api\/v1\/projects$/)
+  let w = page.waitResponse('POST', /\/api\/v1\/projects$/)
   await page.click({ sel: '.sheet-foot button', text: 'Guardar' })
   r = await w
   expect(r && r.status < 300, 'POST /projects creates project', `status=${r?.status}`)
@@ -672,7 +833,7 @@ async function flowCatalog() {
   const hue = proj ? hueOf(proj.color) : -1
   expect(proj && !(hue >= 255 && hue <= 335), 'project colour is non-violet', `${proj?.color} hue=${hue.toFixed(0)}`)
 
-  // Task
+  // Task (inline add inside the project's group)
   await page.click({ within: 'document', sel: '#cat-tab-tasks' })
   await page.type({ within: 'document', sel: `input[placeholder="Nueva tarea en ${S.project}"]` }, S.task)
   w = page.waitResponse('POST', /\/api\/v1\/tasks$/)
@@ -681,16 +842,12 @@ async function flowCatalog() {
   expect(r && r.status < 300, 'POST /tasks creates task', `status=${r?.status}`)
 
   // Tag
-  await page.click({ within: 'document', sel: '#cat-tab-tags' })
-  await page.type({ within: 'document', sel: 'input[placeholder="Nombre de la etiqueta"]' }, S.tag)
-  w = page.waitResponse('POST', /\/api\/v1\/tags$/)
-  await page.click({ within: 'document', sel: '#cat-panel form.inline-add button[type="submit"]' })
-  r = await w
+  r = await createNamed('tags', 'Nueva etiqueta', S.tag, /\/api\/v1\/tags$/)
   expect(r && r.status < 300, 'POST /tags creates tag', `status=${r?.status}`)
 
   // Quick activity pinned to Wear
   await page.click({ within: 'document', sel: '#cat-tab-quick_activities' })
-  await page.click({ within: 'document', sel: 'button', text: 'Nueva actividad' })
+  await page.click({ within: 'document', sel: '.catalog-head button.catalog-add', text: 'Nueva actividad' })
   await page.waitFor(`!!document.querySelector('dialog[open]')`, 3000)
   await page.type({ sel: 'input[placeholder="Ej.: Revisión de correo"]' }, S.quick)
   await page.type({ sel: 'input[placeholder="Se usa como descripción al iniciar"]' }, S.quickDesc)
@@ -716,7 +873,8 @@ async function flowCatalog() {
   S.quickId = qa?.id
   expect(qa?.pinned_to_wear === true, 'quick activity persisted with pinned_to_wear: true', JSON.stringify(qa && { pinned_to_wear: qa.pinned_to_wear, icon: qa.icon, color: qa.color }))
   expect(qa?.project_id === S.projectId && qa?.task_id === S.taskId && qa?.tag_ids?.includes(S.tagId), 'quick activity keeps project/task/tag assignment')
-  const switchOn = await page.eval(`(() => { const row = __qa.all({within:'document', sel:'.plain-row', text:${JSON.stringify(S.quick)}})[0]; return row?.querySelector('input[role="switch"]')?.checked })()`)
+  await page.waitFor(`!document.querySelector('dialog[open]')`, 3000, 'quick sheet closes')
+  const switchOn = await page.eval(`(() => { const row = __qa.all({within:'document', sel:'#cat-panel .cat-row', text:${JSON.stringify(S.quick)}})[0]; return row?.querySelector('input[role="switch"]')?.checked })()`)
   expect(switchOn === true, 'Wear OS switch shows ON in the list')
   const snap = await api('GET', '/wear/snapshot')
   soft(snap.status === 200 && JSON.stringify(snap.body).includes(S.quick), 'GET /wear/snapshot exposes the pinned activity', `status=${snap.status}`)
@@ -734,16 +892,16 @@ async function cardClock(name) {
 
 async function flowTimers() {
   await go('#/temporizadores')
-  await page.waitFor(`!!document.querySelector('.quickstart')`, 5000)
-  // Timer 1 from Quick-Start bar with project assigned
-  await page.type({ within: 'document', sel: '.quickstart input.input--lg' }, S.timer1)
-  await page.click({ within: 'document', sel: '.quickstart button.assign-trigger' })
+  await page.waitFor(`!!document.querySelector('.quickstart--inline')`, 5000)
+  // Timer 1 from Quick-Start with project assigned
+  await page.type({ within: 'document', sel: '.quickstart--inline input.input--lg' }, S.timer1)
+  await page.click({ within: 'document', sel: '.quickstart--inline button.assign-trigger' })
   await page.waitFor(`!!document.querySelector('dialog[open]')`, 3000)
   await page.click({ sel: 'button.pick-row', text: S.project })
   await page.click({ sel: '.sheet-foot button', text: 'Listo' })
   await page.waitFor(`!document.querySelector('dialog[open]')`, 3000)
   let w = page.waitResponse('POST', /\/timers\/start$/)
-  await page.click({ within: 'document', sel: '.quickstart button.btn-start' })
+  await page.click({ within: 'document', sel: '.quickstart--inline button.btn-start' })
   let r = await w
   if (r) r.text = await page.body(r.requestId)
   expect(r?.status < 300, 'Quick-Start POST /timers/start (timer 1)', `status=${r?.status}`)
@@ -751,36 +909,21 @@ async function flowTimers() {
   const alive = await page.eval(`!!document.querySelector('.shell .quickstart')`)
   if (!alive) {
     const errs = consoleErrors.filter((c) => c.flow === flow && c.kind === 'pageerror').map((c) => c.text.split('\n')[0])
-    const shape = (() => {
-      try {
-        return Object.keys(JSON.parse(r?.text ?? '{}')).join(',')
-      } catch {
-        return '?'
-      }
-    })()
-    expect(false, 'app survives starting a timer (no white screen)', `POST /timers/start → ${r?.status} body keys {${shape}} but client expects a bare TimeEntry; React tree unmounted: ${errs.join(' | ')}`)
-    await sleep(600) // let the store's 400 ms persist() run, as a real user would
-    const cache = await page.eval(`(() => { const c = JSON.parse(localStorage.getItem('cw.cache.v1') || 'null'); return c && (c.timers || []).map(t => Object.keys(t).join(',')) })()`)
-    rec('INFO', 'cw.cache.v1 timers after crash', JSON.stringify(cache))
+    const shape = Object.keys(parseJson(r?.text) ?? {}).join(',')
+    expect(false, 'app survives starting a timer (no white screen)', `POST /timers/start → ${r?.status} body keys {${shape}}; React tree unmounted: ${errs.join(' | ')}`)
+    await sleep(600)
     await page.reload()
     await sleep(1500)
     const afterReload = await page.eval(`!!document.querySelector('.shell .topbar')`)
-    expect(afterReload, 'app recovers after a plain reload (no persistent brick)', afterReload ? '' : 'still a blank page: the malformed timer was persisted to localStorage cw.cache.v1 and crashes first render')
-    // Test-only workaround so the remaining flows can be exercised against the real server.
-    S.shim = true
-    const shim = `(() => { if (window.__qaShim) return; window.__qaShim = true; const of = window.fetch; window.fetch = async (...a) => { const r = await of(...a); const url = String(a[0] && a[0].url ? a[0].url : a[0]); if (/\\/api\\/v1\\/timers\\/start(\\?|$)/.test(url) && r.ok) { const j = await r.clone().json().catch(() => null); if (j && j.started && !j.id) return new Response(JSON.stringify(j.started), { status: r.status, headers: { 'Content-Type': 'application/json' } }) } return r } })()`
-    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: shim })
-    await page.eval(`localStorage.removeItem('cw.cache.v1')`)
-    await page.reload()
-    await page.waitFor(`!!document.querySelector('.shell .quickstart')`, 8000, 'deck after cache clear + shim')
-    rec('INFO', 'WORKAROUND ACTIVE', 'cleared cw.cache.v1 and injected a test-only fetch shim unwrapping {started} from POST /timers/start so the remaining flows can run')
-    await page.waitFor(`document.querySelectorAll('.timer-card').length === 1`, 5000, 'timer 1 visible after recovery')
+    expect(afterReload, 'app recovers after a plain reload (no persistent brick)', afterReload ? '' : 'still a blank page')
+    throw new Error('timer start crashed the app; remaining timer checks skipped')
   } else {
-    const qsCleared = await page.waitFor(`document.querySelector('.quickstart input.input--lg').value === ''`, 3000).catch(() => false)
+    expect(true, 'app survives starting a timer (no white screen)')
+    const qsCleared = await page.waitFor(`document.querySelector('.quickstart--inline input.input--lg').value === ''`, 3000).catch(() => false)
     soft(qsCleared, 'quick-start input clears after starting')
   }
 
-  // Timer 2 from Quick Activity pill
+  // Timer 2 from a Favoritos tile
   w = page.waitResponse('POST', /\/timers\/start$/)
   await page.click({ within: 'document', sel: 'button.quick-tile', text: S.quick })
   r = await w
@@ -790,9 +933,9 @@ async function flowTimers() {
   expect(st[0] === 'running' && st[1] === 'running', 'BOTH timers shown running concurrently in the Deck', st.join(','))
   const tiles = await page.eval(`__qa.all({within:'document', sel:'button.quick-tile', text:${JSON.stringify(S.quick)}})[0]?.dataset.state`)
   expect(tiles === 'running', 'quick tile reflects running state')
-  const badge = await page.eval(`document.querySelector('.shell-rail .rail-badge')?.textContent`)
+  const badge = await page.eval(`document.querySelector('.shell-rail a[href="#/temporizadores"] .nav-badge')?.textContent`)
   expect(badge === '2', 'rail badge counts 2 active timers', badge)
-  const totals = await page.eval(`document.querySelector('.deck-totals')?.innerText`)
+  const totals = await page.eval(`document.querySelector('.deck-summary-totals')?.innerText`)
   soft(!!totals && /Tiempo único/.test(totals) && /Suma/.test(totals), 'deck shows Tiempo único vs Suma totals with 2 timers', totals)
 
   const timers = list((await api('GET', '/timers')).body, 'timers', 'entries')
@@ -820,8 +963,8 @@ async function flowTimers() {
   expect((await cardState(S.timer1)) === 'paused' && (await cardState(S.quickDesc)) === 'running', 'timer 1 paused while timer 2 keeps running')
   expect(c1a === c1b, 'paused clock is frozen', `${c1a} → ${c1b}`)
   expect(c2a !== c2b, 'running clock keeps ticking', `${c2a} → ${c2b}`)
-  const strip = await page.eval(`!!document.querySelector('.live-strip')`)
-  rec('INFO', 'live strip hidden on Deck route (by design)', `present=${strip}`)
+  const dock = await page.eval(`!!document.querySelector('.live-dock')`)
+  rec('INFO', 'live dock absent on Deck route (by design)', `present=${dock}`)
 
   // Resume
   card = await timerCard(S.timer1)
@@ -870,9 +1013,115 @@ async function flowTimers() {
   }
   const left = list((await api('GET', '/timers')).body, 'timers', 'entries')
   expect(left.length === 0, 'no active timers remain server-side', `${left.length}`)
-  const todayRows = await page.count({ within: 'document', sel: '.deck-today .entry-row' })
+  const todayRows = await page.count({ within: 'document', sel: '.deck-today .today-row' })
   expect(todayRows >= 2, '"Hoy" list shows stopped entries', `${todayRows}`)
   await page.eval(`document.querySelector('.snackbar-close')?.click()`)
+}
+
+/**
+ * Registro modality of the Deck quick-start: one entry typed through the Manual
+ * fields and one set through the circular dial (keyboard + real pointer drag).
+ * Both must be stored with exactly the times the UI showed.
+ */
+async function flowRegister() {
+  S.tz = await settingsTz()
+  await go('#/temporizadores')
+  const qs = '.quickstart--inline'
+  await page.waitFor(`!!document.querySelector('${qs}')`, 5000)
+  const intervalToggle = (label) => page.click({ within: 'document', sel: `${qs} [aria-label="Presentación del intervalo"] button`, text: label })
+  const readManual = () => page.eval(`[...document.querySelectorAll('${qs} input[type="datetime-local"]')].map(i => i.value)`)
+  const submitLogged = async (what) => {
+    const w = page.waitResponse('POST', /\/api\/v1\/entries$/)
+    await page.click({ within: 'document', sel: `${qs} button.btn-start`, text: 'Registrar' })
+    const r = await w
+    if (r) r.text = await page.body(r.requestId)
+    expect(r?.status === 201 || r?.status === 200, `${what}: Registrar → POST /entries`, `status=${r?.status} ${r && r.status >= 300 ? r.text : ''}`)
+    return { r, created: parseJson(r?.text), body: parseJson(r?.postData) }
+  }
+
+  // --- Manual -------------------------------------------------------------
+  await page.type({ within: 'document', sel: `${qs} input.input--lg` }, S.manualDesc)
+  await page.click({ within: 'document', sel: `${qs} .quickstart-modality button`, text: 'Registro' })
+  await page.waitFor(`!!document.querySelector('${qs} .cw-dial-field')`, 3000, 'interval field')
+  const label = await page.eval(`document.querySelector('${qs} .cw-dial-field__head .field-label')?.textContent`)
+  expect(label === 'Intervalo registrado', 'Registro modality shows the logged-interval field', label)
+  const submitText = await page.eval(`document.querySelector('${qs} button.btn-start')?.innerText`)
+  expect(/Registrar/.test(submitText ?? ''), 'primary action becomes Registrar', submitText)
+  await intervalToggle('Manual')
+  await page.waitFor(`document.querySelectorAll('${qs} input[type="datetime-local"]').length === 2`, 3000, 'manual inputs')
+  const q = 15 * 60_000
+  let mS = Math.floor((Date.now() - 30 * 3600_000) / q) * q
+  // Keep both entries (and the dial's +2h shift) inside one civil day: dial values are day-relative.
+  if (Number(wall(mS, S.tz).slice(11, 13)) >= 19) mS -= 8 * 3600_000
+  const mE = mS + 45 * 60_000
+  await page.setValue({ within: 'document', sel: `${qs} input[type="datetime-local"]`, nth: 0 }, wall(mS, S.tz))
+  await page.setValue({ within: 'document', sel: `${qs} input[type="datetime-local"]`, nth: 1 }, wall(mE, S.tz))
+  await sleep(150)
+  const dur = await page.eval(`document.querySelector('${qs} .cw-dial-manual__summary strong')?.textContent`)
+  soft(/45/.test(dur ?? '') && !/h/.test((dur ?? '').replace(/min/g, '')), 'Manual summary shows a 45 min duration', dur)
+  const m = await submitLogged('Manual')
+  expect(
+    m.created?.kind === 'logged' && m.created?.description === S.manualDesc && Date.parse(m.created?.start_time) === mS && Date.parse(m.created?.end_time) === mE,
+    'Manual: entry stored with exact kind/start/end',
+    JSON.stringify({ kind: m.created?.kind, d: m.created?.description, start: m.created?.start_time, end: m.created?.end_time, want: [new Date(mS).toISOString(), new Date(mE).toISOString()] }),
+  )
+  S.manualId = m.created?.id
+  const ms = S.manualId ? (await api('GET', `/entries/${S.manualId}`)).body : null
+  expect(ms && Date.parse(ms.start_time) === mS && Date.parse(ms.end_time) === mE && ms.state === 'completed', 'Manual: GET /entries/:id returns the same completed interval', JSON.stringify(ms && { s: ms.start_time, e: ms.end_time, state: ms.state }))
+  const cleared = await page.waitFor(`document.querySelector('${qs} input.input--lg').value === ''`, 3000).catch(() => false)
+  soft(cleared, 'description clears after Registrar')
+
+  // --- Dial (Reloj visual) -------------------------------------------------
+  await page.type({ within: 'document', sel: `${qs} input.input--lg` }, S.dialDesc)
+  const [s0, e0] = await readManual()
+  await intervalToggle('Reloj visual')
+  await page.waitFor(`document.querySelectorAll('${qs} .cw-dial__handle[role="slider"]').length === 2`, 3000, 'dial handles')
+  const hStart = `${qs} .cw-dial__handle[data-end="start"]`
+  const hEnd = `${qs} .cw-dial__handle[data-end="end"]`
+  const perTurn = await page.eval(`(__qa.all({within:'document', sel:'${qs} [aria-label="Escala del reloj"] button[aria-pressed="true"]'})[0]?.innerText || '').includes('12') ? 720 : 1440`)
+  const v = async (sel) => page.eval(`Number(document.querySelector(${JSON.stringify(sel)})?.getAttribute('aria-valuenow'))`)
+  const [vs0, ve0] = [await v(hStart), await v(hEnd)]
+  // Keyboard: shift the whole window 2 h later (Fin first so Inicio has room), then Inicio +15 min.
+  await page.eval(`document.querySelector(${JSON.stringify(hEnd)}).focus()`)
+  await page.key('PageUp')
+  await page.key('PageUp')
+  await page.eval(`document.querySelector(${JSON.stringify(hStart)}).focus()`)
+  await page.key('PageUp')
+  await page.key('PageUp')
+  for (let i = 0; i < 3; i++) await page.key('ArrowUp', { shift: true })
+  const [vs1, ve1] = [await v(hStart), await v(hEnd)]
+  expect(vs1 - vs0 === 135 && ve1 - ve0 === 120, 'dial keyboard: PageUp ×2 and Shift+↑ ×3 move the handles by exact minutes', `Δstart=${vs1 - vs0} (want 135) Δend=${ve1 - ve0} (want 120)`)
+  // Pointer: drag Fin clockwise by 20 minutes of arc.
+  await page.eval(`document.querySelector(${JSON.stringify(hEnd)}).focus()`)
+  const g = await dialHandleGeom(hEnd)
+  const degPerMin = 360 / perTurn
+  await arcDrag(g.cx, g.cy, g.radius, g.deg, g.deg + 20 * degPerMin)
+  const ve2 = await v(hEnd)
+  const dDrag = ve2 - ve1
+  const gAfter = await dialHandleGeom(hEnd, false)
+  expect(Math.abs(dDrag - 20) <= 5 && dDrag % 5 === 0, 'dial pointer drag moves Fin ≈ +20 min on 5-min steps', `Δ=${dDrag} min (perTurn=${perTurn}, radius=${g.radius.toFixed(0)}px, stage moved ${((gAfter?.svgTop ?? 0) - g.svgTop).toFixed(1)}px)`)
+  const centre = await page.eval(`document.querySelector('${qs} .cw-dial__duration')?.textContent?.replace(/\\s+/g, ' ')`)
+  const wantMin = ve2 - vs1
+  soft(new RegExp(`^${Math.floor(wantMin / 60)}\\s*h\\s*${String(wantMin % 60).padStart(2, '0')}\\s*min$`).test(centre ?? ''), 'dial centre shows the dragged duration', `${centre} vs ${wantMin} min`)
+  // Same draft seen through Manual: the dial wrote real wall times.
+  await intervalToggle('Manual')
+  await page.waitFor(`document.querySelectorAll('${qs} input[type="datetime-local"]').length === 2`, 3000)
+  const [s1, e1] = await readManual()
+  const civil = (x) => Date.parse(`${x}:00Z`)
+  const dS = (civil(s1) - civil(s0)) / 60_000
+  const dE = (civil(e1) - civil(e0)) / 60_000
+  expect(dS === vs1 - vs0 && dE === ve2 - ve0, 'Manual fields mirror the dial edits', `start ${s0}→${s1} (Δ${dS}) end ${e0}→${e1} (Δ${dE})`)
+  await intervalToggle('Reloj visual')
+  await page.waitFor(`!!document.querySelector(${JSON.stringify(hEnd)})`, 3000)
+  const d = await submitLogged('Dial')
+  const okTimes = !!d.created && wall(Date.parse(d.created.start_time), S.tz) === s1 && wall(Date.parse(d.created.end_time), S.tz) === e1
+  expect(okTimes && d.created.kind === 'logged' && d.created.description === S.dialDesc, 'Dial: entry stored with the exact times the dial showed', JSON.stringify({ stored: d.created && [wall(Date.parse(d.created.start_time), S.tz), wall(Date.parse(d.created.end_time), S.tz)], shown: [s1, e1], kind: d.created?.kind }))
+  S.dialId = d.created?.id
+  const ds = S.dialId ? (await api('GET', `/entries/${S.dialId}`)).body : null
+  expect(ds && ds.start_time === d.created.start_time && ds.end_time === d.created.end_time, 'Dial: GET /entries/:id agrees with the create response', JSON.stringify(ds && { s: ds.start_time, e: ds.end_time }))
+  soft((Date.parse(ds?.end_time) - Date.parse(ds?.start_time)) / 60_000 < 60, 'dial entry stays under 60 min (keeps the deep-focus report check meaningful)')
+  // Leave the quick-start in live mode for later flows.
+  await page.click({ within: 'document', sel: `${qs} .quickstart-modality button`, text: 'En vivo' })
 }
 
 async function calBlock(text) {
@@ -880,10 +1129,9 @@ async function calBlock(text) {
 }
 
 async function flowCalendar() {
-  const settings = (await api('GET', '/settings')).body
-  S.tz = settings?.timezone ?? settings?.settings?.timezone ?? 'UTC'
+  S.tz = await settingsTz()
   const browserTz = await page.eval(`Intl.DateTimeFormat().resolvedOptions().timeZone`)
-  expect(S.tz === browserTz, 'new account timezone defaults to the browser timezone', `settings.timezone=${S.tz}; browser=${browserTz} — POST /auth/register body omits "timezone" (RegisterRequest supports it), so the server seeds UTC and every wall-clock time in the UI is shifted`)
+  expect(S.tz === browserTz, 'new account timezone defaults to the browser timezone', `settings.timezone=${S.tz}; browser=${browserTz}`)
   await go('#/calendario')
   await page.waitFor(`!!document.querySelector('.calendar')`, 5000)
 
@@ -899,7 +1147,7 @@ async function flowCalendar() {
     expect(ok && sel === 'true', `calendar mode "${id}" renders`, `aria-selected=${sel}`)
   }
 
-  // Create planned + logged blocks via editor (times relative to now, today)
+  // Create planned + logged blocks via the editor (times relative to now, today), Manual fields.
   const now = Date.now()
   const q = 15 * 60_000
   const base = Math.floor((now - 6 * 3600_000) / q) * q
@@ -917,19 +1165,17 @@ async function flowCalendar() {
     if (kind === 'logged') await page.click({ sel: 'button.cw-chip', text: S.tag })
     await page.click({ sel: '.sheet-foot button', text: 'Listo' })
     await page.waitFor(`document.querySelectorAll('dialog[open]').length === 1`, 3000)
-    await page.click({ sel: '.cw-segments button', text: kind === 'planned' ? 'Planificado' : 'Registrado' })
+    await page.click({ sel: '[aria-label="Tipo de registro"] button', text: kind === 'planned' ? 'Planificado' : 'Registrado' })
+    if (!(await page.eval(`document.querySelectorAll('dialog[open] input[type="datetime-local"]').length === 2`)))
+      await page.click({ sel: '[aria-label="Presentación del intervalo"] button', text: 'Manual' })
+    await page.waitFor(`document.querySelectorAll('dialog[open] input[type="datetime-local"]').length === 2`, 3000, 'manual interval inputs')
     await page.setValue({ sel: 'input[type="datetime-local"]', nth: 0 }, wall(s, S.tz))
     await page.setValue({ sel: 'input[type="datetime-local"]', nth: 1 }, wall(e, S.tz))
     const w = page.waitResponse('POST', /\/api\/v1\/entries$/)
     await page.click({ sel: '.editor-actions button[type="submit"]' })
     const r = await w
     if (r) r.text = await page.body(r.requestId)
-    let created = null
-    try {
-      created = JSON.parse(r?.text ?? 'null')
-    } catch {
-      /* ignore */
-    }
+    const created = parseJson(r?.text)
     expect(r?.status === 201 || r?.status === 200, `POST /entries creates ${kind} block`, `status=${r?.status}`)
     expect(created?.kind === kind && Date.parse(created?.start_time) === s && Date.parse(created?.end_time) === e, `${kind} block persisted with exact kind/start/end`, JSON.stringify({ kind: created?.kind, start: created?.start_time, end: created?.end_time }))
     await page.waitFor(`!document.querySelector('dialog[open]')`, 3000)
@@ -982,46 +1228,10 @@ async function flowCalendar() {
   if (ur) ur.text = await page.body(ur.requestId)
   expect(ur && ur.status < 300, 'PNG attachment upload POST /entries/:id/attachments', `status=${ur?.status}`)
   await sleep(900)
-  if (!(await page.eval(`!!document.querySelector('.shell .topbar')`))) {
-    const errs = consoleErrors.filter((x) => x.flow === flow && x.kind === 'pageerror').map((x) => x.text.split('\n')[0])
-    let keys = '?'
-    try {
-      keys = Object.keys(JSON.parse(ur?.text ?? '{}')).join(',')
-    } catch {
-      /* ignore */
-    }
-    expect(false, 'editor survives a successful attachment upload (no white screen)', `upload 201 body keys {${keys}} — client AttachmentMeta expects "filename" (types.ts) but server sends "name"; ${errs.join(' | ')}; unsaved description/notes edits lost`)
-    const drafts = await page.eval(`localStorage.getItem('cw.drafts.v1')`)
-    soft(!!drafts && drafts.includes('negrita'), 'unsaved notes survive the crash as a local draft', drafts ? 'draft kept in cw.drafts.v1' : 'no draft')
-    await page.reload()
-    await page.waitFor(`!!document.querySelector('.shell .topbar')`, 8000).catch(() => null)
-    // Evidence: the same crash hits the Bitácora for this project
-    const calAlive = await page.eval(`!!document.querySelector('.shell .calendar')`)
-    expect(calAlive, 'calendar still renders after reload (entry with attachment cached)', calAlive ? '' : 'white screen')
-    await go('#/bitacora')
-    await sleep(1200)
-    const jAlive = await page.eval(`!!document.querySelector('.shell .journal')`)
-    expect(jAlive, 'Bitácora (default "Todo" view) renders once any entry has an attachment', jAlive ? '' : 'white screen on open: Journal → AttachmentStrip → Thumb crashes on att.filename.split() (Attachments.tsx Thumb)')
-    S.attShim = true
-    const shim = `(() => { if (window.__qaAttShim) return; window.__qaAttShim = true
-      const fix = (v) => { if (Array.isArray(v)) { v.forEach(fix); return v } if (v && typeof v === 'object') { if (typeof v.name === 'string' && v.filename === undefined && ('mime_type' in v || 'sha256' in v)) v.filename = v.name; for (const k in v) fix(v[k]) } return v }
-      const of = window.fetch
-      window.fetch = async (...a) => { const r = await of(...a); const url = String(a[0] && a[0].url ? a[0].url : a[0]); if (!/\\/api\\/v1\\//.test(url) || !(r.headers.get('content-type') || '').includes('json')) return r; const j = await r.clone().json().catch(() => undefined); if (j === undefined) return r; return new Response(JSON.stringify(fix(j)), { status: r.status, statusText: r.statusText, headers: { 'Content-Type': 'application/json' } }) }
-      const open = XMLHttpRequest.prototype.open
-      XMLHttpRequest.prototype.open = function (m, u, ...rest) { this.__qaApi = /\\/api\\/v1\\//.test(String(u)); return open.call(this, m, u, ...rest) }
-      const d = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'responseText')
-      Object.defineProperty(XMLHttpRequest.prototype, 'responseText', { configurable: true, get() { const t = d.get.call(this); if (!this.__qaApi || !t) return t; try { return JSON.stringify(fix(JSON.parse(t))) } catch { return t } } })
-    })()`
-    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: shim })
-    await page.eval(`localStorage.removeItem('cw.cache.v1')`)
-    await page.reload()
-    await page.waitFor(`!!document.querySelector('.shell .topbar')`, 8000)
-    rec('INFO', 'WORKAROUND ACTIVE', 'injected a test-only fetch/XHR shim copying attachment "name" → "filename" so the remaining flows can run')
-    await go('#/calendario')
-    await page.click({ within: 'document', sel: '#cal-tab-week' })
-    await openBlockEditor(S.logged)
-    await editTexts()
-  }
+  const survived = await page.eval(`!!document.querySelector('.shell .topbar') && !!document.querySelector('dialog[open] form.editor')`)
+  expect(survived, 'editor survives a successful attachment upload (no white screen / error boundary)', survived ? '' : consoleErrors.filter((x) => x.flow === flow && x.kind === 'pageerror').map((x) => x.text.split('\n')[0]).join(' | '))
+  const kept = await page.eval(`({ d: document.querySelector('dialog[open] input[placeholder="¿En qué trabajaste?"]')?.value, n: document.querySelector('dialog[open] textarea')?.value })`)
+  expect(kept.d === S.loggedEdited && kept.n === S.notes, 'unsaved description and notes survive the upload re-render', JSON.stringify(kept))
   await page.waitFor(`__qa.all({sel:'.att-item:not(.att-item--upload) .att-name', text:'qa-attachment.png'}).length === 1`, 8000, 'attachment row')
   const thumb = await page.waitFor(`(() => { const i = document.querySelector('dialog[open] .att-thumb-img'); return i && i.complete && i.naturalWidth > 0 && i.naturalWidth })()`, 5000).catch(() => 0)
   expect(thumb === 24, 'attachment thumbnail renders real PNG pixels', `naturalWidth=${thumb}`)
@@ -1050,7 +1260,7 @@ async function flowCalendar() {
   await page.click({ sel: '.editor-actions button', text: 'Cancelar' })
   await page.waitFor(`!document.querySelector('dialog[open]')`, 3000)
 
-  // Pointer drag (move +1h at 64 px/h)
+  // Pointer drag (move +1h at the selected px/h)
   const zoom = await page.eval(`Number(document.querySelector('.cal-opts [aria-pressed="true"][aria-label$="por hora"]')?.getAttribute('aria-label')?.split(' ')[0] || 64)`)
   blk = await calBlock(S.loggedEdited)
   c = await page.center(blk)
@@ -1070,6 +1280,7 @@ async function flowCalendar() {
   expect(dS === 60 && dE === 60, 'drag moved block by exactly +60 min (duration preserved)', `Δstart=${dS}m Δend=${dE}m`)
   const dlg = await page.eval(`!!document.querySelector('dialog[open]')`)
   soft(!dlg, 'drag does not also open the editor', `dialogOpen=${dlg}`)
+  if (dlg) await closeTopDialog()
 
   // Pointer resize bottom edge +30 min
   blk = await calBlock(S.loggedEdited)
@@ -1088,6 +1299,7 @@ async function flowCalendar() {
   const rE = (Date.parse(afterR.end_time) - Date.parse(afterE.end_time)) / 60_000
   expect(rS === 0 && rE === 30, 'resize extended end by +30 min, start unchanged', `Δstart=${rS}m Δend=${rE}m; handle height=${h.hh}px`)
   soft(h.hh >= 6, 'resize handle has a grabbable height (>= 6px)', `${h.hh}px`)
+  if (await page.eval(`!!document.querySelector('dialog[open]')`)) await closeTopDialog()
 
   // Keyboard move of planned block: Space, ↓, ↓, Enter (+30 min)
   const pBefore = (await api('GET', `/entries/${S.planId}`)).body
@@ -1141,45 +1353,44 @@ async function flowCalendar() {
   expect(n1 === n0 && !dlgOpen, 'Escape cancels keyboard grab with no PATCH', `patches ${n0}→${n1}`)
 }
 
+/** Picks the Bitácora project scope through its picker sheet ('Todo' for null). */
+async function journalScope(name) {
+  await page.click({ within: 'document', sel: '.journal-project-btn' })
+  await page.waitFor(`!!document.querySelector('dialog[open] .journal-pick')`, 3000, 'journal project picker')
+  await page.click({ sel: '.journal-pick button.pick-row', text: name })
+  await page.waitFor(`!document.querySelector('dialog[open]')`, 3000, 'picker closes')
+}
+
 async function flowJournal() {
   await go('#/bitacora')
   await page.waitFor(`!!document.querySelector('.journal')`, 5000)
   // Default "Todo" view (client-side, last 30 days)
+  const scope = await page.eval(`document.querySelector('.journal-project-name')?.textContent`)
+  expect(scope === 'Todo', 'Bitácora opens on the "Todo" scope', scope)
   const todo = await page.waitFor(`__qa.all({within:'document', sel:'.journal-entry', text:${JSON.stringify(S.loggedEdited)}}).length > 0`, 5000).catch(() => false)
   expect(todo, 'Bitácora "Todo" view lists the edited entry')
   const todoInfo = await page.eval(`(() => { const li = __qa.all({within:'document', sel:'.journal-entry', text:${JSON.stringify(S.loggedEdited)}})[0]; return li && { strong: li.querySelector('.markdown strong')?.textContent, att: [...li.querySelectorAll('.att-name')].map(e => e.textContent) } })()`)
   expect(todoInfo?.strong === 'negrita' && todoInfo?.att?.includes('qa-attachment.png'), '"Todo" view renders notes Markdown + attachment', JSON.stringify(todoInfo))
 
-  let w = page.waitResponse('GET', /\/projects\/[^/]+\/journal$/)
-  await page.click({ within: 'document', sel: '.journal-projects button.cw-chip', text: S.project })
+  let w = page.waitResponse('GET', /\/projects\/[^/]+\/journal(\?|$)/)
+  await journalScope(S.project)
   let r = await w
   if (r) r.text = await page.body(r.requestId)
-  expect(r?.status === 200, 'project filter → GET /projects/:id/journal 200', `status=${r?.status}`)
+  expect(r?.status === 200, 'project scope → GET /projects/:id/journal 200', `status=${r?.status}`)
+  const tabs = await page.eval(`[...document.querySelectorAll('.journal-tabs [role="tab"]')].map(t => t.id + ':' + t.getAttribute('aria-selected'))`)
+  expect(tabs.join(',') === 'journal-tab-entries:true,journal-tab-files:false', 'project scope shows Entradas/Archivos tabs, Entradas selected', tabs.join(','))
   const shown = await page.waitFor(`__qa.all({within:'document', sel:'.journal-entry-title', text:${JSON.stringify(S.loggedEdited)}}).length > 0`, 3000).catch(() => false)
   if (!shown) {
-    let shape = '?'
-    try {
-      const j = JSON.parse(r?.text ?? '{}')
-      shape = `top-level keys {${Object.keys(j).join(',')}}; days=${j.days?.length}; entries in days=${(j.days ?? []).reduce((a, d) => a + (d.entries?.length ?? 0), 0)}`
-    } catch {
-      /* ignore */
-    }
+    const j = parseJson(r?.text) ?? {}
+    const shape = `top-level keys {${Object.keys(j).join(',')}}; days=${j.days?.length}`
     const empty = await page.eval(`document.querySelector('.journal .empty-state')?.innerText`)
-    const badge = await page.eval(`__qa.all({within:'document', sel:'button[role="tab"]', text:'Archivos'})[0]?.querySelector('.count-badge')?.textContent`)
-    expect(false, 'project Bitácora lists the project entries', `server ProjectJournal ${shape}, but api.ts projects.journal() reads top-level "entries"/"attachments" → UI shows "${(empty ?? '').replace(/\n/g, ' ')}" and Archivos badge=${badge}`)
-    S.journalShim = true
-    const shim = `(() => { if (window.__qaJShim) return; window.__qaJShim = true; const of = window.fetch; window.fetch = async (...a) => { const r = await of(...a); const url = String(a[0] && a[0].url ? a[0].url : a[0]); if (!/\\/api\\/v1\\/projects\\/[^/?]+\\/journal/.test(url) || !r.ok) return r; const j = await r.clone().json().catch(() => null); if (!j || !Array.isArray(j.days) || j.entries) return r; const entries = j.days.flatMap(d => d.entries || []); const attachments = entries.flatMap(e => (e.attachments || []).map(x => ({ ...x, entry_id: x.entry_id || e.id }))); return new Response(JSON.stringify({ ...j, entries, attachments }), { status: r.status, headers: { 'Content-Type': 'application/json' } }) } })()`
-    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: shim })
-    await page.reload()
-    await page.waitFor(`!!document.querySelector('.journal')`, 8000)
-    rec('INFO', 'WORKAROUND ACTIVE', 'injected a test-only shim flattening ProjectJournal.days[].entries → entries/attachments so the Bitácora project view can be exercised')
-    const sel = await page.eval(`__qa.all({within:'document', sel:'.journal-projects button.cw-chip', text:${JSON.stringify(S.project)}})[0]?.getAttribute('aria-pressed')`)
-    if (sel !== 'true') await page.click({ within: 'document', sel: '.journal-projects button.cw-chip', text: S.project })
-    await page.waitFor(`__qa.all({within:'document', sel:'.journal-entry-title', text:${JSON.stringify(S.loggedEdited)}}).length > 0`, 5000, 'journal entry (shimmed)')
+    expect(false, 'project Bitácora lists the project entries', `server ProjectJournal ${shape} → UI shows "${(empty ?? '').replace(/\n/g, ' ')}"`)
+    throw new Error('project journal empty; remaining journal checks skipped')
   }
+  expect(true, 'project Bitácora lists the project entries')
   const info = await page.eval(`(() => {
     const li = __qa.all({within:'document', sel:'.journal-entry', text:${JSON.stringify(S.loggedEdited)}})[0]
-    return li && { strong: li.querySelector('.markdown strong')?.textContent, link: li.querySelector('.markdown a')?.href, att: [...li.querySelectorAll('.att-name')].map(e => e.textContent), tags: li.querySelector('.tag-pill')?.textContent, project: li.querySelector('.project-label')?.textContent, quitar: !!li.querySelector('.att-meta .text-btn') }
+    return li && { strong: li.querySelector('.markdown strong')?.textContent, link: li.querySelector('.markdown a')?.href, att: [...li.querySelectorAll('.att-name')].map(e => e.textContent), tags: [...li.querySelectorAll('.chip-row .tag-pill')].map(e => e.textContent).join(' '), project: li.querySelector('.project-label')?.textContent, quitar: !!li.querySelector('.att-meta .text-btn') }
   })()`)
   expect(info?.strong === 'negrita', 'journal renders Markdown notes', JSON.stringify(info))
   expect(info?.att?.includes('qa-attachment.png'), 'journal shows the uploaded attachment')
@@ -1190,26 +1401,38 @@ async function flowJournal() {
   const plannedShown = others.includes(S.plan)
   soft(plannedShown, 'planned block appears in project journal (UI has a Planificado pill for it)', plannedShown ? '' : 'server JournalQuery.include_planned defaults to false and the client never sends it, so the "Planificado" pill in Journal.tsx is unreachable in project view')
 
-  // task filter
-  const hasTaskSel = await page.eval(`!!__qa.all({within:'document', sel:'.filter-bar select'}).find(s => [...s.options].some(o => o.textContent === ${JSON.stringify(S.task)}))`)
-  if (hasTaskSel) {
-    const sel = await page.mark({ within: 'document', sel: '.filter-bar select', nth: 0 })
-    await page.eval(`(() => { const s = document.querySelector('[data-qa="${sel}"]'); __qa.setValue(s, [...s.options].find(o => o.textContent === ${JSON.stringify(S.task)}).value) })()`)
-    await sleep(200)
+  // Task filter (Filtros sheet)
+  await page.click({ within: 'document', sel: '.journal-filters-btn' })
+  await page.waitFor(`!!document.querySelector('dialog[open] .form-stack select')`, 3000, 'filters sheet')
+  const taskSel = await page.eval(`(() => { const s = [...document.querySelectorAll('dialog[open] select')].find(s => [...s.options].some(o => o.textContent === ${JSON.stringify(S.task)})); if (!s) return null; s.dataset.qa = 'task-filter'; return 'task-filter' })()`)
+  expect(!!taskSel, 'Filtros sheet offers the project task', taskSel)
+  if (taskSel) {
+    await page.eval(`(() => { const s = document.querySelector('[data-qa="task-filter"]'); __qa.setValue(s, [...s.options].find(o => o.textContent === ${JSON.stringify(S.task)}).value) })()`)
+    await page.click({ sel: '.sheet-foot button', text: 'Ver' })
+    await page.waitFor(`!document.querySelector('dialog[open]')`, 3000)
     const t = await page.texts({ within: 'document', sel: '.journal-entry-title' })
     expect(t.includes(S.loggedEdited) && t.includes(S.quickDesc) && !t.includes(S.timer1), 'task filter keeps only entries of that task (logged block + quick-activity timer), drops project-only timer', t.join(' | '))
-    await page.eval(`__qa.setValue(document.querySelector('[data-qa="${sel}"]'), '')`)
+    const badge = await page.eval(`document.querySelector('.journal-filters-btn .count-badge')?.textContent`)
+    soft(badge === '1', 'Filtros button shows 1 active filter', badge)
+    await page.click({ within: 'document', sel: '.journal-filters-btn' })
+    await page.click({ sel: '.sheet-foot button', text: 'Limpiar' })
+    await page.click({ sel: '.sheet-foot button', text: 'Ver' })
+    await page.waitFor(`!document.querySelector('dialog[open]')`, 3000)
+    const t2 = await page.texts({ within: 'document', sel: '.journal-entry-title' })
+    expect(t2.includes(S.timer1), 'Limpiar removes the task filter', t2.join(' | '))
   }
 
   // Files tab + viewer
-  await page.click({ within: 'document', sel: 'button[role="tab"]', text: 'Archivos' })
-  await page.waitFor(`document.querySelectorAll('.files-grid .file-card').length > 0`, 5000, 'files grid')
-  const badge = await page.eval(`__qa.all({within:'document', sel:'button[role="tab"]', text:'Archivos'})[0]?.querySelector('.count-badge')?.textContent`)
+  await page.click({ within: 'document', sel: '#journal-tab-files' })
+  await page.waitFor(`document.querySelectorAll('.file-rows .file-row').length > 0`, 5000, 'files list')
+  const sel = await page.eval(`document.querySelector('#journal-tab-files').getAttribute('aria-selected')`)
+  expect(sel === 'true', 'Archivos tab selected', sel)
+  const badge = await page.eval(`document.querySelector('#journal-tab-files .count-badge')?.textContent`)
   expect(badge === '1', 'Archivos tab badge counts 1 file', badge)
-  const card = await page.eval(`document.querySelector('.files-grid .file-card')?.innerText`)
-  soft(card?.includes(S.loggedEdited), 'file card links back to its entry description', card?.replace(/\n/g, ' '))
+  const card = await page.eval(`document.querySelector('.file-rows .file-row')?.innerText`)
+  soft(card?.includes(S.loggedEdited), 'file row links back to its entry description', card?.replace(/\n/g, ' '))
   const dl = page.waitResponse('GET', /\/attachments\/[^/]+\/content$/, 3000)
-  await page.click({ within: 'document', sel: '.files-grid .file-card' })
+  await page.click({ within: 'document', sel: '.file-rows .file-row' })
   await dl
   const img = await page.waitFor(`(() => { const i = document.querySelector('dialog[open].viewer img'); return i && i.complete && i.naturalWidth })()`, 5000).catch(() => 0)
   expect(img === 24, 'attachment preview viewer opens and shows the PNG', `naturalWidth=${img}`)
@@ -1221,6 +1444,12 @@ async function flowJournal() {
   soft(d?.state === 'completed', 'viewer Descargar downloads qa-attachment.png', JSON.stringify(d && { name: d.name, state: d.state }))
   await page.click({ sel: '.sheet-head button[aria-label="Cerrar"]' })
   await page.waitFor(`!document.querySelector('dialog[open]')`, 3000)
+  // keyboard between tabs
+  await page.eval(`document.querySelector('#journal-tab-files').focus()`)
+  await page.key('ArrowLeft')
+  const back = await page.eval(`document.querySelector('#journal-tab-entries').getAttribute('aria-selected') === 'true' && document.activeElement?.id`)
+  soft(back === 'journal-tab-entries', 'ArrowLeft moves to Entradas tab', String(back))
+  await journalScope('Todo')
 }
 
 async function flowGoals() {
@@ -1231,13 +1460,15 @@ async function flowGoals() {
   await page.type({ sel: 'input[placeholder="Ej.: Escritura profunda"]' }, 'Meta semanal QA')
   const weekly = await page.eval(`__qa.all({sel:'.cw-segments button', text:'Semanal'})[0]?.getAttribute('aria-pressed')`)
   expect(weekly === 'true', 'Semanal is the default period', weekly)
-  await page.setValue({ sel: 'input[type="number"]', nth: 0 }, '3')
-  await page.setValue({ sel: 'input[type="number"]', nth: 1 }, '0')
+  await page.click({ sel: '[aria-label="Presentación de la meta"] button', text: 'Manual' })
+  await page.waitFor(`document.querySelectorAll('dialog[open] .cw-dial-manual input[type="number"]').length === 2`, 3000, 'goal manual fields')
+  await page.setValue({ sel: '.cw-dial-manual input[type="number"]', nth: 0 }, '3')
+  await page.setValue({ sel: '.cw-dial-manual input[type="number"]', nth: 1 }, '0')
   await page.setValue({ sel: 'select', nth: 0 }, 'project')
   await page.selectByText({ sel: 'select', nth: 1 }, S.project)
-  const w = page.waitResponse('POST', /\/api\/v1\/goals$/)
+  let w = page.waitResponse('POST', /\/api\/v1\/goals$/)
   await page.click({ sel: '.sheet-foot button', text: 'Guardar' })
-  const r = await w
+  let r = await w
   if (r) r.text = await page.body(r.requestId)
   expect(r?.status < 300, 'POST /goals creates weekly project goal', `status=${r?.status} ${r?.status >= 300 ? r?.text : ''}`)
   await page.waitFor(`!!document.querySelector('.goal-hero .ring-pct')`, 6000, 'goal hero with ring')
@@ -1256,7 +1487,7 @@ async function flowGoals() {
     const h = document.querySelector('.goal-hero')
     const fill = h.querySelector('.ring-fill'); const r = Number(fill.getAttribute('r'))
     const dash = Number(fill.getAttribute('stroke-dasharray').split(' ')[0])
-    return { pct: h.querySelector('.ring-pct')?.textContent, actual: h.querySelector('.goal-actual')?.textContent, numbers: h.querySelector('.goal-numbers')?.innerText, pacing: h.querySelector('.pacing-pill')?.innerText, tone: h.querySelector('.pacing-pill')?.dataset.tone, streaks: [...h.querySelectorAll('.streaks strong')].map(s => s.textContent), ringRatio: dash / (2 * Math.PI * r), scope: h.querySelector('.goal-hero-body > p.muted')?.textContent }
+    return { pct: h.querySelector('.ring-pct')?.textContent, actual: h.querySelector('.goal-actual')?.textContent, numbers: h.querySelector('.goal-numbers')?.innerText, pacing: h.querySelector('.pacing-pill')?.innerText, tone: h.querySelector('.pacing-pill')?.dataset.tone, streaks: [...h.querySelectorAll('.streaks strong')].map(s => s.textContent), ringRatio: dash / (2 * Math.PI * r), scope: h.querySelector('.goal-hero-scope')?.textContent }
   })()`)
   rec('INFO', 'goal hero UI', JSON.stringify(ui))
   const pct = Math.round(Math.min(1, prog?.progress_ratio ?? 0) * 100)
@@ -1266,19 +1497,80 @@ async function flowGoals() {
   expect(ui.pacing?.includes(PACE[prog?.pacing_status]), 'pacing pill matches API pacing_status', `${ui.pacing} vs ${prog?.pacing_status}`)
   expect(ui.streaks[0] === String(prog?.current_streak) && ui.streaks[1] === String(prog?.best_streak), 'streak numbers match API', ui.streaks.join('/'))
   expect(ui.scope?.includes(S.project), 'goal scope label names the project', ui.scope)
-  // sanity check the pacing math: expected_seconds should be within [0,target]
   soft(prog && prog.expected_seconds >= 0 && prog.expected_seconds <= prog.target_seconds, 'expected_seconds within [0, target]', `${prog?.expected_seconds}`)
+
+  // Second goal set entirely through the circular dial (pointer drag + keyboard).
+  await page.click({ within: 'document', sel: '.page-head button', text: 'Nuevo objetivo' })
+  await page.waitFor(`!!document.querySelector('dialog[open]')`, 3000)
+  await page.type({ sel: 'input[placeholder="Ej.: Escritura profunda"]' }, S.dialGoal)
+  await page.click({ sel: '[aria-label="Presentación de la meta"] button', text: 'Dial visual' })
+  const handle = 'dialog[open] .cw-dial__handle[aria-label="Meta"]'
+  await page.waitFor(`!!document.querySelector('${handle}')`, 3000, 'goal dial handle')
+  const gv = () => page.eval(`Number(document.querySelector('${handle}').getAttribute('aria-valuenow'))`)
+  await page.eval(`document.querySelector('${handle}').focus()`)
+  await page.key('Home')
+  const v0 = await gv()
+  expect(v0 === 0, 'goal dial: Home sets 0', `${v0}`)
+  const zeroErr = await page.eval(`!!document.querySelector('dialog[open] .cw-dial-issue[data-level="error"]')`)
+  soft(zeroErr, 'goal dial flags a zero target as an error')
+  const g = await dialHandleGeom(handle)
+  await arcDrag(g.cx, g.cy, g.radius, g.deg, g.deg + 90, 16)
+  const v1 = await gv()
+  const g1 = await dialHandleGeom(handle, false)
+  expect(v1 === 9000, 'goal dial: quarter-turn drag = 2 h 30 min (10 h per lap)', `${v1}s from ${g.deg.toFixed(1)}° → handle now at ${g1?.deg.toFixed(1)}°; stage moved ${((g1?.svgTop ?? 0) - g.svgTop).toFixed(1)}px during the drag`)
+  await page.eval(`document.querySelector('${handle}').focus()`)
+  await page.key('PageUp')
+  await page.key('ArrowUp', { shift: true })
+  const v2 = await gv()
+  expect(v2 === v1 + 3600 + 300, 'goal dial: PageUp +1 h and Shift+↑ +5 min', `${v1} → ${v2}`)
+  const centre = await page.eval(`document.querySelector('dialog[open] .cw-dial__duration')?.textContent?.replace(/\\s+/g, ' ')`)
+  const hh = Math.floor(v2 / 3600)
+  const mm = Math.round((v2 % 3600) / 60)
+  soft(new RegExp(`^${hh}\\s*h\\s*${String(mm).padStart(2, '0')}\\s*min$`).test(centre ?? ''), 'goal dial centre shows the value', `${centre} vs ${hh}h${mm}`)
+  w = page.waitResponse('POST', /\/api\/v1\/goals$/)
+  await page.click({ sel: '.sheet-foot button', text: 'Guardar' })
+  r = await w
+  if (r) r.text = await page.body(r.requestId)
+  const sent = parseJson(r?.postData)
+  expect(r?.status < 300 && sent?.target_seconds === v2, 'dial goal POST /goals sends the dial value', `status=${r?.status} target_seconds=${sent?.target_seconds} dial=${v2}`)
+  await page.waitFor(`!document.querySelector('dialog[open]')`, 3000)
+  const goals = list((await api('GET', '/goals')).body, 'goals')
+  const dg = goals.find((x) => x.name === S.dialGoal)
+  S.dialGoalId = dg?.id
+  expect(dg?.target_seconds === v2 && dg?.period === 'weekly' && dg?.scope?.type === 'all', 'dial goal persisted with the dial target', JSON.stringify(dg && { t: dg.target_seconds, period: dg.period, scope: dg.scope }))
+  const cardShown = await page.waitFor(`__qa.all({within:'document', sel:'.goal-card', text:${JSON.stringify(S.dialGoal)}}).length === 1`, 4000).catch(() => false)
+  expect(cardShown, 'dial goal appears as a goal card next to the hero')
+  // Re-open: the dial shows the stored value.
+  await page.click({ within: 'document', sel: `.goal-card button[aria-label="Editar ${S.dialGoal}"]` })
+  await page.waitFor(`!!document.querySelector('${handle}')`, 3000)
+  const reopened = await gv()
+  expect(reopened === v2, 'editing the goal shows the stored value on the dial', `${reopened}`)
+  await page.click({ sel: '.sheet-head button[aria-label="Cerrar"]' })
+  await page.waitFor(`!document.querySelector('dialog[open]')`, 3000)
+}
+
+/** Desktop report filters live in an inline drawer: open, pick, Aplicar. */
+async function reportFilters(pick) {
+  if (!(await page.eval(`!!document.querySelector('#report-filter-drawer')`))) await page.click({ within: 'document', sel: '.report-bar-actions button', text: 'Filtros' })
+  await page.waitFor(`!!document.querySelector('#report-filter-drawer')`, 3000, 'filter drawer')
+  for (const p of pick) await page.click({ within: '#report-filter-drawer', sel: '.report-filter-panel button', text: p })
+  await page.click({ within: '#report-filter-drawer', sel: '.report-drawer-foot button', text: 'Aplicar' })
+  await page.waitFor(`!document.querySelector('#report-filter-drawer')`, 3000, 'drawer closes on Aplicar')
+  await sleep(200)
 }
 
 async function flowReports() {
   await go('#/reportes')
   await page.waitFor(`!!document.querySelector('.reports .kpis')`, 5000)
-  await page.click({ within: 'document', sel: '.report-filters button', text: 'Últimos 7 días' })
-  const p7 = await page.eval(`__qa.all({within:'document', sel:'.report-filters button', text:'Últimos 7 días'})[0].getAttribute('aria-pressed')`)
+  await page.click({ within: 'document', sel: '.report-bar-actions button', text: 'Filtros' })
+  await page.click({ within: '#report-filter-drawer', sel: '.report-filter-panel button', text: 'Últimos 7 días' })
+  const p7 = await page.eval(`__qa.all({within:'#report-filter-drawer', sel:'.report-filter-panel button', text:'Últimos 7 días'})[0].getAttribute('aria-pressed')`)
   expect(p7 === 'true', 'range preset "Últimos 7 días" selectable', p7)
-  await page.click({ within: 'document', sel: '.report-filters button', text: 'Esta semana' })
-  await page.click({ within: 'document', sel: '.report-filters button', text: '60 min' })
-  await sleep(200)
+  const notYet = await page.eval(`document.querySelector('.report-summary strong')?.textContent`)
+  soft(notYet === 'Esta semana', 'filter draft is not applied before Aplicar', notYet)
+  await reportFilters(['Esta semana', '60m'])
+  const summary = await page.eval(`document.querySelector('.report-summary')?.innerText.replace(/\\s+/g, ' ')`)
+  expect(/Esta semana/.test(summary ?? '') && /Enfoque ≥ 60 min/.test(summary ?? ''), 'applied filters show in the summary bar', summary)
   const kpis = await page.eval(`[...document.querySelectorAll('.kpi')].map(k => ({ label: k.querySelector('.kpi-label')?.innerText.trim(), value: k.querySelector('.kpi-value')?.innerText.trim(), sub: k.querySelector('.kpi-sub')?.innerText.trim() }))`)
   rec('INFO', 'KPI cards @60min', JSON.stringify(kpis))
   expect(kpis.length === 5, '5 KPI cards render', `${kpis.length}`)
@@ -1286,22 +1578,22 @@ async function flowReports() {
   expect(/1 sesión de 60 min/.test(focus?.sub ?? ''), 'deep-focus @60 min counts the 2h block as 1 session', focus?.sub)
   const plan = kpis.find((k) => /Plan vs real/.test(k.label ?? ''))
   soft(plan && plan.value !== 'Sin plan', 'Plan vs real KPI computes adherence', plan?.value)
-  await page.click({ within: 'document', sel: '.report-filters button', text: '25 min' })
-  await sleep(200)
+  await reportFilters(['25m'])
   const focus25 = await page.eval(`[...document.querySelectorAll('.kpi')].find(k => /Enfoque profundo/.test(k.innerText))?.querySelector('.kpi-sub')?.innerText`)
   rec('INFO', 'deep-focus @25 min', focus25)
+  expect(/de 25 min/.test(focus25 ?? ''), 'focus threshold 25 min applied', focus25)
 
   // server analytics vs client KPI
   const tz = S.tz
-  const wk = await page.eval(`document.querySelector('.reports .page-sub')?.textContent`)
+  const wk = await page.eval(`document.querySelector('.report-summary-dates')?.textContent`)
   const totalTxt = kpis.find((k) => /Total registrado/.test(k.label ?? ''))?.value
   const [wkFrom, wkTo] = (wk ?? '').match(/\d{4}-\d{2}-\d{2}|\d{2}\/\d{2}\/\d{4}/g) ?? []
   const iso = (d) => (d && d.includes('/') ? d.split('/').reverse().join('-') : d)
   const saBad = await api('GET', `/reports/analytics?from=${encodeURIComponent(new Date(Date.now() - 86400_000).toISOString())}&to=${encodeURIComponent(new Date().toISOString())}&tz=${encodeURIComponent(tz)}&focus_threshold_mins=60`)
-  rec('INFO', 'server /reports/analytics with the client\'s ISO-datetime params', `status=${saBad.status} ${JSON.stringify(saBad.body)}`)
+  rec('INFO', "server /reports/analytics with ISO-datetime params", `status=${saBad.status} ${JSON.stringify(saBad.body)}`)
   const sa = await api('GET', `/reports/analytics?from=${iso(wkFrom)}&to=${iso(wkTo)}&deep_work_threshold_seconds=3600`)
   rec('INFO', 'server /reports/analytics (YYYY-MM-DD week)', `status=${sa.status} total_logged=${sa.body?.total_logged_seconds}s planned=${sa.body?.total_planned_seconds}s adherence=${sa.body?.planned_adherence_ratio} entries=${sa.body?.entry_count} focus=${JSON.stringify(sa.body?.focus)}; UI total=${totalTxt} (${wk})`)
-  expect(sa.status === 200, 'GET /reports/analytics?from=YYYY-MM-DD 200', `${sa.status}`)
+  expect(sa.status === 200, 'GET /reports/analytics?from=YYYY-MM-DD 200', `${sa.status} (${wk})`)
   const uiTotalH = Number((totalTxt ?? '').match(/(\d+) h/)?.[1] ?? 0) + Number((totalTxt ?? '').match(/(\d+) min/)?.[1] ?? 0) / 60
   soft(sa.status === 200 && Math.abs(sa.body.total_logged_seconds / 3600 - uiTotalH) < 0.05, 'client-computed "Total registrado" agrees with server analytics', `server=${(sa.body?.total_logged_seconds / 3600).toFixed(3)} h UI=${totalTxt}`)
   const csvOk = await api('GET', `/reports/export.csv?from=${iso(wkFrom)}&to=${iso(wkTo)}`)
@@ -1326,9 +1618,26 @@ async function flowReports() {
   const exp = await page.eval(`__qa.all({within:'document', sel:'button.breakdown-row', text:${JSON.stringify(S.project)}})[0].getAttribute('aria-expanded')`)
   expect(exp === 'true', 'drill-down row aria-expanded=true', exp)
 
+  // Project filter chip narrows the report
+  await page.click({ within: 'document', sel: '.report-bar-actions button', text: 'Filtros' })
+  await page.click({ within: '#report-filter-drawer', sel: 'button.cw-chip', text: S.project })
+  await page.click({ within: '#report-filter-drawer', sel: '.report-drawer-foot button', text: 'Aplicar' })
+  await sleep(250)
+  const filtered = await page.eval(`({ badge: document.querySelector('.report-bar-actions .count-badge')?.textContent, rows: [...document.querySelectorAll('.breakdown button.breakdown-row .breakdown-name')].map(e => e.textContent) })`)
+  expect(filtered.badge === '1' && filtered.rows.length === 1 && filtered.rows[0] === S.project, 'project filter leaves only that project in the breakdown', JSON.stringify(filtered))
+  await page.click({ within: 'document', sel: '.report-bar-actions button', text: 'Filtros' })
+  await page.click({ within: '#report-filter-drawer', sel: 'button.cw-chip', text: S.project })
+  await page.click({ within: '#report-filter-drawer', sel: '.report-drawer-foot button', text: 'Aplicar' })
+  await sleep(250)
+
+  const exportPick = async (label) => {
+    await page.click({ within: 'document', sel: '.report-export-btn' })
+    await page.waitFor(`!!document.querySelector('.report-export-menu')`, 3000, 'export menu')
+    await page.click({ within: '.report-export-menu', sel: 'button[role="menuitem"]', text: label })
+  }
   const t0 = Date.now()
   const w = page.waitResponse('GET', /\/reports\/export\.csv/)
-  await page.click({ within: 'document', sel: '.reports .page-head button', text: 'CSV' })
+  await exportPick('CSV')
   const r = await w
   expect(r?.status === 200, 'CSV export GET /api/v1/reports/export.csv → 200', `status=${r?.status} ${r?.url.replace(BASE, '').slice(0, 160)}`)
   const d = await waitDownload(t0, (x) => /\.csv$/.test(x.name ?? ''), 8000)
@@ -1339,24 +1648,23 @@ async function flowReports() {
     expect(lines.length >= 3 && csv.includes(S.loggedEdited), 'CSV download contains the logged entry', `${d.name}, ${lines.length} lines${r?.status !== 200 ? ' — produced by the silent client-side fallback, not the server export' : ''}`)
   } else expect(false, 'CSV file download completes', JSON.stringify(d))
   const t1 = Date.now()
-  await page.click({ within: 'document', sel: '.reports .page-head button', text: 'JSON' })
+  await exportPick('JSON')
   const dj = await waitDownload(t1, (x) => /\.json$/.test(x.name ?? ''), 5000)
   soft(dj?.state === 'completed', 'JSON report download completes', JSON.stringify(dj && { name: dj.name, state: dj.state }))
 }
 
 async function flowWear() {
-  const w = page.waitResponse('POST', /\/auth\/wear-pair\/create$/)
-  await page.click({ within: 'document', sel: 'button[aria-label="Vincular reloj Wear OS"]' })
-  const r = await w
-  if (r) r.text = await page.body(r.requestId)
+  const open = async () => {
+    const w = page.waitResponse('POST', /\/auth\/wear-pair\/create$/)
+    await page.click({ within: 'document', sel: '.topbar button[aria-label="Vincular reloj Wear OS"]' })
+    const r = await w
+    if (r) r.text = await page.body(r.requestId)
+    return r
+  }
+  const r = await open()
   expect(r?.status === 200 || r?.status === 201, 'POST /auth/wear-pair/create succeeds', `status=${r?.status}`)
   const code = await page.waitFor(`(() => { const o = document.querySelector('dialog[open] .pair-code'); return o && /^\\d{3} \\d{3}$/.test(o.textContent) && o.textContent })()`, 5000).catch(() => null)
-  let apiCode = null
-  try {
-    apiCode = JSON.parse(r?.text ?? 'null')?.code
-  } catch {
-    /* ignore */
-  }
+  const apiCode = parseJson(r?.text)?.code ?? null
   expect(!!code && code.replace(' ', '') === apiCode, 'dialog shows the real 6-digit code (grouped 3+3)', `${code} vs api ${apiCode ? apiCode.replace(/\d/g, '•') : null}`)
   const t1 = await page.eval(`document.querySelector('dialog[open] .pair-expiry .cw-timer')?.textContent`)
   await sleep(2200)
@@ -1364,17 +1672,16 @@ async function flowWear() {
   expect(!!t1 && !!t2 && t1 !== t2, 'expiry countdown ticks', `${t1} → ${t2}`)
   const aria = await page.eval(`document.querySelector('dialog[open] .pair-code')?.getAttribute('aria-label')`)
   soft(/^Código \d( \d){5}$/.test(aria ?? ''), 'code has spelled-out aria-label for screen readers')
-  const w2 = page.waitResponse('POST', /\/auth\/wear-pair\/create$/)
-  await page.click({ sel: '.sheet-foot button', text: 'Generar otro código' })
-  const r2 = await w2
-  if (r2) r2.text = await page.body(r2.requestId)
-  let code2 = null
-  try {
-    code2 = JSON.parse(r2?.text ?? 'null')?.code
-  } catch {
-    /* ignore */
-  }
-  expect(r2?.status < 300 && !!code2, '"Generar otro código" fetches a fresh code', `status=${r2?.status}`)
+  const regen = await page.eval(`__qa.all({sel:'.sheet-foot button', text:'Regenerar'}).length`)
+  rec('INFO', '"Regenerar" only offered once the code expired or failed (by design)', `visible now=${regen}`)
+  // A fresh code: close and reopen the dialog (each open requests a new code).
+  await page.click({ sel: '.sheet-foot button', text: 'Cancelar' })
+  await page.waitFor(`!document.querySelector('dialog[open]')`, 3000)
+  const r2 = await open()
+  const code2 = parseJson(r2?.text)?.code ?? null
+  expect(r2?.status < 300 && !!code2 && code2 !== apiCode, 'reopening the dialog fetches a fresh code', `status=${r2?.status}`)
+  const shown2 = await page.waitFor(`(() => { const o = document.querySelector('dialog[open] .pair-code'); return o && /^\\d{3} \\d{3}$/.test(o.textContent) && o.textContent })()`, 5000).catch(() => null)
+  expect(shown2?.replace(' ', '') === code2, 'dialog shows the fresh code')
   // Exchange the fresh code like the watch would (validates it is real)
   const ex = await fetch(`${BASE}/api/v1/auth/wear-pair/exchange`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: code2, device_name: 'QA Watch' }) })
   const exb = await ex.json().catch(() => null)
@@ -1382,23 +1689,124 @@ async function flowWear() {
   const reuse = await fetch(`${BASE}/api/v1/auth/wear-pair/exchange`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: code2 }) })
   expect(reuse.status === 401, 'pairing code is single-use (reuse → 401)', `status=${reuse.status}`)
   const stale = await fetch(`${BASE}/api/v1/auth/wear-pair/exchange`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: apiCode }) })
-  soft(stale.status === 401, 'previous code invalidated after regenerate (or still valid until expiry)', `status=${stale.status}`)
+  soft(stale.status === 401, 'previous code invalidated after a new one is issued (or still valid until expiry)', `status=${stale.status}`)
   await page.click({ sel: '.sheet-foot button', text: 'Cancelar' })
   await page.waitFor(`!document.querySelector('dialog[open]')`, 3000)
 }
 
+/** Point inside the viewport but outside the open sheet's panel: a backdrop press. */
+async function backdropPoint() {
+  return page.eval(`(() => {
+    const d = [...document.querySelectorAll('dialog[open]')].pop()
+    const r = d.querySelector('.sheet-inner').getBoundingClientRect()
+    const cands = [[8, 8], [innerWidth - 8, 8], [8, innerHeight - 8], [innerWidth / 2, 8], [8, innerHeight / 2]]
+    for (const [x, y] of cands) if (!(x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) && document.elementFromPoint(x, y) === d) return { x, y }
+    return null
+  })()`)
+}
+async function pressAt(p) {
+  await page.mouse('mouseMoved', p.x, p.y)
+  await page.mouse('mousePressed', p.x, p.y, 1)
+  await page.mouse('mouseReleased', p.x, p.y)
+  await sleep(300)
+}
+
+/** Implicit dismissals (Escape, backdrop) never discard a draft; a clean sheet closes. */
+async function flowSheetGuard() {
+  await go('#/objetivos')
+  const openGoal = async () => {
+    await page.click({ within: 'document', sel: '.page-head button', text: 'Nuevo objetivo' })
+    await page.waitFor(`!!document.querySelector('dialog[open] input[placeholder="Ej.: Escritura profunda"]')`, 3000, 'goal sheet')
+    await sleep(150)
+  }
+  const state = () => page.eval(`({ open: document.querySelectorAll('dialog[open]').length, guard: !!document.querySelector('dialog[open] .sheet-guard'), name: document.querySelector('dialog[open] input[placeholder="Ej.: Escritura profunda"]')?.value ?? null })`)
+
+  // Clean: Escape closes
+  await openGoal()
+  await page.eval(`document.querySelector('dialog[open] input[placeholder="Ej.: Escritura profunda"]').focus()`)
+  await page.key('Escape')
+  await sleep(300)
+  let s = await state()
+  expect(s.open === 0, 'clean sheet: Escape closes it', JSON.stringify(s))
+  if (s.open) await closeTopDialog()
+  // Clean: backdrop closes
+  await openGoal()
+  let bp = await backdropPoint()
+  expect(!!bp, 'backdrop area reachable outside the sheet', JSON.stringify(bp))
+  if (bp) await pressAt(bp)
+  s = await state()
+  expect(s.open === 0, 'clean sheet: backdrop press closes it', JSON.stringify(s))
+  if (s.open) await closeTopDialog()
+
+  // Dirty: Escape shows the guard and keeps the draft
+  const posts0 = apiLog.filter((x) => x.method === 'POST' && /\/goals$/.test(x.path)).length
+  await openGoal()
+  await page.type({ sel: 'input[placeholder="Ej.: Escritura profunda"]' }, S.guardGoal)
+  const dirty = await page.eval(`document.querySelector('dialog[open] form[data-dirty]')?.dataset.dirty`)
+  expect(dirty === 'true', 'goal form declares data-dirty="true" after typing', dirty)
+  await page.key('Escape')
+  await sleep(300)
+  s = await state()
+  expect(s.open === 1 && s.guard && s.name === S.guardGoal, 'dirty sheet: Escape keeps it open, shows the guard and the draft', JSON.stringify(s))
+  const guardText = await page.eval(`document.querySelector('dialog[open] .sheet-guard')?.innerText.replace(/\\s+/g, ' ')`)
+  soft(/cambios sin guardar/.test(guardText ?? '') && /Seguir editando/.test(guardText ?? '') && /Descartar/.test(guardText ?? ''), 'guard offers Seguir editando / Descartar cambios', guardText)
+  if (s.guard) await page.click({ sel: '.sheet-guard button', text: 'Seguir editando' })
+  s = await state()
+  expect(s.open === 1 && !s.guard && s.name === S.guardGoal, '"Seguir editando" hides the guard, draft intact', JSON.stringify(s))
+  // Dirty: backdrop shows the guard
+  bp = await backdropPoint()
+  if (bp) await pressAt(bp)
+  s = await state()
+  expect(s.open === 1 && s.guard && s.name === S.guardGoal, 'dirty sheet: backdrop press keeps it open and shows the guard', JSON.stringify(s))
+  // Discard
+  if (s.guard) await page.click({ sel: '.sheet-guard button', text: 'Descartar' })
+  await sleep(300)
+  s = await state()
+  const posts1 = apiLog.filter((x) => x.method === 'POST' && /\/goals$/.test(x.path)).length
+  expect(s.open === 0 && posts1 === posts0, '"Descartar cambios" closes without saving', JSON.stringify({ ...s, posts: `${posts0}→${posts1}` }))
+  await openGoal()
+  s = await state()
+  expect(s.name === '', 'reopened form starts clean after a discard', JSON.stringify(s))
+  await page.click({ sel: '.sheet-head button[aria-label="Cerrar"]' })
+  await page.waitFor(`!document.querySelector('dialog[open]')`, 3000)
+  const goals = list((await api('GET', '/goals')).body, 'goals')
+  expect(!goals.some((g) => g.name === S.guardGoal), 'discarded goal never reached the server')
+
+  // Entry editor: a guarded discard also drops the persisted note draft
+  await go('#/calendario')
+  await page.click({ within: 'document', sel: '#cal-tab-list' })
+  await page.click({ within: 'document', sel: '.agenda .entry-row-main', text: S.loggedEdited })
+  await page.waitFor(`!!document.querySelector('dialog[open] form.editor')`, 3000)
+  await page.eval(`(() => { const t = document.querySelector('dialog[open] textarea'); t.focus(); t.setSelectionRange(t.value.length, t.value.length) })()`)
+  await page.send('Input.insertText', { text: '\n\nBorrador sin guardar' })
+  await sleep(200)
+  const key = `entry:${S.logId}`
+  const draft = await page.eval(`(JSON.parse(localStorage.getItem('cw.drafts.v1') || '{}'))[${JSON.stringify(key)}] || null`)
+  expect(!!draft && draft.includes('Borrador sin guardar'), 'editing notes keeps a local draft (cw.drafts.v1)', draft ? 'present' : 'missing')
+  await page.key('Escape')
+  await sleep(300)
+  s = await page.eval(`({ open: document.querySelectorAll('dialog[open]').length, guard: !!document.querySelector('dialog[open] .sheet-guard') })`)
+  expect(s.open === 1 && s.guard, 'dirty entry editor: Escape shows the guard', JSON.stringify(s))
+  if (s.guard) await page.click({ sel: '.sheet-guard button', text: 'Descartar' })
+  await sleep(300)
+  const after = await page.eval(`({ open: document.querySelectorAll('dialog[open]').length, draft: (JSON.parse(localStorage.getItem('cw.drafts.v1') || '{}'))[${JSON.stringify(key)}] || null })`)
+  const srv = (await api('GET', `/entries/${S.logId}`)).body
+  expect(after.open === 0 && !after.draft && srv?.notes === S.notes, 'discard closes the editor, drops the note draft and leaves the server notes untouched', JSON.stringify({ open: after.open, draft: !!after.draft, serverNotesUnchanged: srv?.notes === S.notes }))
+  await page.click({ within: 'document', sel: '#cal-tab-week' })
+}
+
 async function flowSettings() {
-  // Theme cycle via top bar
+  // Theme cycle via the account menu
   const seen = []
   for (let i = 0; i < 3; i++) {
-    const label = await page.eval(`document.querySelector('.topbar button[aria-label^="Tema:"]')?.getAttribute('aria-label')`)
     const w = page.waitResponse('PUT', /\/api\/v1\/settings$/, 4000)
-    await page.click({ within: 'document', sel: '.topbar button[aria-label^="Tema:"]' })
+    await accountMenu('Tema:')
     const r = await w
     await sleep(150)
+    const label = await page.eval(`document.querySelector('#account-menu button[aria-label^="Tema:"]')?.getAttribute('aria-label')`)
     const th = await page.eval(`document.documentElement.dataset.theme`)
     const bg = await page.eval(`getComputedStyle(document.body).backgroundColor`)
-    seen.push({ from: label, theme: th, bg, put: r?.status ?? 'none' })
+    seen.push({ now: label, theme: th, bg, put: r?.status ?? 'none' })
   }
   rec('INFO', 'theme toggle cycle', JSON.stringify(seen))
   expect(seen.some((s) => s.theme === 'dark') && seen.some((s) => s.theme === 'light'), 'theme toggle reaches both Dark and Light')
@@ -1406,11 +1814,13 @@ async function flowSettings() {
   expect(bgs.size >= 2, 'body background actually changes with theme', [...bgs].join(' / '))
   // Force dark, reload, confirm persisted
   for (let i = 0; i < 3; i++) {
-    const lbl = await page.eval(`document.querySelector('.topbar button[aria-label^="Tema:"]').getAttribute('aria-label')`)
+    if (!(await page.eval(`!!document.querySelector('#account-menu')`))) await page.click({ within: 'document', sel: '.topbar button.avatar-btn' })
+    const lbl = await page.eval(`document.querySelector('#account-menu button[aria-label^="Tema:"]').getAttribute('aria-label')`)
     if (lbl.startsWith('Tema: Oscuro')) break
-    await page.click({ within: 'document', sel: '.topbar button[aria-label^="Tema:"]' })
+    await accountMenu('Tema:')
     await sleep(300)
   }
+  await closeAccountMenu()
   await sleep(600)
   const srvTheme = (await api('GET', '/settings')).body
   await page.reload()
@@ -1435,7 +1845,7 @@ async function flowSettings() {
   await page.eval(`document.querySelector('.snackbar-close')?.click()`)
 
   // Settings → Papelera → Restaurar
-  await page.click({ within: 'document', sel: '.topbar button[aria-label="Ajustes"]' })
+  await accountMenu('Ajustes')
   await page.waitFor(`!!document.querySelector('dialog[open] .settings')`, 3000)
   const wt = page.waitResponse('GET', /\/api\/v1\/trash$/)
   await page.click({ sel: 'button', text: 'Ver registros eliminados' })
@@ -1456,7 +1866,7 @@ async function flowSettings() {
   // Backup
   const t0 = Date.now()
   const wb = page.waitResponse('GET', /\/api\/v1\/backup$/)
-  await page.click({ sel: 'button', text: 'Exportar' })
+  await page.click({ sel: '#ajustes-copia button', text: 'Exportar' })
   const rb = await wb
   expect(rb?.status === 200, 'Backup → GET /backup 200', `status=${rb?.status}`)
   const d = await waitDownload(t0, (x) => /backup.*\.json$/.test(x.name ?? ''), 6000)
@@ -1471,33 +1881,132 @@ async function flowSettings() {
   await page.click({ within: 'document', sel: '#cal-tab-week' })
 }
 
+/** A focus block (Bloque de enfoque) is per device and per session: logout must drop it. */
+async function flowLogoutFocus() {
+  await go('#/temporizadores')
+  const qs = '.quickstart--inline'
+  await page.type({ within: 'document', sel: `${qs} input.input--lg` }, S.focusDesc)
+  await page.click({ within: 'document', sel: `${qs} .focus-strip button`, text: '25m' })
+  const w = page.waitResponse('POST', /\/timers\/start$/)
+  await page.click({ within: 'document', sel: `${qs} button.btn-start` })
+  const r = await w
+  if (r) r.text = await page.body(r.requestId)
+  expect(r?.status < 300, 'start a timer with a 25 min focus block', `status=${r?.status}`)
+  const id = (parseJson(r?.text)?.started ?? parseJson(r?.text))?.id
+  S.focusTimerId = id
+  const shown = await page.waitFor(`(() => { const c = __qa.all({within:'document', sel:'.timer-card', text:${JSON.stringify(S.focusDesc)}})[0]; return c && c.querySelector('.timer-focus')?.textContent })()`, 4000).catch(() => null)
+  expect(/Enfoque 25 min/.test(shown ?? ''), 'timer card shows the focus block', shown)
+  const readFocus = `(() => { const ui = JSON.parse(localStorage.getItem('cw.ui.v1') || '{}'); return ui['deck.focus'] || null })()`
+  const stored = await page.eval(readFocus)
+  expect(!!stored && !!id && !!stored[id] && stored[id].minutes === 25, 'focus intention stored for the started timer', JSON.stringify(stored))
+
+  const lo = page.waitResponse('POST', /\/auth\/logout$/)
+  await accountMenu('Salir')
+  await lo
+  await page.waitFor(`!!document.querySelector('.auth-card')`, 8000, 'auth after logout')
+  const atAuth = await page.eval(readFocus)
+  expect(!atAuth || Object.keys(atAuth).length === 0, 'logout clears focus intentions from storage (by the time the auth screen shows)', JSON.stringify(atAuth))
+
+  // Immediate re-login: the timer is still running server-side, its focus block must not come back.
+  const ok = await loginForm(S.email, S.password)
+  expect(ok?.status === 200, 'log back in', `status=${ok?.status}`)
+  await page.waitFor(`!!document.querySelector('.shell .topbar')`, 10_000, 'shell after login')
+  if (!(await page.eval(`location.hash === '#/temporizadores'`))) await go('#/temporizadores')
+  await page.waitFor(`__qa.all({within:'document', sel:'.timer-card', text:${JSON.stringify(S.focusDesc)}}).length === 1`, 6000, 'focus timer card after login')
+  await sleep(1500)
+  const after = await page.eval(`({ ui: ${readFocus}, card: __qa.all({within:'document', sel:'.timer-card', text:${JSON.stringify(S.focusDesc)}})[0]?.querySelector('.timer-focus')?.textContent || null })`)
+  expect(!after.card && (!after.ui || Object.keys(after.ui).length === 0), 'after re-login the running timer has no stale focus block', JSON.stringify(after))
+
+  const card = await timerCard(S.focusDesc)
+  const sw = page.waitResponse('POST', /\/timers\/[^/]+\/stop$/)
+  await page.click({ within: page.sel(card), sel: 'button', text: 'Detener' })
+  const sr = await sw
+  expect(sr?.status === 200, 'stop the focus timer', `status=${sr?.status}`)
+  await page.eval(`document.querySelector('.snackbar-close')?.click()`)
+  // Once no focus block is left, a reload must still boot (the emptied map is persisted).
+  await sleep(1500)
+  const n0 = consoleErrors.length
+  await page.reload()
+  const alive = await page.waitFor(`!!document.querySelector('.shell .topbar')`, 8000).catch(() => false)
+  expect(alive, 'app still boots after the last focus block ended (reload)', alive ? '' : `white screen; cw.ui.v1=${await page.eval(`localStorage.getItem('cw.ui.v1')`)}; ${consoleErrors.slice(n0).map((c) => c.text.split('\n')[0]).join(' | ')}`)
+  if (!alive) {
+    await page.eval(`localStorage.removeItem('cw.ui.v1')`)
+    await page.reload()
+    await page.waitFor(`!!document.querySelector('.shell .topbar')`, 8000)
+    rec('INFO', 'WORKAROUND ACTIVE', 'cleared cw.ui.v1 so the remaining flows can run')
+  }
+}
+
+/** Bottom-bar navigation on phones: direct tab, or through «Más» when the bar overflows. */
+async function mobileGo(hash) {
+  const inBar = await page.eval(`__qa.all({within:'document', sel:'.shell-bar a[href="${hash}"]'}).length > 0`)
+  if (inBar) await page.click({ within: 'document', sel: `.shell-bar a[href="${hash}"]` })
+  else {
+    await page.click({ within: 'document', sel: '.shell-bar button.nav-more' })
+    await page.waitFor(`!!document.querySelector('dialog[open] .nav-more-list')`, 3000, 'Más sheet')
+    await page.click({ sel: `.nav-more-list a[href="${hash}"]` })
+  }
+  await page.waitFor(`location.hash === ${JSON.stringify(hash)}`, 3000)
+  return inBar
+}
+
 async function flowMobile() {
+  // «Más»: at 300 px five destinations cannot fit (64 px minimum each), so the bar overflows.
+  await page.viewport({ width: 300, height: 700 })
+  await page.reload()
+  await page.waitFor(`!!document.querySelector('.shell-bar')`, 8000)
+  await sleep(500)
+  const narrow = await page.eval(`({ items: [...document.querySelectorAll('.shell-bar a.nav-item')].map(a => a.getAttribute('href')), more: (() => { const b = document.querySelector('.shell-bar .nav-more'); return !!b && __qa.visible(b) })() })`)
+  expect(narrow.more && narrow.items.length < 5, '300 px: bar overflows into a «Más» button', JSON.stringify(narrow))
+  if (narrow.more) {
+    await page.click({ within: 'document', sel: '.shell-bar button.nav-more' })
+    await page.waitFor(`!!document.querySelector('dialog[open] .nav-more-list')`, 3000, 'Más sheet')
+    const listed = await page.eval(`[...document.querySelectorAll('dialog[open] .nav-more-list a')].map(a => a.getAttribute('href'))`)
+    const all = ['#/temporizadores', '#/calendario', '#/bitacora', '#/objetivos', '#/reportes']
+    expect(JSON.stringify([...narrow.items, ...listed]) === JSON.stringify(all), '«Más» sheet lists exactly the destinations missing from the bar', JSON.stringify({ bar: narrow.items, more: listed }))
+    const target = listed[listed.length - 1]
+    await page.click({ sel: `.nav-more-list a[href="${target}"]` })
+    await page.waitFor(`location.hash === ${JSON.stringify(target)}`, 3000)
+    await sleep(300)
+    const st = await page.eval(`({ open: document.querySelectorAll('dialog[open]').length, cur: document.querySelector('.shell-bar .nav-more')?.dataset.current || null, expanded: document.querySelector('.shell-bar .nav-more')?.getAttribute('aria-expanded') })`)
+    expect(st.open === 0 && st.cur === 'true' && st.expanded === 'false', '«Más» navigation closes the sheet and marks «Más» current', JSON.stringify(st))
+    await page.click({ within: 'document', sel: '.shell-bar button.nav-more' })
+    await page.waitFor(`!!document.querySelector('dialog[open] .nav-more-list')`, 3000)
+    const cur = await page.eval(`document.querySelector('dialog[open] .nav-more-list a[aria-current="page"]')?.getAttribute('href')`)
+    expect(cur === target, 'current destination is aria-current inside «Más»', cur)
+    await page.key('Escape')
+    await sleep(300)
+    expect((await openDialogs()) === 0, 'Escape closes the «Más» sheet')
+  }
+
   await page.viewport(MOBILE)
+  await page.eval(`location.hash = '#/temporizadores'`)
   await page.reload()
   await page.waitFor(`!!document.querySelector('.shell')`, 8000)
   await sleep(400)
-  const nav = await page.eval(`({ bar: (() => { const b = document.querySelector('.shell-bar'); return b && __qa.visible(b) })(), rail: (() => { const r = document.querySelector('.shell-rail'); return r && __qa.visible(r) })() })`)
+  const nav = await page.eval(`({ bar: (() => { const b = document.querySelector('.shell-bar'); return b && __qa.visible(b) })(), rail: (() => { const r = document.querySelector('.shell-rail'); return r && __qa.visible(r) })(), barItems: document.querySelectorAll('.shell-bar a.nav-item').length, more: !!document.querySelector('.shell-bar .nav-more') })`)
   expect(nav.bar && !nav.rail, 'bottom bar visible and rail hidden at 390px', JSON.stringify(nav))
-  // start a timer so the live strip exists
-  await page.click({ within: 'document', sel: '.shell-bar a[href="#/temporizadores"]' })
-  await page.waitFor(`!!document.querySelector('.quickstart')`, 4000)
-  await page.type({ within: 'document', sel: '.quickstart input.input--lg' }, 'Móvil QA')
+  rec('INFO', 'bottom bar at 390 px', JSON.stringify(nav))
+  // start a timer so the live dock exists
+  await page.click({ within: 'document', sel: '.deck .cw-fab' })
+  await page.waitFor(`!!document.querySelector('dialog[open].deck-composer-sheet input.input--lg')`, 4000, 'composer sheet')
+  await page.type({ sel: 'input.input--lg' }, 'Móvil QA')
   const w = page.waitResponse('POST', /\/timers\/start$/)
-  await page.click({ within: 'document', sel: '.quickstart button.btn-start' })
+  await page.click({ sel: '.sheet-foot button.btn-start' })
   const r = await w
-  expect(r?.status < 300, 'mobile: start timer from quick-start', `status=${r?.status}`)
+  expect(r?.status < 300, 'mobile: start timer from the composer sheet', `status=${r?.status}`)
+  await page.waitFor(`!document.querySelector('dialog[open]')`, 3000, 'composer closes')
   const issues = []
   for (const hash of ['#/temporizadores', '#/calendario', '#/bitacora', '#/objetivos', '#/reportes']) {
-    await page.click({ within: 'document', sel: `.shell-bar a[href="${hash}"]` })
-    await page.waitFor(`location.hash === ${JSON.stringify(hash)}`, 3000)
+    const inBar = await mobileGo(hash)
     await sleep(450)
     const m = await page.eval(`(() => {
       const vw = ${MOBILE.width}
       const doc = Math.max(document.documentElement.scrollWidth, innerWidth)
       const scrollerOf = el => { for (let p = el.parentElement; p; p = p.parentElement) { const o = getComputedStyle(p).overflowX; if (o === 'auto' || o === 'scroll' || o === 'hidden' || o === 'clip') return p } return null }
       const over = []
-      for (const el of document.querySelectorAll('.shell-main *, .topbar *, .live-strip *, .shell-bar *')) {
-        if (!__qa.visible(el)) continue
+      for (const el of document.querySelectorAll('.shell-main *, .topbar *, .live-dock *, .shell-bar *')) {
+        if (!__qa.visible(el) || el.closest('.nav-probe')) continue
         const r = el.getBoundingClientRect()
         if (r.right > vw + 1 && !scrollerOf(el) && !(el.parentElement && el.parentElement.getBoundingClientRect().right > vw + 1 && !el.parentElement.matches('.shell-main'))) over.push((el.className && typeof el.className === 'string' ? el.className.split(' ')[0] : el.tagName.toLowerCase()) + ':' + Math.round(r.right))
       }
@@ -1508,11 +2017,11 @@ async function flowMobile() {
         if (r.bottom < 0 || r.top > innerHeight) continue
         if (r.width < 40 || r.height < 40) small.push((el.getAttribute('aria-label') || __qa.text(el) || el.className).slice(0, 28) + ' ' + Math.round(r.width) + '×' + Math.round(r.height))
       }
-      const strip = document.querySelector('.live-strip')
+      const strip = document.querySelector('.live-dock')
       const sr = strip && strip.getBoundingClientRect()
       if (!document.querySelector('.shell-bar')) return { crashed: true }
       const bar = document.querySelector('.shell-bar').getBoundingClientRect()
-      const active = document.querySelector('.shell-bar a[aria-current="page"]')?.getAttribute('href')
+      const active = document.querySelector('.shell-bar a[aria-current="page"]')?.getAttribute('href') || (document.querySelector('.shell-bar .nav-more[data-current="true"]') ? 'more' : null)
       return { vw, doc, over: over.slice(0, 8), overCount: over.length, small: [...new Set(small)].slice(0, 10), smallCount: small.length, strip: strip ? { visible: __qa.visible(strip), top: Math.round(sr.top), bottom: Math.round(sr.bottom), text: __qa.text(strip) } : null, barTop: Math.round(bar.top), barH: Math.round(bar.height), active }
     })()`)
     const route = hash.slice(2)
@@ -1524,35 +2033,35 @@ async function flowMobile() {
     expect(m.doc <= m.vw, `mobile ${route}: no horizontal page overflow`, `layout width=${m.doc}px vs device ${m.vw}px${m.doc > m.vw ? ' (mobile Chrome zooms the whole page out to fit)' : ''}`)
     if (m.overCount) issues.push(`${route}: ${m.overCount} elements past right edge (${m.over.join(', ')})`)
     soft(m.overCount === 0, `mobile ${route}: no element bleeds past viewport`, m.over.join(', '))
-    expect(m.active === hash, `mobile ${route}: bottom-bar tab marked aria-current`, m.active)
-    if (hash === '#/temporizadores') expect(!m.strip, 'mobile deck: live strip hidden (full card shown instead)')
+    expect(m.active === (inBar ? hash : 'more'), `mobile ${route}: bottom-bar tab marked current`, m.active)
+    if (hash === '#/temporizadores') expect(!m.strip, 'mobile deck: live dock hidden (full card shown instead)')
     else {
-      expect(m.strip?.visible && /Móvil QA/.test(m.strip.text), `mobile ${route}: active live-timer strip visible`, JSON.stringify(m.strip))
-      soft(m.strip && m.strip.bottom <= m.barTop + 1, `mobile ${route}: live strip sits above bottom bar (no overlap)`, `strip.bottom=${m.strip?.bottom} bar.top=${m.barTop}`)
+      expect(m.strip?.visible && /Móvil QA/.test(m.strip.text), `mobile ${route}: active live-timer dock visible`, JSON.stringify(m.strip))
+      soft(m.strip && m.strip.bottom <= m.barTop + 1, `mobile ${route}: live dock sits above bottom bar (no overlap)`, `dock.bottom=${m.strip?.bottom} bar.top=${m.barTop}`)
     }
     soft(m.smallCount === 0, `mobile ${route}: tap targets >= 40px`, `${m.smallCount} small: ${m.small.join('; ')}`)
     await page.shot(`mobile-${route}`)
   }
-  // tap the strip pause button on a page that does not overflow (reload resets the zoom-out Reportes caused)
+  // tap the dock pause button on a page that does not overflow (reload resets any zoom-out)
   await page.eval(`location.hash = '#/objetivos'`)
   await page.reload()
-  await page.waitFor(`!!document.querySelector('.shell .live-strip')`, 8000)
+  await page.waitFor(`!!document.querySelector('.shell .live-dock')`, 8000)
   await sleep(300)
   const pw = page.waitResponse('POST', /\/timers\/[^/]+\/pause$/)
-  await page.click({ within: 'document', sel: '.live-strip button[aria-label="Pausar"]' })
+  await page.click({ within: 'document', sel: '.live-dock button.live-dock-toggle[aria-label^="Pausar"]' })
   const pr = await pw
-  expect(pr?.status === 200, 'mobile: live-strip Pausar button works', `status=${pr?.status}`)
-  await page.click({ within: 'document', sel: '.live-strip .live-strip-main' })
+  expect(pr?.status === 200, 'mobile: live-dock Pausar button works', `status=${pr?.status}`)
+  await page.click({ within: 'document', sel: '.live-dock .live-dock-main' })
   await page.waitFor(`location.hash === '#/temporizadores'`, 3000).catch(() => null)
   const onDeck = await page.eval(`location.hash`)
-  expect(onDeck === '#/temporizadores', 'mobile: tapping live strip opens Deck', onDeck)
+  expect(onDeck === '#/temporizadores', 'mobile: tapping live dock opens Deck', onDeck)
   const id = await page.mark({ within: 'document', sel: '.timer-card', text: 'Móvil QA' })
   const sw = page.waitResponse('POST', /\/timers\/[^/]+\/stop$/)
   await page.click({ within: page.sel(id), sel: 'button', text: 'Detener' })
   const sr = await sw
   expect(sr?.status === 200, 'mobile: stop timer', `status=${sr?.status}`)
   // mobile dialog fit
-  await page.click({ within: 'document', sel: '.topbar button[aria-label="Ajustes"]' })
+  await accountMenu('Ajustes')
   await page.waitFor(`!!document.querySelector('dialog[open]')`, 3000)
   const dlg = await page.eval(`(() => { const r = document.querySelector('dialog[open]').getBoundingClientRect(); return { l: Math.round(r.left), r: Math.round(r.right), w: Math.round(r.width) } })()`)
   expect(dlg.l >= 0 && dlg.r <= MOBILE.width, 'mobile: Settings sheet fits viewport width', JSON.stringify(dlg))
@@ -1561,12 +2070,14 @@ async function flowMobile() {
 }
 
 async function flowHygiene() {
+  await page.reload()
+  await page.waitFor(`!!document.querySelector('.shell .topbar')`, 8000)
   const outbox = await page.eval(`localStorage.getItem('cw.outbox.v1')`)
   expect(!outbox || outbox === 'null' || outbox === '[]', 'outbox empty at end (nothing stuck pending)', outbox?.slice(0, 200) ?? 'empty')
-  const sync = await page.eval(`document.querySelector('.sync-chip')?.dataset.status`)
-  expect(sync === 'synced', 'sync chip reports synced', sync)
-  const live = await page.eval(`document.querySelector('.sync-chip')?.getAttribute('aria-label')`)
-  rec('INFO', 'sync chip label', live)
+  const sync = await page.waitFor(`(() => { const s = document.querySelector('.topbar .sync-btn')?.dataset.status; return s && s !== 'syncing' && s })()`, 6000).catch(() => null)
+  expect(sync === 'synced', 'sync status reports synced', sync)
+  const live = await page.eval(`document.querySelector('.topbar .sync-btn')?.getAttribute('aria-label')`)
+  rec('INFO', 'sync status label', live)
 }
 
 // ===========================================================================
@@ -1575,7 +2086,7 @@ async function main() {
   mkdirSync(DOWNLOADS, { recursive: true })
   if (!existsSync(SERVER_BIN)) throw new Error(`server binary missing: ${SERVER_BIN}`)
   if (!existsSync(join(WEB_DIR, 'index.html'))) throw new Error(`web dist missing: ${WEB_DIR}`)
-  console.log(`ChronoWeave interactive QA\n  server ${SERVER_BIN}\n  web    ${WEB_DIR}\n  db     ${TMP}/tracker.db\n  out    ${OUT}`)
+  console.log(`ChronoWeave interactive QA\n  server ${SERVER_BIN}\n  web    ${WEB_DIR}\n  db     ${TMP}/tracker.db\n  out    ${OUT}\n  timeout scale ×${SCALE}`)
   const serverLog = await startServer()
   makePng(S.png)
   const cdp = await launchChromium()
@@ -1590,17 +2101,21 @@ async function main() {
   await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] })
 
   const t0 = Date.now()
+  await step('00-cors-native-origins', flowCors)
   await step('01-auth', flowAuth)
   await step('02-catalog', flowCatalog)
   await step('03-timers', flowTimers)
-  await step('04-calendar', flowCalendar)
-  await step('05-journal', flowJournal)
-  await step('06-goals', flowGoals)
-  await step('07-reports', flowReports)
-  await step('08-wear-pair', flowWear)
-  await step('09-settings-trash-backup', flowSettings)
-  await step('10-mobile', flowMobile)
-  await step('11-hygiene', flowHygiene)
+  await step('04-register-manual-dial', flowRegister)
+  await step('05-calendar', flowCalendar)
+  await step('06-journal', flowJournal)
+  await step('07-goals', flowGoals)
+  await step('08-reports', flowReports)
+  await step('09-wear-pair', flowWear)
+  await step('10-sheet-dirty-guard', flowSheetGuard)
+  await step('11-settings-trash-backup', flowSettings)
+  await step('12-logout-clears-focus', flowLogoutFocus)
+  await step('13-mobile', flowMobile)
+  await step('14-hygiene', flowHygiene)
   await sleep(500)
 
   flow = 'summary'
@@ -1622,18 +2137,28 @@ async function cleanup() {
   } catch {
     /* ignore */
   }
-  try {
-    server?.kill('SIGTERM')
-  } catch {
-    /* ignore */
+  for (const p of [server, ...extraServers]) {
+    try {
+      p?.kill('SIGTERM')
+    } catch {
+      /* ignore */
+    }
   }
   await sleep(400)
+  for (const p of extraServers) {
+    try {
+      if (p.exitCode === null) p.kill('SIGKILL')
+    } catch {
+      /* ignore */
+    }
+  }
   try {
     if (server && server.exitCode === null) server.kill('SIGKILL')
   } catch {
     /* ignore */
   }
   if (!flag('keep-db')) rmSync(TMP, { recursive: true, force: true })
+  rmSync(`${TMP}-cors`, { recursive: true, force: true })
   if (profile) rmSync(profile, { recursive: true, force: true })
 }
 
