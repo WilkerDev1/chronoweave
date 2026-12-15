@@ -9,7 +9,7 @@
 
 import { useSyncExternalStore } from 'react'
 import { storage } from '../../lib/storage'
-import { getState, showSnack } from '../../lib/store'
+import { getState, onSignOut, showSnack } from '../../lib/store'
 import { elapsedMs } from '../../lib/timer'
 
 export const FOCUS_PRESETS = [0, 25, 45, 60, 90] as const
@@ -108,3 +108,8 @@ function syncWatcher() {
 }
 
 syncWatcher()
+
+// Intentions belong to the session: drop them the moment it ends.
+onSignOut(() => {
+  if (Object.keys(map).length) emit({})
+})

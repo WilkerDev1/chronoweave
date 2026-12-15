@@ -566,6 +566,18 @@ export async function enterLocalMode() {
   await refreshAll()
 }
 
+const signOutHooks = new Set<() => void>()
+
+/**
+ * Per-session device state (e.g. focus intentions) registers here to be dropped
+ * synchronously inside logout(), before the auth screen shows. A quick sign-in
+ * again must not bring it back.
+ */
+export function onSignOut(fn: () => void): () => void {
+  signOutHooks.add(fn)
+  return () => signOutHooks.delete(fn)
+}
+
 export async function logout(callServer = true) {
   if (callServer && auth.mode === 'remote') {
     try {
@@ -576,6 +588,13 @@ export async function logout(callServer = true) {
   }
   stopBackground()
   storage.clearAccount()
+  for (const hook of signOutHooks) {
+    try {
+      hook()
+    } catch {
+      /* never block sign-out */
+    }
+  }
   auth.setSession(null)
   auth.setMode(null)
   set({ phase: 'auth', user: null, entries: {}, timers: [], catalog: EMPTY_CATALOG, goals: [], progress: {}, snack: null })

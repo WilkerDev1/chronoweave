@@ -117,14 +117,19 @@ export const storage = {
     else all[id] = text
     write(KEYS.drafts, Object.keys(all).length ? all : null)
   },
+  /** A missing, null or unreadable preference yields `fallback` (never a stored null). */
   getUi<T>(key: string, fallback: T): T {
-    const all = read<Record<string, unknown>>(KEYS.ui, {})
-    return (key in all ? (all[key] as T) : fallback)
+    const all = read<Record<string, unknown> | null>(KEYS.ui, {})
+    const v = all && typeof all === 'object' ? all[key] : undefined
+    return v == null ? fallback : (v as T)
   },
+  /** null / undefined removes the preference. */
   setUi(key: string, value: unknown) {
-    const all = read<Record<string, unknown>>(KEYS.ui, {})
-    all[key] = value
-    write(KEYS.ui, all)
+    const raw = read<Record<string, unknown> | null>(KEYS.ui, {})
+    const all = raw && typeof raw === 'object' ? raw : {}
+    if (value == null) delete all[key]
+    else all[key] = value
+    write(KEYS.ui, Object.keys(all).length ? all : null)
   },
   /** Drops the cached snapshot and UI prefs; keeps session, outbox and note drafts. */
   clearLocalCache() {
