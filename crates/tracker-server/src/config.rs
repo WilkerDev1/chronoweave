@@ -51,6 +51,14 @@ pub struct Config {
     pub google_auth_url: String,
     pub google_token_url: String,
     pub google_tokeninfo_url: String,
+    /// `CHRONOWEAVE_ADMIN_EMAIL`: an existing account with this email (any
+    /// case) is promoted to administrator at startup. Sign-ups never become
+    /// administrator by email. When unset, the first account created on an
+    /// empty server becomes one.
+    pub admin_email: Option<String>,
+    /// How often an open SSE stream re-checks that its account and session
+    /// are still valid (default 20 s, the keep-alive interval).
+    pub events_session_check: std::time::Duration,
 }
 
 impl Config {
@@ -73,6 +81,8 @@ impl Config {
             google_auth_url: "https://accounts.google.com/o/oauth2/v2/auth".into(),
             google_token_url: "https://oauth2.googleapis.com/token".into(),
             google_tokeninfo_url: "https://oauth2.googleapis.com/tokeninfo".into(),
+            admin_email: None,
+            events_session_check: std::time::Duration::from_secs(20),
         }
     }
 
@@ -91,6 +101,7 @@ impl Config {
     /// | `CHRONOWEAVE_TRUST_PROXY` | `TRACKER_TRUST_PROXY` | trust `X-Forwarded-For` from any peer |
     /// | `CHRONOWEAVE_MAX_RESTORE_MIB` | `TRACKER_MAX_RESTORE_MIB` | restore body limit (default 64) |
     /// | `CHRONOWEAVE_ACCESS_TTL_MINUTES` | `TRACKER_ACCESS_TTL_MINUTES` | access token lifetime (1–1440) |
+    /// | `CHRONOWEAVE_ADMIN_EMAIL` | — | existing account promoted to administrator at startup |
     /// | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` | — | Google sign-in |
     ///
     /// When no JWT secret is configured a random one is generated once and
@@ -167,12 +178,20 @@ impl Config {
         {
             cfg.access_ttl = Duration::minutes(mins.clamp(1, 1440));
         }
+        cfg.admin_email = var("CHRONOWEAVE_ADMIN_EMAIL").map(|e| e.to_lowercase());
         cfg.google = var("GOOGLE_CLIENT_ID").map(|client_id| GoogleConfig {
             client_id,
             client_secret: var("GOOGLE_CLIENT_SECRET"),
             redirect_uri: var("GOOGLE_REDIRECT_URI"),
         });
         Ok(cfg)
+    }
+
+    /// Whether `email` is the configured bootstrap administrator.
+    pub fn is_admin_email(&self, email: &str) -> bool {
+        self.admin_email
+            .as_deref()
+            .is_some_and(|a| a.eq_ignore_ascii_case(email.trim()))
     }
 
     /// Whether browser cookies must carry `Secure` (public origin is HTTPS).

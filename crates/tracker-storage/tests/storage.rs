@@ -5,7 +5,7 @@ use tracker_core::api::{
 };
 use tracker_core::models::{EntryKind, GoalPeriod, GoalScope, TimerState};
 use tracker_core::sync::{ConflictResolution, SyncApplyStatus, SyncChange, SyncEntityType};
-use tracker_storage::{NewUser, STARTER_ACTIVITIES, StorageError, Store};
+use tracker_storage::{NewUser, STARTER_ACTIVITIES, SignupPolicy, StorageError, Store};
 use uuid::Uuid;
 
 async fn setup() -> (tempfile::TempDir, Store, Uuid) {
@@ -527,7 +527,13 @@ async fn google_never_silently_links_password_accounts() {
     use tracker_storage::GoogleSignIn;
     let (_d, store, uid) = setup().await;
     let r = store
-        .upsert_google_user("sub-1", "ana@example.com", None, None)
+        .upsert_google_user(
+            "sub-1",
+            "ana@example.com",
+            None,
+            None,
+            SignupPolicy::default(),
+        )
         .await
         .unwrap();
     assert!(matches!(r, GoogleSignIn::EmailAccountExists));
@@ -535,7 +541,13 @@ async fn google_never_silently_links_password_accounts() {
     assert_eq!(linked.auth_provider.as_str(), "both");
     // Now the subject signs in to the same account.
     match store
-        .upsert_google_user("sub-1", "ana@example.com", None, None)
+        .upsert_google_user(
+            "sub-1",
+            "ana@example.com",
+            None,
+            None,
+            SignupPolicy::default(),
+        )
         .await
         .unwrap()
     {
@@ -545,7 +557,13 @@ async fn google_never_silently_links_password_accounts() {
     // A different subject for the same email is a conflict, never an overwrite.
     assert!(matches!(
         store
-            .upsert_google_user("sub-2", "ana@example.com", None, None)
+            .upsert_google_user(
+                "sub-2",
+                "ana@example.com",
+                None,
+                None,
+                SignupPolicy::default()
+            )
             .await,
         Err(StorageError::Conflict { .. })
     ));
@@ -827,5 +845,185 @@ async fn journal_includes_planned_only_on_request_and_never_counts_it() {
             .await
             .unwrap(),
         csv_before
+    );
+}
+
+#[tokio::test]
+async fn v2_databases_migrate_to_latest_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v2.db");
+    let uid = {
+        let store = Store::open(&path).await.unwrap();
+        let u = store
+            .create_user(NewUser {
+                email: "Boss@Example.com".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        store
+            .store_refresh_token(
+                u.id,
+                "legacy",
+                None,
+                Some("Pixel"),
+                Utc::now() + Duration::days(30),
+            )
+            .await
+            .unwrap();
+        store.close().await;
+        u.id
+    };
+    // Turn the file back into a v2 schema.
+    {
+        use sqlx::Connection;
+        let mut c = sqlx::SqliteConnection::connect(&format!("sqlite://{}", path.display()))
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "ALTER TABLE users DROP COLUMN is_admin;
+             ALTER TABLE users DROP COLUMN disabled_at;
+             ALTER TABLE users DROP COLUMN last_active_at;
+             ALTER TABLE users DROP COLUMN must_change_password;
+             ALTER TABLE refresh_tokens DROP COLUMN device_kind;
+             ALTER TABLE refresh_tokens DROP COLUMN last_used_at;
+             DROP TABLE server_config;
+             ALTER TABLE oauth_states DROP COLUMN link_user_id;
+             PRAGMA user_version = 2;",
+        )
+        .execute(&mut c)
+        .await
+        .unwrap();
+        c.close().await.unwrap();
+    }
+    for _ in 0..2 {
+        // Twice: the step is idempotent and the version sticks.
+        let store = Store::open(&path).await.unwrap();
+        let u = store.get_user(uid).await.unwrap();
+        assert!(u.disabled_at.is_none());
+        assert!(!u.must_change_password);
+        assert!(store.registration_open().await.unwrap());
+        let sessions = store.list_sessions(uid).await.unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].device_name, "Pixel");
+        assert_eq!(
+            sessions[0].device_kind,
+            tracker_core::api::DeviceKind::Unknown
+        );
+        store.close().await;
+    }
+    let store = Store::open(&path).await.unwrap();
+    let promoted = store
+        .promote_admin_by_email("boss@EXAMPLE.com")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(promoted.is_admin);
+    assert!(!promoted.has_password);
+    assert!(
+        store
+            .promote_admin_by_email("nobody@example.com")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(!store.set_registration_open(false).await.unwrap());
+    assert!(!store.registration_open().await.unwrap());
+    // v4: OAuth states remember the account of a "link Google" flow.
+    let exp = chrono::Utc::now() + chrono::Duration::minutes(5);
+    store
+        .save_oauth_state("st-link", "verifier", None, Some(uid), exp)
+        .await
+        .unwrap();
+    store
+        .save_oauth_state("st-login", "v2", Some("/x"), None, exp)
+        .await
+        .unwrap();
+    let link = store.take_oauth_state("st-link").await.unwrap().unwrap();
+    assert_eq!(link.link_user_id, Some(uid));
+    assert_eq!(link.code_verifier, "verifier");
+    let login = store.take_oauth_state("st-login").await.unwrap().unwrap();
+    assert_eq!(login.link_user_id, None);
+    assert_eq!(login.redirect_to.as_deref(), Some("/x"));
+    assert!(store.take_oauth_state("st-link").await.unwrap().is_none());
+    // Closed registration is enforced inside account creation…
+    assert!(matches!(
+        store
+            .create_user(NewUser {
+                email: "closed@example.com".into(),
+                require_open_registration: true,
+                ..Default::default()
+            })
+            .await,
+        Err(StorageError::RegistrationClosed)
+    ));
+    {
+        use sqlx::Connection;
+        let mut c = sqlx::SqliteConnection::connect(&format!("sqlite://{}", path.display()))
+            .await
+            .unwrap();
+        let v: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut c)
+            .await
+            .unwrap();
+        assert_eq!(v, 4);
+        c.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn deleting_a_user_cascades_and_keeps_shared_blobs() {
+    let (_d, store, uid) = setup().await;
+    let other = store
+        .create_user(NewUser {
+            email: "other@example.com".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    // First account is not auto-admin without the flag.
+    assert!(!store.get_user(uid).await.unwrap().is_admin);
+    let first = store
+        .create_user(NewUser {
+            email: "late@example.com".into(),
+            first_user_admin: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(!first.is_admin, "only the very first account is promoted");
+    // …but on an empty server even closed registration admits the first
+    // account (which then becomes administrator).
+    let (_d2, empty) = {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(d.path().join("t.db")).await.unwrap();
+        (d, s)
+    };
+    empty.set_registration_open(false).await.unwrap();
+    let owner = empty
+        .create_user(NewUser {
+            email: "owner@example.com".into(),
+            first_user_admin: true,
+            require_open_registration: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(owner.is_admin);
+    store.delete_user(uid).await.unwrap();
+    assert!(matches!(
+        store.get_user(uid).await,
+        Err(StorageError::NotFound(_))
+    ));
+    assert!(store.get_user(other.id).await.is_ok());
+    let catalog = store.get_catalog(uid).await.unwrap();
+    assert!(catalog.quick_activities.is_empty());
+    assert!(
+        !store
+            .get_catalog(other.id)
+            .await
+            .unwrap()
+            .quick_activities
+            .is_empty()
     );
 }

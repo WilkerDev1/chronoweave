@@ -156,6 +156,37 @@ pub struct User {
     pub auth_provider: AuthProvider,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// Server administrator (manages accounts; never sees their content).
+    #[serde(default)]
+    pub is_admin: bool,
+    /// A local password is set (Google-only accounts have none and cannot
+    /// unlink Google until they set one).
+    #[serde(default)]
+    pub has_password: bool,
+    /// Set after an administrator reset the password: the client should ask
+    /// for a new one. Cleared by `POST /account/password`.
+    #[serde(default)]
+    pub must_change_password: bool,
+    #[serde(default)]
+    pub disabled_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub last_active_at: Option<DateTime<Utc>>,
+}
+
+/// Longest accepted display name.
+pub const MAX_DISPLAY_NAME_LEN: usize = 120;
+
+/// Trims and validates a display name (non-empty, at most
+/// [`MAX_DISPLAY_NAME_LEN`] characters, no control characters).
+pub fn validate_display_name(name: &str) -> CoreResult<String> {
+    let name = validate_name("display_name", name)?;
+    if name.chars().count() > MAX_DISPLAY_NAME_LEN {
+        return Err(CoreError::validation(
+            "display_name",
+            format!("must be at most {MAX_DISPLAY_NAME_LEN} characters"),
+        ));
+    }
+    Ok(name)
 }
 
 /// Normalises and lightly validates an email address (lower-cased, trimmed).

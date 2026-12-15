@@ -4,20 +4,21 @@ use std::time::Duration as StdDuration;
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use chrono::Utc;
 use rand::Rng;
 use tracker_core::api::{
-    AuthProviders, AuthTokens, LoginRequest, RefreshRequest, RegisterRequest, WearPairCode,
-    WearPairExchange,
+    AuthProviders, AuthTokens, DeviceKind, LoginRequest, RefreshRequest, RegisterRequest,
+    WearPairCode, WearPairExchange, sanitize_device_name,
 };
 use tracker_core::models::User;
-use tracker_storage::{NewUser, StorageError};
+use tracker_storage::{NewUser, SignupPolicy, StorageError};
 
 use crate::AppState;
 use crate::auth::{
-    ApiJson, AuthUser, access_token, hash_pairing_code, hash_password, hash_refresh_token,
-    issue_tokens, random_token, validate_password, verify_password_constant_time,
+    ApiJson, AuthUser, Device, PendingPasswordSession, access_token, hash_pairing_code,
+    hash_password, hash_refresh_token, issue_tokens, random_token, validate_password,
+    verify_password_constant_time,
 };
 use crate::error::{ApiError, ApiResult};
 use crate::routes::ClientIp;
@@ -37,17 +38,36 @@ const REGISTER_WINDOW: StdDuration = StdDuration::from_secs(60 * 60);
 const PAIR_CREATE_MAX: usize = 10;
 const PAIR_CREATE_WINDOW: StdDuration = StdDuration::from_secs(10 * 60);
 
-pub async fn providers(State(s): State<AppState>) -> Json<AuthProviders> {
-    Json(AuthProviders {
+pub async fn providers(State(s): State<AppState>) -> ApiResult<Json<AuthProviders>> {
+    Ok(Json(AuthProviders {
         email: true,
         google: s.config.google.is_some(),
         google_client_id: s.config.google.as_ref().map(|g| g.client_id.clone()),
+        registration_open: s.store.registration_open().await?,
+    }))
+}
+
+/// Who may create an account right now. New accounts are refused while
+/// registration is closed, except on an empty server. Without
+/// `CHRONOWEAVE_ADMIN_EMAIL`, the first account becomes administrator.
+///
+/// No sign-up ever becomes administrator because of its (unverified)
+/// email: `CHRONOWEAVE_ADMIN_EMAIL` only promotes an existing account at
+/// startup ([`crate::bootstrap_admin`]), and `--promote-admin` does so
+/// from the CLI. `open` is a fast pre-check; account creation re-checks it
+/// atomically.
+pub(crate) async fn signup_policy(s: &AppState) -> ApiResult<SignupPolicy> {
+    let open = s.store.registration_open().await? || s.store.count_users().await? == 0;
+    Ok(SignupPolicy {
+        open,
+        first_user_admin: s.config.admin_email.is_none(),
     })
 }
 
 pub async fn register(
     State(s): State<AppState>,
     ip: ClientIp,
+    headers: HeaderMap,
     ApiJson(req): ApiJson<RegisterRequest>,
 ) -> ApiResult<(StatusCode, Json<AuthTokens>)> {
     if !s.limiter.check_and_record(
@@ -57,7 +77,16 @@ pub async fn register(
     ) {
         return Err(ApiError::TooManyRequests);
     }
+    let policy = signup_policy(&s).await?;
+    if !policy.open {
+        return Err(ApiError::registration_closed());
+    }
     validate_password(&req.password)?;
+    let device = Device::resolve(
+        req.device_name.as_deref(),
+        req.device_kind.as_deref(),
+        &headers,
+    );
     let hash = hash_password(req.password).await?;
     let user = s
         .store
@@ -66,16 +95,21 @@ pub async fn register(
             display_name: req.display_name,
             password_hash: Some(hash),
             timezone: req.timezone,
+            first_user_admin: policy.first_user_admin,
+            // Re-checked inside the transaction: registration may have been
+            // closed while the password was being hashed.
+            require_open_registration: true,
             ..Default::default()
         })
         .await?;
-    let tokens = issue_tokens(&s, user, None, s.config.refresh_ttl).await?;
+    let tokens = issue_tokens(&s, user, &device, s.config.refresh_ttl).await?;
     Ok((StatusCode::CREATED, Json(tokens)))
 }
 
 pub async fn login(
     State(s): State<AppState>,
     ip: ClientIp,
+    headers: HeaderMap,
     ApiJson(req): ApiJson<LoginRequest>,
 ) -> ApiResult<Json<AuthTokens>> {
     let email_key = format!("login:{}", req.email.trim().to_lowercase());
@@ -98,14 +132,18 @@ pub async fn login(
         return Err(ApiError::unauthorized("invalid email or password"));
     };
     s.limiter.clear(&email_key);
+    // Only revealed after a correct password.
+    if found.user.disabled_at.is_some() {
+        return Err(ApiError::account_disabled());
+    }
+    let user = found.user;
+    let device = Device::resolve(
+        req.device_name.as_deref(),
+        req.device_kind.as_deref(),
+        &headers,
+    );
     Ok(Json(
-        issue_tokens(
-            &s,
-            found.user,
-            req.device_name.as_deref(),
-            s.config.refresh_ttl,
-        )
-        .await?,
+        issue_tokens(&s, user, &device, s.config.refresh_ttl).await?,
     ))
 }
 
@@ -113,19 +151,29 @@ pub async fn refresh(
     State(s): State<AppState>,
     ApiJson(req): ApiJson<RefreshRequest>,
 ) -> ApiResult<Json<AuthTokens>> {
+    let old_hash = hash_refresh_token(&req.refresh_token);
+    // Disabled accounts get a clear 403 rather than a generic 401.
+    if let Some(owner) = s.store.refresh_token_owner(&old_hash).await?
+        && s.store.get_user(owner).await?.disabled_at.is_some()
+    {
+        return Err(ApiError::account_disabled());
+    }
     let new_refresh = random_token(32);
     // The new token keeps the family's lifetime (180 days for Wear OS).
     let rotation = s
         .store
         .rotate_refresh_token(
-            &hash_refresh_token(&req.refresh_token),
+            &old_hash,
             &hash_refresh_token(&new_refresh),
             s.config.refresh_ttl,
         )
         .await?;
     let user = s.store.get_user(rotation.user_id).await?;
+    if user.disabled_at.is_some() {
+        return Err(ApiError::account_disabled());
+    }
     Ok(Json(AuthTokens {
-        access_token: access_token(&s, user.id)?,
+        access_token: access_token(&s, user.id, Some(rotation.family_id))?,
         refresh_token: new_refresh,
         token_type: "Bearer".into(),
         expires_in: s.config.access_ttl.num_seconds(),
@@ -143,8 +191,13 @@ pub async fn logout(
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub async fn me(State(s): State<AppState>, AuthUser(uid): AuthUser) -> ApiResult<Json<User>> {
-    Ok(Json(s.store.get_user(uid).await?))
+/// `GET /auth/me` — also allowed while a temporary password is pending,
+/// so clients can show the "change your password" screen.
+pub async fn me(
+    State(s): State<AppState>,
+    PendingPasswordSession(session): PendingPasswordSession,
+) -> ApiResult<Json<User>> {
+    Ok(Json(s.store.get_user(session.user_id).await?))
 }
 
 /// Authenticated device asks for a 6-digit code to type on the watch.
@@ -219,8 +272,18 @@ pub async fn wear_pair_exchange(
         return Err(ApiError::unauthorized("invalid or expired pairing code"));
     };
     let user = s.store.get_user(uid).await?;
-    let device = req.device_name.as_deref().or(Some("Wear OS"));
+    if user.disabled_at.is_some() {
+        return Err(ApiError::account_disabled());
+    }
+    let device = Device {
+        name: req
+            .device_name
+            .as_deref()
+            .and_then(sanitize_device_name)
+            .unwrap_or_else(|| "Wear OS".into()),
+        kind: DeviceKind::Wear,
+    };
     Ok(Json(
-        issue_tokens(&s, user, device, s.config.wear_refresh_ttl).await?,
+        issue_tokens(&s, user, &device, s.config.wear_refresh_ttl).await?,
     ))
 }

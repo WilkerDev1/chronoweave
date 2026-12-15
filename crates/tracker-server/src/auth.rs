@@ -17,7 +17,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
-use tracker_core::api::AuthTokens;
+use tracker_core::api::{AuthTokens, DeviceKind, resolve_device};
 use tracker_core::models::User;
 use uuid::Uuid;
 
@@ -33,6 +33,10 @@ pub struct Claims {
     pub iat: i64,
     pub exp: i64,
     pub typ: String,
+    /// Session id (refresh-token family). Absent in tokens issued before v3;
+    /// when present, revoking the session invalidates the token at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sid: Option<Uuid>,
 }
 
 /// JSON body extractor whose rejections use the API error envelope.
@@ -51,8 +55,54 @@ pub struct ApiQuery<T>(pub T);
 pub struct ApiPath<T>(pub T);
 
 /// Authenticated caller (from `Authorization: Bearer <access token>`).
+///
+/// Besides the signature, every request checks that the account still
+/// exists and is not disabled, and that the token's session has not been
+/// revoked (see [`authenticate`]). Accounts that must change a temporary
+/// password are refused (403 `password_change_required`); the few routes
+/// that stay usable meanwhile take [`PendingPasswordSession`] instead.
 #[derive(Debug, Clone, Copy)]
 pub struct AuthUser(pub Uuid);
+
+/// A verified caller with its session and role (password ready, like
+/// [`AuthUser`]).
+#[derive(Debug, Clone, Copy)]
+pub struct AuthSession {
+    pub user_id: Uuid,
+    /// Session of the access token (`None` for pre-v3 tokens).
+    pub sid: Option<Uuid>,
+    pub is_admin: bool,
+    /// The account must change its temporary password first.
+    pub must_change_password: bool,
+}
+
+/// A verified caller that may still have to change a temporary password.
+/// Only for `GET /auth/me`, `POST /account/password` and session
+/// management.
+#[derive(Debug, Clone, Copy)]
+pub struct PendingPasswordSession(pub AuthSession);
+
+/// An authenticated administrator (403 `forbidden` otherwise).
+#[derive(Debug, Clone, Copy)]
+pub struct AdminUser(pub AuthSession);
+
+async fn pending_session_from_parts(parts: &Parts, state: &AppState) -> ApiResult<AuthSession> {
+    let token =
+        bearer(&parts.headers).ok_or_else(|| ApiError::unauthorized("missing bearer token"))?;
+    authenticate(state, token).await
+}
+
+async fn session_from_parts(parts: &Parts, state: &AppState) -> ApiResult<AuthSession> {
+    require_password_ready(pending_session_from_parts(parts, state).await?)
+}
+
+/// Refuses sessions whose account must change a temporary password.
+pub fn require_password_ready(session: AuthSession) -> ApiResult<AuthSession> {
+    if session.must_change_password {
+        return Err(ApiError::password_change_required());
+    }
+    Ok(session)
+}
 
 impl FromRequestParts<AppState> for AuthUser {
     type Rejection = ApiError;
@@ -61,10 +111,81 @@ impl FromRequestParts<AppState> for AuthUser {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let token =
-            bearer(&parts.headers).ok_or_else(|| ApiError::unauthorized("missing bearer token"))?;
-        Ok(AuthUser(verify_access_token(state, token)?))
+        Ok(AuthUser(session_from_parts(parts, state).await?.user_id))
     }
+}
+
+impl FromRequestParts<AppState> for AuthSession {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        session_from_parts(parts, state).await
+    }
+}
+
+impl FromRequestParts<AppState> for PendingPasswordSession {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(PendingPasswordSession(
+            pending_session_from_parts(parts, state).await?,
+        ))
+    }
+}
+
+impl FromRequestParts<AppState> for AdminUser {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let session = session_from_parts(parts, state).await?;
+        if !session.is_admin {
+            return Err(ApiError::forbidden(
+                "forbidden",
+                "Solo un administrador puede hacer esto.",
+            ));
+        }
+        Ok(AdminUser(session))
+    }
+}
+
+/// Verifies an access token and the live state behind it: the account must
+/// exist and be enabled, and the token's session (if it names one) must not
+/// be revoked. Records activity (throttled). Does **not** enforce
+/// `must_change_password` (see [`require_password_ready`]).
+pub async fn authenticate(state: &AppState, token: &str) -> ApiResult<AuthSession> {
+    let claims = decode_access_token(state, token)?;
+    let check = state
+        .store
+        .auth_check(claims.sub, claims.sid)
+        .await?
+        .ok_or_else(|| ApiError::unauthorized("account no longer exists"))?;
+    if check.disabled {
+        return Err(ApiError::account_disabled());
+    }
+    if !check.session_active {
+        return Err(ApiError::unauthorized("session has been revoked"));
+    }
+    if check.activity_stale
+        && let Err(e) = state.store.touch_activity(claims.sub, claims.sid).await
+    {
+        // Bookkeeping only: never fail the request over it.
+        tracing::warn!(error = %e, "could not record activity");
+    }
+    Ok(AuthSession {
+        user_id: claims.sub,
+        sid: claims.sid,
+        is_admin: check.is_admin,
+        must_change_password: check.must_change_password,
+    })
 }
 
 pub fn bearer(headers: &axum::http::HeaderMap) -> Option<&str> {
@@ -79,7 +200,13 @@ pub fn bearer(headers: &axum::http::HeaderMap) -> Option<&str> {
         .filter(|t| !t.is_empty())
 }
 
+/// Checks signature, expiry and type of an access token (no database
+/// access; use [`authenticate`] to also check account and session state).
 pub fn verify_access_token(state: &AppState, token: &str) -> ApiResult<Uuid> {
+    Ok(decode_access_token(state, token)?.sub)
+}
+
+pub fn decode_access_token(state: &AppState, token: &str) -> ApiResult<Claims> {
     let mut validation = Validation::new(Algorithm::HS256);
     validation.leeway = 30;
     let data = decode::<Claims>(
@@ -91,13 +218,29 @@ pub fn verify_access_token(state: &AppState, token: &str) -> ApiResult<Uuid> {
     if data.claims.typ != "access" {
         return Err(ApiError::unauthorized("wrong token type"));
     }
-    Ok(data.claims.sub)
+    Ok(data.claims)
 }
 
 pub fn random_token(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
     rand::rng().fill_bytes(&mut buf);
     URL_SAFE_NO_PAD.encode(buf)
+}
+
+/// Unambiguous characters for human-readable temporary passwords (no
+/// 0/O, 1/l/I).
+const TEMP_PASSWORD_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+
+/// Cryptographically random temporary password of `len` readable characters.
+pub fn temporary_password(len: usize) -> String {
+    use rand::Rng;
+    let mut rng = rand::rng();
+    (0..len)
+        .map(|_| {
+            let i = rng.random_range(0..TEMP_PASSWORD_ALPHABET.len());
+            char::from(TEMP_PASSWORD_ALPHABET[i])
+        })
+        .collect()
 }
 
 pub fn sha256_b64(input: &[u8]) -> String {
@@ -119,26 +262,50 @@ pub fn hash_pairing_code(state: &AppState, code: &str) -> String {
     URL_SAFE_NO_PAD.encode(h.finalize())
 }
 
-/// Issues an access JWT plus a new refresh token (persisted hashed).
+/// The device a new session is opened from.
+#[derive(Debug, Clone)]
+pub struct Device {
+    pub name: String,
+    pub kind: DeviceKind,
+}
+
+impl Device {
+    /// Explicit request fields first, then the `User-Agent` header.
+    pub fn resolve(
+        name: Option<&str>,
+        kind: Option<&str>,
+        headers: &axum::http::HeaderMap,
+    ) -> Self {
+        let ua = headers
+            .get(axum::http::header::USER_AGENT)
+            .and_then(|v| v.to_str().ok());
+        let (name, kind) = resolve_device(name, kind, ua);
+        Self { name, kind }
+    }
+}
+
+/// Issues an access JWT plus a new refresh token (persisted hashed) for a
+/// new session on `device`.
 pub async fn issue_tokens(
     state: &AppState,
     user: User,
-    device_name: Option<&str>,
+    device: &Device,
     refresh_ttl: Duration,
 ) -> ApiResult<AuthTokens> {
     let refresh = random_token(32);
-    state
+    let sid = state
         .store
-        .store_refresh_token(
+        .store_session_token(
             user.id,
             &hash_refresh_token(&refresh),
             None,
-            device_name,
+            Some(&device.name),
+            device.kind.as_str(),
             Utc::now() + refresh_ttl,
         )
         .await?;
     Ok(AuthTokens {
-        access_token: access_token(state, user.id)?,
+        access_token: access_token(state, user.id, Some(sid))?,
         refresh_token: refresh,
         token_type: "Bearer".into(),
         expires_in: state.config.access_ttl.num_seconds(),
@@ -146,13 +313,14 @@ pub async fn issue_tokens(
     })
 }
 
-pub fn access_token(state: &AppState, user_id: Uuid) -> ApiResult<String> {
+pub fn access_token(state: &AppState, user_id: Uuid, sid: Option<Uuid>) -> ApiResult<String> {
     let now = Utc::now();
     let claims = Claims {
         sub: user_id,
         iat: now.timestamp(),
         exp: (now + state.config.access_ttl).timestamp(),
         typ: "access".into(),
+        sid,
     };
     encode(
         &Header::new(Algorithm::HS256),
@@ -160,6 +328,14 @@ pub fn access_token(state: &AppState, user_id: Uuid) -> ApiResult<String> {
         &EncodingKey::from_secret(&state.config.jwt_secret),
     )
     .map_err(|e| ApiError::Internal(format!("token signing failed: {e}")))
+}
+
+/// [`validate_password`] reporting errors on `field`.
+pub fn validate_password_field(field: &str, password: &str) -> ApiResult<()> {
+    validate_password(password).map_err(|e| match e {
+        ApiError::Validation { message, .. } => ApiError::validation(field, message),
+        other => other,
+    })
 }
 
 pub fn validate_password(password: &str) -> ApiResult<()> {
@@ -277,8 +453,12 @@ impl RateLimiter {
 
     pub fn record_failure(&self, key: &str) {
         let mut map = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        Self::push_event(&mut map, key);
+    }
+
+    fn push_event(map: &mut HashMap<String, VecDeque<Instant>>, key: &str) {
         if !map.contains_key(key) && map.len() >= RATE_LIMITER_MAX_KEYS {
-            Self::evict(&mut map);
+            Self::evict(map);
         }
         let q = map.entry(key.to_string()).or_default();
         q.push_back(Instant::now());
@@ -289,12 +469,20 @@ impl RateLimiter {
     }
 
     /// Records one event and returns `false` when the key is over `max`
-    /// events within `window` (the event is then not recorded).
+    /// events within `window` (the event is then not recorded). Check and
+    /// record happen under one lock, so concurrent callers cannot all slip
+    /// past the limit.
     pub fn check_and_record(&self, key: &str, max: usize, window: StdDuration) -> bool {
-        if self.is_blocked(key, max, window) {
-            return false;
+        let mut map = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(q) = map.get_mut(key) {
+            while q.front().is_some_and(|t| t.elapsed() > window) {
+                q.pop_front();
+            }
+            if q.len() >= max {
+                return false;
+            }
         }
-        self.record_failure(key);
+        Self::push_event(&mut map, key);
         true
     }
 

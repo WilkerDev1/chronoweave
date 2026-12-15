@@ -548,3 +548,30 @@ async fn registration_and_pairing_creation_are_rate_limited() {
     }
     assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
 }
+
+#[tokio::test]
+async fn wear_goals_summary_labels_every_period() {
+    let t = TestApp::new().await;
+    let sess = t.register("periods@example.com", "UTC").await;
+    let tok = sess.access.as_str();
+    let today = chrono::Utc::now().date_naive();
+    for body in [
+        json!({"name": "D", "target_seconds": 3600, "period": "daily"}),
+        json!({"name": "W", "target_seconds": 3600, "period": "weekly"}),
+        json!({"name": "M", "target_seconds": 3600, "period": "monthly"}),
+        json!({"name": "C", "target_seconds": 3600, "period": "custom",
+               "start_date": today - chrono::Duration::days(3),
+               "end_date": today + chrono::Duration::days(3)}),
+    ] {
+        let (s, g) = t.post("/api/v1/goals", tok, body).await;
+        assert_eq!(s, StatusCode::CREATED, "{g}");
+    }
+    let (_, snap) = t.get("/api/v1/wear/snapshot", tok).await;
+    let periods: Vec<&str> = snap["goals_summary"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["period"].as_str().expect("every goal has a period"))
+        .collect();
+    assert_eq!(periods, ["day", "week", "month", "custom"]);
+}

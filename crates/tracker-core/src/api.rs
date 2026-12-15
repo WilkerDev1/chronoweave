@@ -20,6 +20,12 @@ pub struct RegisterRequest {
     pub display_name: Option<String>,
     #[serde(default)]
     pub timezone: Option<String>,
+    #[serde(default)]
+    pub device_name: Option<String>,
+    /// `web | desktop | android | wear | unknown`; derived from the
+    /// `User-Agent` when absent.
+    #[serde(default)]
+    pub device_kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -28,6 +34,8 @@ pub struct LoginRequest {
     pub password: String,
     #[serde(default)]
     pub device_name: Option<String>,
+    #[serde(default)]
+    pub device_kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -51,6 +59,13 @@ pub struct AuthProviders {
     pub google: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub google_client_id: Option<String>,
+    /// New accounts may be created (older servers: always).
+    #[serde(default = "default_true")]
+    pub registration_open: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -58,6 +73,300 @@ pub struct GoogleIdTokenRequest {
     pub id_token: String,
     #[serde(default)]
     pub device_name: Option<String>,
+    #[serde(default)]
+    pub device_kind: Option<String>,
+}
+
+/// `POST /account/google/link/start`: where to send the browser to link
+/// Google to the signed-in account (Authorization Code + PKCE).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GoogleLinkStart {
+    pub authorize_url: String,
+}
+
+// ------------------------------------------------- devices & sessions ----
+
+/// Kind of client holding a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceKind {
+    Web,
+    Desktop,
+    Android,
+    Wear,
+    #[default]
+    Unknown,
+}
+
+impl DeviceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Web => "web",
+            Self::Desktop => "desktop",
+            Self::Android => "android",
+            Self::Wear => "wear",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// Lenient parse: unrecognised values become [`DeviceKind::Unknown`].
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "web" | "browser" => Self::Web,
+            "desktop" => Self::Desktop,
+            "android" | "mobile" => Self::Android,
+            "wear" | "wear_os" | "wearos" | "watch" => Self::Wear,
+            _ => Self::Unknown,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Web => "Navegador",
+            Self::Desktop => "Escritorio",
+            Self::Android => "Android",
+            Self::Wear => "Wear OS",
+            Self::Unknown => "Dispositivo desconocido",
+        }
+    }
+}
+
+/// Longest stored device name.
+pub const MAX_DEVICE_NAME_LEN: usize = 80;
+
+/// Trims a client-supplied device name, drops control characters and caps
+/// its length; `None` when nothing usable is left.
+pub fn sanitize_device_name(name: &str) -> Option<String> {
+    let cleaned: String = name
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let capped: String = cleaned.chars().take(MAX_DEVICE_NAME_LEN).collect();
+    (!capped.is_empty()).then_some(capped)
+}
+
+/// Best-effort device description from a `User-Agent` header: a readable
+/// name ("Firefox en Linux") and a [`DeviceKind`].
+pub fn device_from_user_agent(ua: Option<&str>) -> (String, DeviceKind) {
+    let Some(ua) = ua.map(str::trim).filter(|u| !u.is_empty()) else {
+        return (DeviceKind::Unknown.label().into(), DeviceKind::Unknown);
+    };
+    let lower = ua.to_ascii_lowercase();
+    if lower.contains("wear os") || lower.contains("wearos") || lower.contains("; wear") {
+        return ("Wear OS".into(), DeviceKind::Wear);
+    }
+    if lower.contains("tauri")
+        || lower.contains("electron")
+        || lower.contains("chronoweave-desktop")
+    {
+        return (
+            format!("ChronoWeave en {}", os_of(&lower).unwrap_or("escritorio")),
+            DeviceKind::Desktop,
+        );
+    }
+    if lower.contains("okhttp") || lower.contains("dalvik") || lower.contains("; wv)") {
+        return ("ChronoWeave en Android".into(), DeviceKind::Android);
+    }
+    if lower.starts_with("mozilla/") {
+        let browser = if lower.contains("edg/") {
+            "Edge"
+        } else if lower.contains("opr/") || lower.contains("opera") {
+            "Opera"
+        } else if lower.contains("firefox/") {
+            "Firefox"
+        } else if lower.contains("chrome/") || lower.contains("chromium/") {
+            "Chrome"
+        } else if lower.contains("safari/") {
+            "Safari"
+        } else {
+            DeviceKind::Web.label()
+        };
+        let name = match os_of(&lower) {
+            Some(os) => format!("{browser} en {os}"),
+            None => browser.to_string(),
+        };
+        return (name, DeviceKind::Web);
+    }
+    // Tool or library ("curl/8.0", "okhttp/4" handled above): first product token.
+    let product = ua.split(['/', ' ']).next().unwrap_or_default();
+    let name = sanitize_device_name(product).unwrap_or_else(|| DeviceKind::Unknown.label().into());
+    (name, DeviceKind::Unknown)
+}
+
+fn os_of(lower_ua: &str) -> Option<&'static str> {
+    if lower_ua.contains("android") {
+        Some("Android")
+    } else if lower_ua.contains("iphone") || lower_ua.contains("ipad") {
+        Some("iOS")
+    } else if lower_ua.contains("windows") {
+        Some("Windows")
+    } else if lower_ua.contains("mac os") || lower_ua.contains("macintosh") {
+        Some("macOS")
+    } else if lower_ua.contains("cros") {
+        Some("ChromeOS")
+    } else if lower_ua.contains("linux") || lower_ua.contains("x11") {
+        Some("Linux")
+    } else {
+        None
+    }
+}
+
+/// Resolves the device of a new session: explicit fields win, the
+/// `User-Agent` fills the gaps.
+pub fn resolve_device(
+    name: Option<&str>,
+    kind: Option<&str>,
+    user_agent: Option<&str>,
+) -> (String, DeviceKind) {
+    let (ua_name, ua_kind) = device_from_user_agent(user_agent);
+    let kind = kind
+        .map(DeviceKind::parse)
+        .filter(|k| *k != DeviceKind::Unknown)
+        .unwrap_or(ua_kind);
+    if let Some(name) = name.and_then(sanitize_device_name) {
+        return (name, kind);
+    }
+    if kind == ua_kind {
+        return (ua_name, kind);
+    }
+    let os = user_agent.and_then(|u| os_of(&u.to_ascii_lowercase()));
+    let name = match kind {
+        DeviceKind::Desktop => format!("ChronoWeave en {}", os.unwrap_or("escritorio")),
+        DeviceKind::Android => "ChronoWeave en Android".into(),
+        DeviceKind::Wear | DeviceKind::Web | DeviceKind::Unknown => kind.label().into(),
+    };
+    (name, kind)
+}
+
+/// One signed-in device (a refresh-token family) of the caller.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AccountSession {
+    /// Session id (stable across refresh-token rotations).
+    pub id: Uuid,
+    pub device_name: String,
+    pub device_kind: DeviceKind,
+    pub created_at: DateTime<Utc>,
+    pub last_used_at: Option<DateTime<Utc>>,
+    pub expires_at: DateTime<Utc>,
+    /// The session the request was made with.
+    #[serde(default)]
+    pub is_current: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccountSessions {
+    pub sessions: Vec<AccountSession>,
+}
+
+// ---------------------------------------------------------- account ----
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateProfileRequest {
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChangePasswordRequest {
+    /// Required when the account already has a password.
+    #[serde(default)]
+    pub current_password: Option<String>,
+    pub new_password: String,
+    #[serde(default)]
+    pub revoke_other_sessions: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChangePasswordResponse {
+    pub user: User,
+    pub revoked_sessions: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeleteAccountRequest {
+    pub confirm_email: String,
+    #[serde(default)]
+    pub current_password: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct RevokedSessions {
+    pub revoked: u64,
+}
+
+// ------------------------------------------------------------ admin ----
+//
+// Privacy invariant: admin DTOs carry account metadata and aggregate counts
+// only — never entries, notes, names of projects/tasks/tags, goals or
+// attachment names/contents.
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AdminOverview {
+    pub registration_open: bool,
+    pub total_users: i64,
+    pub active_users: i64,
+    pub disabled_users: i64,
+    /// Bytes of stored attachment blobs (deduplicated).
+    pub total_storage_bytes: i64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct ServerConfigView {
+    pub registration_open: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct AdminConfigPatch {
+    pub registration_open: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AdminUserSummary {
+    pub id: Uuid,
+    pub email: String,
+    pub display_name: String,
+    pub auth_provider: crate::models::AuthProvider,
+    pub is_admin: bool,
+    pub has_password: bool,
+    pub must_change_password: bool,
+    pub disabled_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub last_active_at: Option<DateTime<Utc>>,
+    /// Non-deleted time entries.
+    pub entry_count: i64,
+    /// Stored attachments (including ones in the trash).
+    pub attachment_count: i64,
+    /// Bytes of those attachments.
+    pub storage_bytes: i64,
+    pub active_session_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminUserList {
+    pub users: Vec<AdminUserSummary>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct AdminUserPatch {
+    #[serde(default)]
+    pub is_admin: Option<bool>,
+    #[serde(default)]
+    pub disabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AdminResetPasswordRequest {
+    #[serde(default)]
+    pub new_password: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminResetPasswordResponse {
+    pub user_id: Uuid,
+    pub temporary_password: String,
+    pub revoked_sessions: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -462,8 +771,8 @@ pub struct WearGoalSummary {
     pub actual_ms: i64,
     pub target_ms: i64,
     pub pacing: crate::models::PacingStatus,
-    /// `"day"` or `"week"`; absent for monthly and custom goals, which the
-    /// watch shows without a period label.
+    /// `"day" | "week" | "month" | "custom"` (watch labels: Hoy / Semana /
+    /// Mes / Período). Optional for older servers, which omitted it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub period: Option<String>,
 }
@@ -590,6 +899,53 @@ pub fn wear_action_time(client_ts_ms: Option<i64>, now: DateTime<Utc>) -> DateTi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn devices_from_user_agents_and_explicit_fields() {
+        let ff = "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0";
+        assert_eq!(
+            device_from_user_agent(Some(ff)),
+            ("Firefox en Linux".into(), DeviceKind::Web)
+        );
+        let chrome_win = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+        assert_eq!(
+            device_from_user_agent(Some(chrome_win)).0,
+            "Chrome en Windows"
+        );
+        let webview = "Mozilla/5.0 (Linux; Android 14; Pixel 8; wv) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36";
+        assert_eq!(device_from_user_agent(Some(webview)).1, DeviceKind::Android);
+        assert_eq!(
+            device_from_user_agent(Some("okhttp/4.12.0")).1,
+            DeviceKind::Android
+        );
+        assert_eq!(
+            device_from_user_agent(Some("curl/8.5.0")),
+            ("curl".into(), DeviceKind::Unknown)
+        );
+        assert_eq!(device_from_user_agent(None).1, DeviceKind::Unknown);
+        // Explicit fields win; the name is sanitised.
+        assert_eq!(
+            resolve_device(Some("  Mi\u{7}  portátil "), Some("desktop"), Some(ff)),
+            ("Mi portátil".into(), DeviceKind::Desktop)
+        );
+        assert_eq!(
+            resolve_device(None, Some("desktop"), Some(ff)),
+            ("ChronoWeave en Linux".into(), DeviceKind::Desktop)
+        );
+        assert_eq!(
+            resolve_device(None, Some("nonsense"), Some(ff)),
+            ("Firefox en Linux".into(), DeviceKind::Web)
+        );
+        assert_eq!(DeviceKind::parse("WEAR"), DeviceKind::Wear);
+        assert_eq!(
+            sanitize_device_name(&"x".repeat(500)).unwrap().len(),
+            MAX_DEVICE_NAME_LEN
+        );
+        assert_eq!(sanitize_device_name(" \n "), None);
+        // Older servers omit `registration_open`.
+        let p: AuthProviders = serde_json::from_str(r#"{"email":true,"google":false}"#).unwrap();
+        assert!(p.registration_open);
+    }
 
     #[test]
     fn patch_distinguishes_absent_and_null() {

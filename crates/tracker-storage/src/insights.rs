@@ -507,7 +507,8 @@ async fn wear_snapshot_in(
                     period: match g.period {
                         GoalPeriod::Daily => Some("day".into()),
                         GoalPeriod::Weekly => Some("week".into()),
-                        GoalPeriod::Monthly | GoalPeriod::Custom => None,
+                        GoalPeriod::Monthly => Some("month".into()),
+                        GoalPeriod::Custom => Some("custom".into()),
                     },
                 }
             })

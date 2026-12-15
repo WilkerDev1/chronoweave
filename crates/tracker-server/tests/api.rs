@@ -21,7 +21,10 @@ async fn auth_register_login_refresh_me_logout() {
     assert_eq!(s, StatusCode::OK);
     assert_eq!(health["status"], "ok");
     let (_, providers) = t.call("GET", "/api/v1/auth/providers", None, None).await;
-    assert_eq!(providers, json!({ "email": true, "google": false }));
+    assert_eq!(
+        providers,
+        json!({ "email": true, "google": false, "registration_open": true })
+    );
 
     let sess = t.register("ana@example.com", "America/Santo_Domingo").await;
     let (s, dup) = t

@@ -11,6 +11,7 @@
 //! Every mutation of a synchronised entity appends to `sync_log` in the same
 //! transaction and, after commit, broadcasts a [`ChangeNotice`] (used for SSE).
 
+mod account;
 mod backup;
 mod catalog;
 mod entries;
@@ -35,9 +36,13 @@ use tokio::sync::broadcast;
 use tracker_core::sync::SyncEntityType;
 use uuid::Uuid;
 
+pub use account::{AuthCheck, REGISTRATION_OPEN_KEY};
 pub use error::{StorageError, StorageResult};
 pub use seed::STARTER_ACTIVITIES;
-pub use users::{GOOGLE_LINK_REQUIRED, GoogleSignIn, NewUser, PasswordUser, RefreshRotation};
+pub use users::{
+    GOOGLE_LINK_REQUIRED, GoogleSignIn, NewUser, OAuthState, PasswordUser, RefreshRotation,
+    SignupPolicy,
+};
 
 /// Latest full schema (fresh databases).
 const SCHEMA_LATEST: &str = include_str!("schema.sql");
@@ -56,7 +61,35 @@ CREATE TABLE IF NOT EXISTS wear_action_receipts (
 CREATE INDEX IF NOT EXISTS wear_action_receipts_recent_idx ON wear_action_receipts(user_id, created_at);
 CREATE INDEX IF NOT EXISTS wear_pairing_user_idx ON wear_pairing_codes(user_id);
 ";
-const SCHEMA_VERSION: i64 = 2;
+/// v2 → v3 (accounts & administration): columns added only when missing,
+/// so the step is idempotent (also run on fresh databases, where it is a
+/// no-op).
+const MIGRATION_V3_COLUMNS: [(&str, &str, &str); 6] = [
+    ("users", "is_admin", "INTEGER NOT NULL DEFAULT 0"),
+    ("users", "disabled_at", "INTEGER"),
+    ("users", "last_active_at", "INTEGER"),
+    (
+        "users",
+        "must_change_password",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
+    (
+        "refresh_tokens",
+        "device_kind",
+        "TEXT NOT NULL DEFAULT 'unknown'",
+    ),
+    ("refresh_tokens", "last_used_at", "INTEGER"),
+];
+const MIGRATION_V3_TABLES: &str = "
+CREATE TABLE IF NOT EXISTS server_config (
+    key        TEXT PRIMARY KEY NOT NULL,
+    value      TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+";
+/// v3 → v4: browser Google-link flow (idempotent, like v3).
+const MIGRATION_V4_COLUMNS: [(&str, &str, &str); 1] = [("oauth_states", "link_user_id", "TEXT")];
+const SCHEMA_VERSION: i64 = 4;
 
 /// Broadcast after every committed change (one per sync-log row).
 #[derive(Debug, Clone, Serialize)]
@@ -170,6 +203,12 @@ async fn migrate(pool: &SqlitePool) -> StorageResult<()> {
             .await
             .map_err(|e| StorageError::Migration(e.to_string()))?;
     }
+    if version < 3 {
+        migrate_v3(&mut tx).await?;
+    }
+    if version < 4 {
+        add_missing_columns(&mut tx, &MIGRATION_V4_COLUMNS).await?;
+    }
     if version > SCHEMA_VERSION {
         return Err(StorageError::Migration(format!(
             "database schema v{version} is newer than this build (v{SCHEMA_VERSION})"
@@ -179,6 +218,40 @@ async fn migrate(pool: &SqlitePool) -> StorageResult<()> {
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    Ok(())
+}
+
+async fn migrate_v3(conn: &mut SqliteConnection) -> StorageResult<()> {
+    let fail = |e: sqlx::Error| StorageError::Migration(e.to_string());
+    add_missing_columns(conn, &MIGRATION_V3_COLUMNS).await?;
+    sqlx::raw_sql(MIGRATION_V3_TABLES)
+        .execute(&mut *conn)
+        .await
+        .map_err(fail)?;
+    Ok(())
+}
+
+/// Adds each `(table, column, declaration)` that is not present yet.
+async fn add_missing_columns(
+    conn: &mut SqliteConnection,
+    columns: &[(&str, &str, &str)],
+) -> StorageResult<()> {
+    let fail = |e: sqlx::Error| StorageError::Migration(e.to_string());
+    for &(table, column, decl) in columns {
+        let present: i64 = sqlx::query_scalar(&format!(
+            "SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = ?"
+        ))
+        .bind(column)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(fail)?;
+        if present == 0 {
+            sqlx::raw_sql(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"))
+                .execute(&mut *conn)
+                .await
+                .map_err(fail)?;
+        }
+    }
     Ok(())
 }
 

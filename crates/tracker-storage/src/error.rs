@@ -16,6 +16,10 @@ pub enum StorageError {
     Invalid(#[from] CoreError),
     #[error("unauthorized: {0}")]
     Unauthorized(String),
+    /// New accounts are not accepted (registration closed and the server
+    /// already has accounts). Checked inside the creating transaction.
+    #[error("registration is closed")]
+    RegistrationClosed,
     #[error("database error: {0}")]
     Database(sqlx::Error),
     #[error("serialization error: {0}")]

@@ -501,6 +501,14 @@ pub async fn login(
             email: email.to_string(),
             password: password.to_string(),
             device_name,
+            device_kind: Some(
+                if cfg!(target_os = "android") {
+                    "android"
+                } else {
+                    "desktop"
+                }
+                .into(),
+            ),
         })
         .send()
         .await
@@ -1002,7 +1010,8 @@ pub struct LinkRequest {
 enum Msg {
     Kick,
     SyncNow(oneshot::Sender<SyncStatus>),
-    Link(LinkRequest, oneshot::Sender<CommandResult<SyncStatus>>),
+    // Boxed: a `LinkRequest` (tokens + user) dwarfs the other variants.
+    Link(Box<LinkRequest>, oneshot::Sender<CommandResult<SyncStatus>>),
     Unlink(oneshot::Sender<SyncStatus>),
     SetInterval(u64, oneshot::Sender<SyncStatus>),
 }
@@ -1169,7 +1178,7 @@ impl SyncHandle {
     }
 
     pub async fn link(&self, req: LinkRequest) -> CommandResult<SyncStatus> {
-        self.ask(|reply| Msg::Link(req, reply)).await?
+        self.ask(|reply| Msg::Link(Box::new(req), reply)).await?
     }
 
     /// Signs out (revokes the refresh token) and stops syncing. Local data stays.
@@ -1254,7 +1263,7 @@ impl Worker {
                 let _ = reply.send(self.snapshot());
             }
             Msg::Link(req, reply) => {
-                let res = self.link(req).await;
+                let res = self.link(*req).await;
                 if res.is_ok() {
                     self.round().await;
                 }

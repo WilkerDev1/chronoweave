@@ -1,6 +1,8 @@
 //! HTTP handlers. All JSON is `snake_case`; errors use the envelope in
 //! [`crate::error`].
 
+pub mod account;
+pub mod admin;
 pub mod auth;
 pub mod catalog;
 pub mod entries;

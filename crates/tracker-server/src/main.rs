@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 
 use tracing_subscriber::EnvFilter;
-use tracker_server::{AppState, Config, build_app};
+use tracker_server::{AppState, Config, bootstrap_admin, build_app};
 use tracker_storage::Store;
 
 #[tokio::main]
@@ -12,9 +12,44 @@ async fn main() {
                 .unwrap_or_else(|_| EnvFilter::new("info,tower_http=info")),
         )
         .init();
-    if let Err(e) = run().await {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.first().map(String::as_str) {
+        Some("--promote-admin") => match args.get(1) {
+            Some(email) if args.len() == 2 => promote_admin(email).await,
+            _ => Err("usage: tracker-server --promote-admin <email>".into()),
+        },
+        Some("--help" | "-h") => {
+            println!(
+                "usage: tracker-server                         run the server (configured by environment)\n       tracker-server --promote-admin <email>  make an existing account administrator and exit"
+            );
+            Ok(())
+        }
+        Some(other) => Err(format!("unknown argument {other:?} (see --help)")),
+        None => run().await,
+    };
+    if let Err(e) = result {
         tracing::error!("{e}");
         std::process::exit(1);
+    }
+}
+
+/// `--promote-admin <email>`: grants the admin role in SQLite and exits.
+async fn promote_admin(email: &str) -> Result<(), String> {
+    let config = Config::from_env()?;
+    let store = Store::open(&config.db_path)
+        .await
+        .map_err(|e| format!("cannot open database: {e}"))?;
+    let promoted = store
+        .promote_admin_by_email(email)
+        .await
+        .map_err(|e| format!("cannot promote {email}: {e}"));
+    store.close().await;
+    match promoted? {
+        Some(user) => {
+            tracing::info!(user = %user.id, email = %user.email, "account is now administrator");
+            Ok(())
+        }
+        None => Err(format!("no account with email {email:?}")),
     }
 }
 
@@ -33,7 +68,11 @@ async fn run() -> Result<(), String> {
         .await
         .map_err(|e| format!("cannot bind {}: {e}", config.bind))?;
     tracing::info!("listening on http://{}", config.bind);
-    let app = build_app(AppState::new(store.clone(), config)?);
+    let state = AppState::new(store.clone(), config)?;
+    if bootstrap_admin(&state).await? {
+        tracing::info!("CHRONOWEAVE_ADMIN_EMAIL account is administrator");
+    }
+    let app = build_app(state);
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),

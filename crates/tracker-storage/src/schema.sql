@@ -1,4 +1,4 @@
--- tracker schema (latest, currently v2; SQLite, WAL). Fresh databases run this
+-- tracker schema (latest, currently v3; SQLite, WAL). Fresh databases run this
 -- file; older ones are upgraded step by step in `lib.rs::migrate`. All timestamps are INTEGER milliseconds since
 -- the Unix epoch (UTC). UUIDs are stored as canonical hyphenated TEXT.
 --
@@ -16,21 +16,31 @@ CREATE TABLE IF NOT EXISTS users (
     google_sub    TEXT UNIQUE,
     auth_provider TEXT NOT NULL CHECK (auth_provider IN ('email', 'google', 'both')),
     created_at    INTEGER NOT NULL,
-    updated_at    INTEGER NOT NULL
+    updated_at    INTEGER NOT NULL,
+    -- v3: administration. `disabled_at` NULL = active; `last_active_at` is
+    -- refreshed (throttled) on authenticated requests.
+    is_admin             INTEGER NOT NULL DEFAULT 0,
+    disabled_at          INTEGER,
+    last_active_at       INTEGER,
+    must_change_password INTEGER NOT NULL DEFAULT 0
 );
 
 -- `ttl_seconds` (v2): lifetime granted at issue time, preserved across rotations.
+-- A *session* is a token family (`family_id`, embedded as `sid` in access
+-- tokens); `device_kind` / `last_used_at` (v3) describe it.
 CREATE TABLE IF NOT EXISTS refresh_tokens (
-    id          TEXT PRIMARY KEY NOT NULL,
-    user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    token_hash  TEXT NOT NULL UNIQUE,
-    family_id   TEXT NOT NULL,
-    device_name TEXT,
-    created_at  INTEGER NOT NULL,
-    expires_at  INTEGER NOT NULL,
-    revoked_at  INTEGER,
-    replaced_by TEXT,
-    ttl_seconds INTEGER
+    id           TEXT PRIMARY KEY NOT NULL,
+    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash   TEXT NOT NULL UNIQUE,
+    family_id    TEXT NOT NULL,
+    device_name  TEXT,
+    created_at   INTEGER NOT NULL,
+    expires_at   INTEGER NOT NULL,
+    revoked_at   INTEGER,
+    replaced_by  TEXT,
+    ttl_seconds  INTEGER,
+    device_kind  TEXT NOT NULL DEFAULT 'unknown',
+    last_used_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS refresh_tokens_user_idx ON refresh_tokens(user_id);
 CREATE INDEX IF NOT EXISTS refresh_tokens_family_idx ON refresh_tokens(family_id);
@@ -49,6 +59,9 @@ CREATE TABLE IF NOT EXISTS oauth_states (
     state         TEXT PRIMARY KEY NOT NULL,
     code_verifier TEXT NOT NULL,
     redirect_to   TEXT,
+    -- Set when the flow links Google to this signed-in account instead of
+    -- signing in.
+    link_user_id  TEXT,
     created_at    INTEGER NOT NULL,
     expires_at    INTEGER NOT NULL
 );
@@ -221,3 +234,11 @@ CREATE TABLE IF NOT EXISTS wear_action_receipts (
 );
 CREATE INDEX IF NOT EXISTS wear_action_receipts_recent_idx ON wear_action_receipts(user_id, created_at);
 CREATE INDEX IF NOT EXISTS wear_pairing_user_idx ON wear_pairing_codes(user_id);
+
+-- Server-wide settings managed by administrators (v3), e.g.
+-- `registration_open` = 'true' | 'false'.
+CREATE TABLE IF NOT EXISTS server_config (
+    key        TEXT PRIMARY KEY NOT NULL,
+    value      TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);

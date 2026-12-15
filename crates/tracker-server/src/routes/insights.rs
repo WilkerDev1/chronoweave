@@ -22,7 +22,9 @@ use tracker_core::sync::{SyncPullRequest, SyncPullResponse, SyncPushRequest, Syn
 use uuid::Uuid;
 
 use crate::AppState;
-use crate::auth::{ApiJson, ApiPath, ApiQuery, AuthUser, bearer, verify_access_token};
+use crate::auth::{
+    ApiJson, ApiPath, ApiQuery, AuthUser, authenticate, bearer, require_password_ready,
+};
 use crate::error::{ApiError, ApiResult};
 
 // ------------------------------------------------------------------- goals
@@ -188,7 +190,8 @@ pub async fn events(
         .map(str::to_string)
         .or(q.token)
         .ok_or_else(|| ApiError::unauthorized("missing token"))?;
-    let uid = verify_access_token(&s, &token)?;
+    let session = require_password_ready(authenticate(&s, &token).await?)?;
+    let uid = session.user_id;
     // Subscribe before reading the cursor: a change committed in between is
     // then delivered (possibly also covered by `seq`) instead of being lost.
     let rx = s.store.subscribe();
@@ -212,7 +215,25 @@ pub async fn events(
             }
         }
     });
-    Ok(Sse::new(ready.chain(changes)).keep_alive(
+    // The access token is only checked once, at connect time: re-check the
+    // account and session periodically and end the stream once the account
+    // is disabled or deleted, or the session revoked.
+    let store = s.store.clone();
+    let every = s.config.events_session_check;
+    let revoked = async move {
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+        loop {
+            tick.tick().await;
+            match store.check_session_active(uid, session.sid).await {
+                Ok(true) => {}
+                Ok(false) => break,
+                // Transient storage failure: keep the stream, retry later.
+                Err(e) => tracing::warn!(error = %e, "SSE session check failed"),
+            }
+        }
+    };
+    let stream = ready.chain(changes).take_until(revoked);
+    Ok(Sse::new(stream).keep_alive(
         KeepAlive::new()
             .interval(StdDuration::from_secs(20))
             .text("ping"),

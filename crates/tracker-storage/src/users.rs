@@ -28,6 +28,40 @@ pub enum GoogleSignIn {
     /// with the password first and link Google explicitly (prevents
     /// account pre-hijacking).
     EmailAccountExists,
+    /// No account matches and the server does not accept new sign-ups.
+    SignupClosed,
+}
+
+/// Whether a sign-in may create an account, and with which privileges.
+///
+/// `open` is only a fast pre-check: account creation re-checks
+/// registration atomically (see [`NewUser::require_open_registration`]).
+/// No sign-up path ever grants the administrator role by email; that is
+/// done at startup / from the CLI for an existing account.
+#[derive(Debug, Clone, Copy)]
+pub struct SignupPolicy {
+    /// New accounts may be created.
+    pub open: bool,
+    /// The account becomes administrator when it is the first on the server.
+    pub first_user_admin: bool,
+}
+
+impl Default for SignupPolicy {
+    fn default() -> Self {
+        Self {
+            open: true,
+            first_user_admin: false,
+        }
+    }
+}
+
+/// A pending OAuth (PKCE) flow, as stored by [`Store::save_oauth_state`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OAuthState {
+    pub code_verifier: String,
+    pub redirect_to: Option<String>,
+    /// Account that started a "link Google" flow (`None` = sign-in flow).
+    pub link_user_id: Option<Uuid>,
 }
 
 /// Message returned when Google sign-in hits an unlinked password account.
@@ -38,6 +72,7 @@ pub const GOOGLE_LINK_REQUIRED: &str =
 #[derive(Debug, Clone)]
 pub struct RefreshRotation {
     pub user_id: Uuid,
+    /// Session id (`sid`): the token family.
     pub family_id: Uuid,
     /// Lifetime given to the new refresh token.
     pub ttl: Duration,
@@ -52,12 +87,21 @@ pub struct NewUser {
     pub google_sub: Option<String>,
     pub avatar_url: Option<String>,
     pub timezone: Option<String>,
+    /// Create as administrator when no other account exists yet (decided
+    /// inside the creating transaction, so concurrent sign-ups cannot both win).
+    pub first_user_admin: bool,
+    /// Refuse with [`StorageError::RegistrationClosed`] unless registration
+    /// is open or the server has no account yet. Checked inside the creating
+    /// transaction, so an admin closing registration while a sign-up is
+    /// hashing its password cannot be bypassed.
+    pub require_open_registration: bool,
 }
 
-const USER_COLS: &str = "id, email, display_name, avatar_url, auth_provider, created_at, updated_at, password_hash, google_sub";
+const USER_COLS: &str = "id, email, display_name, avatar_url, auth_provider, created_at, updated_at, password_hash, google_sub, is_admin, disabled_at, last_active_at, must_change_password";
 
 fn user_from_row(row: &SqliteRow) -> StorageResult<User> {
     let provider: String = row.try_get("auth_provider")?;
+    let password_hash: Option<String> = row.try_get("password_hash")?;
     Ok(User {
         id: uuid_of(row, "id")?,
         email: row.try_get("email")?,
@@ -66,6 +110,13 @@ fn user_from_row(row: &SqliteRow) -> StorageResult<User> {
         auth_provider: AuthProvider::parse(&provider).unwrap_or(AuthProvider::Email),
         created_at: from_ms(row.try_get("created_at")?),
         updated_at: from_ms(row.try_get("updated_at")?),
+        is_admin: row.try_get::<i64, _>("is_admin")? != 0,
+        has_password: password_hash.is_some(),
+        must_change_password: row.try_get::<i64, _>("must_change_password")? != 0,
+        disabled_at: row.try_get::<Option<i64>, _>("disabled_at")?.map(from_ms),
+        last_active_at: row
+            .try_get::<Option<i64>, _>("last_active_at")?
+            .map(from_ms),
     })
 }
 
@@ -111,7 +162,7 @@ impl Store {
             _ => AuthProvider::Email,
         };
         let now = Utc::now();
-        let user = User {
+        let mut user = User {
             id: Uuid::new_v4(),
             email,
             display_name,
@@ -119,8 +170,26 @@ impl Store {
             auth_provider: provider,
             created_at: now,
             updated_at: now,
+            is_admin: false,
+            has_password: new.password_hash.is_some(),
+            must_change_password: false,
+            disabled_at: None,
+            last_active_at: Some(now),
         };
         let mut tx = self.begin().await?;
+        let others: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+            .fetch_one(tx.conn())
+            .await?;
+        if new.require_open_registration && others > 0 {
+            let flag: Option<String> =
+                sqlx::query_scalar("SELECT value FROM server_config WHERE key = ?")
+                    .bind(crate::REGISTRATION_OPEN_KEY)
+                    .fetch_optional(tx.conn())
+                    .await?;
+            if flag.as_deref() == Some("false") {
+                return Err(StorageError::RegistrationClosed);
+            }
+        }
         let exists: Option<String> = sqlx::query_scalar("SELECT id FROM users WHERE email = ?")
             .bind(&user.email)
             .fetch_optional(tx.conn())
@@ -130,9 +199,10 @@ impl Store {
                 "an account with this email already exists",
             ));
         }
+        user.is_admin = new.first_user_admin && others == 0;
         sqlx::query(
-            "INSERT INTO users (id, email, display_name, avatar_url, password_hash, google_sub, auth_provider, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO users (id, email, display_name, avatar_url, password_hash, google_sub, auth_provider, created_at, updated_at, is_admin, last_active_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(user.id.to_string())
         .bind(&user.email)
@@ -142,6 +212,8 @@ impl Store {
         .bind(&new.google_sub)
         .bind(user.auth_provider.as_str())
         .bind(ms(now))
+        .bind(ms(now))
+        .bind(i64::from(user.is_admin))
         .bind(ms(now))
         .execute(tx.conn())
         .await?;
@@ -177,12 +249,15 @@ impl Store {
     /// [`GoogleSignIn::EmailAccountExists`] (link via [`Store::link_google`]
     /// after a password sign-in), and an account already linked to a
     /// different Google subject is a conflict.
+    ///
+    /// `signup` decides whether (and how) a missing account may be created.
     pub async fn upsert_google_user(
         &self,
         sub: &str,
         email: &str,
         name: Option<&str>,
         picture: Option<&str>,
+        signup: SignupPolicy,
     ) -> StorageResult<GoogleSignIn> {
         if let Some(user) = self.find_user_by_google_sub(sub).await? {
             return Ok(GoogleSignIn::SignedIn(user));
@@ -195,17 +270,23 @@ impl Store {
                 None => Ok(GoogleSignIn::EmailAccountExists),
             };
         }
+        if !signup.open {
+            return Ok(GoogleSignIn::SignupClosed);
+        }
         let created = self
             .create_user(NewUser {
                 email: email.to_string(),
                 display_name: name.map(str::to_string),
                 google_sub: Some(sub.to_string()),
                 avatar_url: picture.map(str::to_string),
+                first_user_admin: signup.first_user_admin,
+                require_open_registration: true,
                 ..Default::default()
             })
             .await;
         match created {
             Ok(user) => Ok(GoogleSignIn::SignedIn(user)),
+            Err(StorageError::RegistrationClosed) => Ok(GoogleSignIn::SignupClosed),
             // Lost a race with a concurrent sign-in for the same subject.
             Err(StorageError::Conflict { .. }) => match self.find_user_by_google_sub(sub).await? {
                 Some(user) => Ok(GoogleSignIn::SignedIn(user)),
@@ -266,6 +347,8 @@ impl Store {
 
     // ------------------------------------------------------ refresh tokens
 
+    /// Stores a new refresh token. `family_id` is the session id (`sid`);
+    /// `None` starts a new session. Returns the session id.
     pub async fn store_refresh_token(
         &self,
         user_id: Uuid,
@@ -273,18 +356,42 @@ impl Store {
         family_id: Option<Uuid>,
         device_name: Option<&str>,
         expires_at: DateTime<Utc>,
-    ) -> StorageResult<()> {
+    ) -> StorageResult<Uuid> {
+        self.store_session_token(
+            user_id,
+            token_hash,
+            family_id,
+            device_name,
+            "unknown",
+            expires_at,
+        )
+        .await
+    }
+
+    /// [`Store::store_refresh_token`] with the device kind
+    /// (`web | desktop | android | wear | unknown`).
+    pub async fn store_session_token(
+        &self,
+        user_id: Uuid,
+        token_hash: &str,
+        family_id: Option<Uuid>,
+        device_name: Option<&str>,
+        device_kind: &str,
+        expires_at: DateTime<Utc>,
+    ) -> StorageResult<Uuid> {
+        let family = family_id.unwrap_or_else(Uuid::new_v4);
         let mut tx = self.begin().await?;
         insert_refresh(
             tx.conn(),
             user_id,
             token_hash,
-            family_id.unwrap_or_else(Uuid::new_v4),
-            device_name,
+            family,
+            (device_name, device_kind),
             expires_at,
         )
         .await?;
-        tx.commit().await
+        tx.commit().await?;
+        Ok(family)
     }
 
     /// Rotates a refresh token: the old one is revoked and replaced by
@@ -303,7 +410,7 @@ impl Store {
         let now = Utc::now();
         let mut tx = self.begin().await?;
         let row = sqlx::query(
-            "SELECT id, user_id, family_id, device_name, expires_at, revoked_at, ttl_seconds FROM refresh_tokens WHERE token_hash = ?",
+            "SELECT id, user_id, family_id, device_name, device_kind, expires_at, revoked_at, ttl_seconds FROM refresh_tokens WHERE token_hash = ?",
         )
         .bind(old_hash)
         .fetch_optional(tx.conn())
@@ -331,6 +438,7 @@ impl Store {
         let user_id = uuid_of(&row, "user_id")?;
         let family_id = Uuid::parse_str(&family).unwrap_or_else(|_| Uuid::new_v4());
         let device: Option<String> = row.try_get("device_name")?;
+        let kind: String = row.try_get("device_kind")?;
         let old_id: String = row.try_get("id")?;
         let ttl = row
             .try_get::<Option<i64>, _>("ttl_seconds")?
@@ -341,7 +449,7 @@ impl Store {
             user_id,
             new_hash,
             family_id,
-            device.as_deref(),
+            (device.as_deref(), &kind),
             now + ttl,
         )
         .await?;
@@ -433,11 +541,14 @@ impl Store {
 
     // -------------------------------------------------------- oauth state
 
+    /// Stores a pending PKCE flow. `link_user_id` marks a "link Google to
+    /// this signed-in account" flow.
     pub async fn save_oauth_state(
         &self,
         state: &str,
         code_verifier: &str,
         redirect_to: Option<&str>,
+        link_user_id: Option<Uuid>,
         expires_at: DateTime<Utc>,
     ) -> StorageResult<()> {
         let now = Utc::now();
@@ -446,10 +557,11 @@ impl Store {
             .bind(ms(now))
             .execute(tx.conn())
             .await?;
-        sqlx::query("INSERT INTO oauth_states (state, code_verifier, redirect_to, created_at, expires_at) VALUES (?, ?, ?, ?, ?)")
+        sqlx::query("INSERT INTO oauth_states (state, code_verifier, redirect_to, link_user_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)")
             .bind(state)
             .bind(code_verifier)
             .bind(redirect_to)
+            .bind(link_user_id.map(|u| u.to_string()))
             .bind(ms(now))
             .bind(ms(expires_at))
             .execute(tx.conn())
@@ -457,21 +569,23 @@ impl Store {
         tx.commit().await
     }
 
-    /// Single-use lookup of a PKCE state: returns `(code_verifier, redirect_to)`.
-    pub async fn take_oauth_state(
-        &self,
-        state: &str,
-    ) -> StorageResult<Option<(String, Option<String>)>> {
+    /// Single-use lookup of a PKCE state (expired states yield `None`).
+    pub async fn take_oauth_state(&self, state: &str) -> StorageResult<Option<OAuthState>> {
         let mut tx = self.begin().await?;
-        let row: Option<(String, Option<String>, i64)> =
-            sqlx::query_as("DELETE FROM oauth_states WHERE state = ? RETURNING code_verifier, redirect_to, expires_at")
-                .bind(state)
-                .fetch_optional(tx.conn())
-                .await?;
+        let row: Option<(String, Option<String>, Option<String>, i64)> = sqlx::query_as(
+            "DELETE FROM oauth_states WHERE state = ? RETURNING code_verifier, redirect_to, link_user_id, expires_at",
+        )
+        .bind(state)
+        .fetch_optional(tx.conn())
+        .await?;
         tx.commit().await?;
-        Ok(row
-            .filter(|(_, _, exp)| *exp > ms(Utc::now()))
-            .map(|(v, r, _)| (v, r)))
+        Ok(row.filter(|(_, _, _, exp)| *exp > ms(Utc::now())).map(
+            |(code_verifier, redirect_to, link, _)| OAuthState {
+                code_verifier,
+                redirect_to,
+                link_user_id: link.and_then(|l| Uuid::parse_str(&l).ok()),
+            },
+        ))
     }
 }
 
@@ -480,24 +594,26 @@ async fn insert_refresh(
     user_id: Uuid,
     token_hash: &str,
     family_id: Uuid,
-    device_name: Option<&str>,
+    (device_name, device_kind): (Option<&str>, &str),
     expires_at: DateTime<Utc>,
 ) -> StorageResult<Uuid> {
     let id = Uuid::new_v4();
     let now = Utc::now();
     let ttl_seconds = (expires_at - now).num_seconds().max(1);
     sqlx::query(
-        "INSERT INTO refresh_tokens (id, user_id, token_hash, family_id, device_name, created_at, expires_at, ttl_seconds)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO refresh_tokens (id, user_id, token_hash, family_id, device_name, device_kind, created_at, expires_at, ttl_seconds, last_used_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(id.to_string())
     .bind(user_id.to_string())
     .bind(token_hash)
     .bind(family_id.to_string())
     .bind(device_name)
+    .bind(device_kind)
     .bind(ms(now))
     .bind(ms(expires_at))
     .bind(ttl_seconds)
+    .bind(ms(now))
     .execute(conn)
     .await?;
     Ok(id)

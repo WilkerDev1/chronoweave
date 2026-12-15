@@ -17,7 +17,7 @@ use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use axum::response::IntoResponse;
-use axum::routing::{get, patch, post};
+use axum::routing::{delete, get, patch, post};
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
@@ -26,7 +26,9 @@ use tracker_storage::Store;
 
 pub use config::{Config, GoogleConfig};
 use error::ApiError;
-use routes::{auth as a, catalog as c, entries as e, google as g, insights as i};
+use routes::{
+    account as acc, admin as adm, auth as a, catalog as c, entries as e, google as g, insights as i,
+};
 
 /// 25 MiB attachment + multipart overhead.
 const UPLOAD_BODY_LIMIT: usize = 26 * 1024 * 1024;
@@ -94,6 +96,30 @@ fn api_router(config: &Config) -> Router<AppState> {
         .route("/auth/wear-pair/create", post(a::wear_pair_create))
         .route("/auth/wear-pair/exchange", post(a::wear_pair_exchange))
         .route("/wear/pair", post(a::wear_pair_exchange))
+        // account (self-service)
+        .route("/account", delete(acc::delete_account))
+        .route("/account/profile", patch(acc::update_profile))
+        .route("/account/password", post(acc::change_password))
+        .route("/account/google/link/start", post(g::link_start))
+        .route("/account/google/unlink", post(acc::unlink_google))
+        .route("/account/sessions", get(acc::sessions))
+        .route(
+            "/account/sessions/revoke-others",
+            post(acc::revoke_other_sessions),
+        )
+        .route("/account/sessions/{id}", delete(acc::revoke_session))
+        // administration (metadata and aggregates only)
+        .route("/admin/overview", get(adm::overview))
+        .route("/admin/config", patch(adm::update_config))
+        .route("/admin/users", get(adm::users))
+        .route(
+            "/admin/users/{id}",
+            patch(adm::update_user).delete(adm::delete_user),
+        )
+        .route(
+            "/admin/users/{id}/reset-password",
+            post(adm::reset_password),
+        )
         // catalog
         .route("/catalog", get(c::catalog))
         .route("/clients", get(c::clients::list).post(c::clients::create))
@@ -205,6 +231,22 @@ fn cors(config: &Config) -> CorsLayer {
         }
         None => base.allow_origin(Any),
     }
+}
+
+/// Grants the administrator role to the `CHRONOWEAVE_ADMIN_EMAIL` account
+/// if it exists (run at startup only: sign-ups and sign-ins never grant it,
+/// since the email of a new account is not verified). Returns whether an
+/// account was promoted or already admin.
+pub async fn bootstrap_admin(state: &AppState) -> Result<bool, String> {
+    let Some(email) = state.config.admin_email.as_deref() else {
+        return Ok(false);
+    };
+    let user = state
+        .store
+        .promote_admin_by_email(email)
+        .await
+        .map_err(|e| format!("cannot promote {email}: {e}"))?;
+    Ok(user.is_some())
 }
 
 /// Builds the complete application router.

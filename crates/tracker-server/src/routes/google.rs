@@ -15,15 +15,17 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{Duration, Utc};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use tracker_core::api::{AuthTokens, GoogleIdTokenRequest};
-use tracker_core::models::User;
-use tracker_storage::{GOOGLE_LINK_REQUIRED, GoogleSignIn};
+use tracker_core::api::{AuthTokens, GoogleIdTokenRequest, GoogleLinkStart};
+use tracker_core::models::{AuthProvider, User};
+use tracker_storage::{GOOGLE_LINK_REQUIRED, GoogleSignIn, StorageError};
+use uuid::Uuid;
 
 use crate::AppState;
-use crate::auth::{ApiJson, ApiQuery, AuthUser, issue_tokens, random_token};
+use crate::auth::{ApiJson, ApiQuery, AuthUser, Device, issue_tokens, random_token};
 use crate::config::GoogleConfig;
 use crate::error::{ApiError, ApiResult};
 use crate::routes::ClientIp;
+use crate::routes::auth::signup_policy;
 
 /// Cookie binding the OAuth `state` to the browser that started the flow
 /// (login-CSRF protection).
@@ -132,7 +134,8 @@ pub async fn verify_id_token(s: &AppState, id_token: &str) -> ApiResult<GoogleId
 
 /// Signs in (or signs up) with a verified identity. Never links Google to an
 /// existing password account: that requires [`link`] while signed in.
-async fn sign_in(s: &AppState, id: GoogleIdentity, device: Option<&str>) -> ApiResult<AuthTokens> {
+async fn sign_in(s: &AppState, id: GoogleIdentity, device: &Device) -> ApiResult<AuthTokens> {
+    let policy = signup_policy(s).await?;
     let outcome = s
         .store
         .upsert_google_user(
@@ -140,54 +143,149 @@ async fn sign_in(s: &AppState, id: GoogleIdentity, device: Option<&str>) -> ApiR
             &id.email,
             id.name.as_deref(),
             id.picture.as_deref(),
+            policy,
         )
         .await?;
     match outcome {
-        GoogleSignIn::SignedIn(user) => issue_tokens(s, user, device, s.config.refresh_ttl).await,
+        GoogleSignIn::SignedIn(user) => {
+            if user.disabled_at.is_some() {
+                return Err(ApiError::account_disabled());
+            }
+            issue_tokens(s, user, device, s.config.refresh_ttl).await
+        }
         GoogleSignIn::EmailAccountExists => Err(ApiError::Conflict {
             message: GOOGLE_LINK_REQUIRED.into(),
             current: None,
         }),
+        GoogleSignIn::SignupClosed => Err(ApiError::registration_closed()),
+    }
+}
+
+/// Why linking a Google identity to an account failed.
+#[derive(Debug)]
+enum LinkError {
+    /// The Google account's email is not the account's email.
+    EmailMismatch,
+    /// That Google account already belongs to another user.
+    GoogleInUse,
+    /// This account is linked to a different Google account.
+    AlreadyLinked,
+    /// The account no longer exists or is disabled.
+    AccountUnavailable,
+    Other(ApiError),
+}
+
+impl LinkError {
+    /// Stable slug for `/#/cuenta?google_error=<slug>`.
+    fn slug(&self) -> &'static str {
+        match self {
+            Self::EmailMismatch => "email_mismatch",
+            Self::GoogleInUse => "google_in_use",
+            Self::AlreadyLinked => "already_linked",
+            Self::AccountUnavailable => "account_unavailable",
+            Self::Other(_) => "link_failed",
+        }
+    }
+}
+
+impl From<LinkError> for ApiError {
+    fn from(e: LinkError) -> Self {
+        match e {
+            LinkError::EmailMismatch => {
+                ApiError::conflict("the Google account email does not match this account")
+            }
+            LinkError::GoogleInUse => {
+                ApiError::conflict("this Google account is linked to another user")
+            }
+            LinkError::AlreadyLinked => {
+                ApiError::conflict("this account is already linked to a different Google account")
+            }
+            LinkError::AccountUnavailable => ApiError::account_disabled(),
+            LinkError::Other(e) => e,
+        }
+    }
+}
+
+impl From<StorageError> for LinkError {
+    fn from(e: StorageError) -> Self {
+        Self::Other(e.into())
+    }
+}
+
+/// Links a verified Google identity to account `uid` (same email required;
+/// idempotent when already linked to that identity).
+async fn link_google_account(
+    s: &AppState,
+    uid: Uuid,
+    identity: &GoogleIdentity,
+) -> Result<User, LinkError> {
+    let user = match s.store.get_user(uid).await {
+        Ok(u) if u.disabled_at.is_none() => u,
+        Ok(_) | Err(StorageError::NotFound(_)) => return Err(LinkError::AccountUnavailable),
+        Err(e) => return Err(e.into()),
+    };
+    if !user.email.eq_ignore_ascii_case(identity.email.trim()) {
+        return Err(LinkError::EmailMismatch);
+    }
+    match s.store.find_user_by_google_sub(&identity.sub).await? {
+        Some(owner) if owner.id == uid => return Ok(owner),
+        Some(_) => return Err(LinkError::GoogleInUse),
+        None => {}
+    }
+    if matches!(
+        user.auth_provider,
+        AuthProvider::Google | AuthProvider::Both
+    ) {
+        return Err(LinkError::AlreadyLinked);
+    }
+    match s
+        .store
+        .link_google(uid, &identity.sub, identity.picture.as_deref())
+        .await
+    {
+        Ok(user) => Ok(user),
+        // Lost a race with another link of the same identity/account.
+        Err(StorageError::Conflict { .. }) => Err(LinkError::GoogleInUse),
+        Err(e) => Err(e.into()),
     }
 }
 
 /// `POST /auth/google/link` — a signed-in user links a Google identity
-/// (verified ID token) to their account.
+/// (verified ID token, native clients) to their account.
 pub async fn link(
     State(s): State<AppState>,
     AuthUser(uid): AuthUser,
     ApiJson(req): ApiJson<GoogleIdTokenRequest>,
 ) -> ApiResult<Json<User>> {
     let identity = verify_id_token(&s, req.id_token.trim()).await?;
-    let user = s.store.get_user(uid).await?;
-    if !user.email.eq_ignore_ascii_case(identity.email.trim()) {
-        return Err(ApiError::Conflict {
-            message: "the Google account email does not match this account".into(),
-            current: None,
-        });
-    }
-    Ok(Json(
-        s.store
-            .link_google(uid, &identity.sub, identity.picture.as_deref())
-            .await?,
-    ))
+    Ok(Json(link_google_account(&s, uid, &identity).await?))
 }
 
 /// `POST /auth/google/id-token` — native clients send a Google ID token.
 pub async fn id_token(
     State(s): State<AppState>,
+    headers: HeaderMap,
     ApiJson(req): ApiJson<GoogleIdTokenRequest>,
 ) -> ApiResult<Json<AuthTokens>> {
     let identity = verify_id_token(&s, req.id_token.trim()).await?;
-    Ok(Json(
-        sign_in(&s, identity, req.device_name.as_deref()).await?,
-    ))
+    let device = Device::resolve(
+        req.device_name.as_deref(),
+        req.device_kind.as_deref(),
+        &headers,
+    );
+    Ok(Json(sign_in(&s, identity, &device).await?))
 }
 
 #[derive(Debug, Deserialize)]
 pub struct StartQuery {
+    /// Post-login SPA path (relative only); `redirect_uri` is accepted too.
+    #[serde(alias = "redirect_uri")]
     redirect_to: Option<String>,
 }
+
+/// Where the browser lands after a link flow.
+const LINK_DONE_TARGET: &str = "/#/cuenta?google_linked=1";
+const LINK_ERROR_TARGET: &str = "/#/cuenta?google_error=";
 
 /// Only same-origin relative paths are allowed as post-login redirects.
 /// Control characters, whitespace and `#` are rejected too, so the value is
@@ -243,20 +341,14 @@ fn same(a: &str, b: &str) -> bool {
             == 0
 }
 
-/// `GET /auth/google/start` — redirects the browser to Google with PKCE.
-pub async fn start(
-    State(s): State<AppState>,
-    ip: ClientIp,
-    ApiQuery(q): ApiQuery<StartQuery>,
-) -> ApiResult<Response> {
-    let cfg = google(&s)?;
-    if !s.limiter.check_and_record(
-        &format!("google-start:{}", ip.key()),
-        START_MAX,
-        START_WINDOW,
-    ) {
-        return Err(ApiError::TooManyRequests);
-    }
+/// Starts a PKCE flow: stores the state (bound to `link_user_id` for a
+/// link flow) and returns `(google_authorize_url, state_cookie)`.
+async fn begin_flow(
+    s: &AppState,
+    redirect_to: Option<&str>,
+    link_user_id: Option<Uuid>,
+) -> ApiResult<(String, HeaderValue)> {
+    let cfg = google(s)?;
     let (Some(_), Some(redirect_uri)) = (&cfg.client_secret, &cfg.redirect_uri) else {
         return Err(ApiError::NotConfigured(
             "GOOGLE_CLIENT_SECRET and GOOGLE_REDIRECT_URI are required".into(),
@@ -265,12 +357,12 @@ pub async fn start(
     let state = random_token(32);
     let verifier = random_token(48);
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-    let redirect_to = safe_redirect(q.redirect_to.as_deref());
     s.store
         .save_oauth_state(
             &state,
             &verifier,
-            Some(&redirect_to),
+            redirect_to,
+            link_user_id,
             Utc::now() + Duration::seconds(OAUTH_STATE_TTL_SECS),
         )
         .await?;
@@ -288,11 +380,47 @@ pub async fn start(
         ],
     )
     .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let mut resp = Redirect::to(url.as_str()).into_response();
-    resp.headers_mut().append(
-        header::SET_COOKIE,
-        state_cookie(&s, &state, OAUTH_STATE_TTL_SECS)?,
-    );
+    Ok((url.into(), state_cookie(s, &state, OAUTH_STATE_TTL_SECS)?))
+}
+
+/// `GET /auth/google/start` — redirects the browser to Google with PKCE.
+pub async fn start(
+    State(s): State<AppState>,
+    ip: ClientIp,
+    ApiQuery(q): ApiQuery<StartQuery>,
+) -> ApiResult<Response> {
+    google(&s)?;
+    if !s.limiter.check_and_record(
+        &format!("google-start:{}", ip.key()),
+        START_MAX,
+        START_WINDOW,
+    ) {
+        return Err(ApiError::TooManyRequests);
+    }
+    let redirect_to = safe_redirect(q.redirect_to.as_deref());
+    let (url, cookie) = begin_flow(&s, Some(&redirect_to), None).await?;
+    let mut resp = Redirect::to(&url).into_response();
+    resp.headers_mut().append(header::SET_COOKIE, cookie);
+    Ok(resp)
+}
+
+/// `POST /account/google/link/start` — the signed-in browser user links
+/// Google through the redirect flow. Returns Google's authorization URL and
+/// sets the state cookie; the callback then links (never signs in) and
+/// redirects to `/#/cuenta?google_linked=1` or `?google_error=<slug>`.
+pub async fn link_start(State(s): State<AppState>, AuthUser(uid): AuthUser) -> ApiResult<Response> {
+    google(&s)?;
+    if !s
+        .limiter
+        .check_and_record(&format!("google-link-start:{uid}"), START_MAX, START_WINDOW)
+    {
+        return Err(ApiError::TooManyRequests);
+    }
+    let (authorize_url, cookie) = begin_flow(&s, None, Some(uid)).await?;
+    let mut resp = Json(GoogleLinkStart { authorize_url }).into_response();
+    resp.headers_mut().append(header::SET_COOKIE, cookie);
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(resp)
 }
 
@@ -308,34 +436,10 @@ struct TokenResponse {
     id_token: Option<String>,
 }
 
-/// `GET /auth/google/callback` — exchanges the code (with the PKCE verifier),
-/// signs in and redirects to the SPA with tokens in the URL fragment (never
-/// sent to servers or logged in access logs).
-pub async fn callback(
-    State(s): State<AppState>,
-    headers: HeaderMap,
-    ApiQuery(q): ApiQuery<CallbackQuery>,
-) -> ApiResult<Response> {
-    let cfg = google(&s)?;
-    if q.error.is_some() {
-        return Err(ApiError::unauthorized(
-            "Google sign-in was cancelled or failed",
-        ));
-    }
-    let (Some(code), Some(state)) = (q.code, q.state) else {
-        return Err(ApiError::BadRequest("missing code or state".into()));
-    };
-    // The state must come back to the same browser that started the flow.
-    if !cookie_value(&headers, OAUTH_STATE_COOKIE).is_some_and(|c| same(c, &state)) {
-        return Err(ApiError::unauthorized(
-            "sign-in state does not match this browser; start again",
-        ));
-    }
-    let (verifier, redirect_to) = s
-        .store
-        .take_oauth_state(&state)
-        .await?
-        .ok_or_else(|| ApiError::unauthorized("unknown or expired state"))?;
+/// Exchanges an authorization code (with its PKCE verifier) for a verified
+/// Google identity.
+async fn exchange_code(s: &AppState, code: &str, verifier: &str) -> ApiResult<GoogleIdentity> {
+    let cfg = google(s)?;
     let (Some(secret), Some(redirect_uri)) = (&cfg.client_secret, &cfg.redirect_uri) else {
         return Err(ApiError::NotConfigured(
             "Google code flow is not configured".into(),
@@ -345,12 +449,12 @@ pub async fn callback(
         .http
         .post(&s.config.google_token_url)
         .form(&[
-            ("code", code.as_str()),
+            ("code", code),
             ("client_id", cfg.client_id.as_str()),
             ("client_secret", secret.as_str()),
             ("redirect_uri", redirect_uri.as_str()),
             ("grant_type", "authorization_code"),
-            ("code_verifier", verifier.as_str()),
+            ("code_verifier", verifier),
         ])
         .send()
         .await
@@ -367,17 +471,98 @@ pub async fn callback(
     let id_token = token
         .id_token
         .ok_or_else(|| upstream_error("token response", "no id_token returned"))?;
-    let identity = verify_id_token(&s, &id_token).await?;
-    let tokens = sign_in(&s, identity, Some("web")).await?;
-    let target = safe_redirect(redirect_to.as_deref());
+    verify_id_token(s, &id_token).await
+}
+
+/// Redirect that also clears the state cookie.
+fn redirect_clearing_state(s: &AppState, target: &str) -> ApiResult<Response> {
+    let mut resp = Redirect::to(target).into_response();
+    resp.headers_mut()
+        .append(header::SET_COOKIE, state_cookie(s, "", 0)?);
+    Ok(resp)
+}
+
+/// Completes a link flow started by account `uid`. Outcomes are always a
+/// redirect back to the account page: the browser never sees raw JSON and
+/// the current session is left untouched.
+async fn link_callback(
+    s: &AppState,
+    uid: Uuid,
+    q: CallbackQuery,
+    verifier: &str,
+) -> ApiResult<Response> {
+    let outcome = match (q.error, q.code) {
+        (None, Some(code)) => match exchange_code(s, &code, verifier).await {
+            Ok(identity) => link_google_account(s, uid, &identity)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.slug()),
+            Err(e) => {
+                tracing::info!(user = %uid, error = ?e, "Google link: identity not verified");
+                Err("google_failed")
+            }
+        },
+        _ => Err("cancelled"),
+    };
+    let target = match outcome {
+        Ok(()) => {
+            tracing::info!(user = %uid, "Google account linked");
+            LINK_DONE_TARGET.to_string()
+        }
+        Err(slug) => format!("{LINK_ERROR_TARGET}{slug}"),
+    };
+    redirect_clearing_state(s, &target)
+}
+
+/// `GET /auth/google/callback` — exchanges the code (with the PKCE verifier),
+/// signs in and redirects to the SPA with tokens in the URL fragment (never
+/// sent to servers or logged in access logs). For a link flow (started with
+/// `POST /account/google/link/start`) it links instead and redirects to the
+/// account page.
+pub async fn callback(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    ApiQuery(q): ApiQuery<CallbackQuery>,
+) -> ApiResult<Response> {
+    google(&s)?;
+    let Some(state) = q.state.clone() else {
+        return Err(if q.error.is_some() {
+            ApiError::unauthorized("Google sign-in was cancelled or failed")
+        } else {
+            ApiError::BadRequest("missing code or state".into())
+        });
+    };
+    // The state must come back to the same browser that started the flow.
+    if !cookie_value(&headers, OAUTH_STATE_COOKIE).is_some_and(|c| same(c, &state)) {
+        return Err(ApiError::unauthorized(
+            "sign-in state does not match this browser; start again",
+        ));
+    }
+    let flow = s
+        .store
+        .take_oauth_state(&state)
+        .await?
+        .ok_or_else(|| ApiError::unauthorized("unknown or expired state"))?;
+    if let Some(uid) = flow.link_user_id {
+        return link_callback(&s, uid, q, &flow.code_verifier).await;
+    }
+    if q.error.is_some() {
+        return Err(ApiError::unauthorized(
+            "Google sign-in was cancelled or failed",
+        ));
+    }
+    let Some(code) = q.code else {
+        return Err(ApiError::BadRequest("missing code or state".into()));
+    };
+    let identity = exchange_code(&s, &code, &flow.code_verifier).await?;
+    let device = Device::resolve(None, Some("web"), &headers);
+    let tokens = sign_in(&s, identity, &device).await?;
+    let target = safe_redirect(flow.redirect_to.as_deref());
     let fragment = format!(
         "access_token={}&refresh_token={}&token_type=Bearer&expires_in={}",
         tokens.access_token, tokens.refresh_token, tokens.expires_in
     );
-    let mut resp = Redirect::to(&format!("{target}#{fragment}")).into_response();
-    resp.headers_mut()
-        .append(header::SET_COOKIE, state_cookie(&s, "", 0)?);
-    Ok(resp)
+    redirect_clearing_state(&s, &format!("{target}#{fragment}"))
 }
 
 #[cfg(test)]
