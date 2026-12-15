@@ -51,6 +51,7 @@ async fn wear_contract_idempotency_refs_adjust_and_goals() {
     assert_eq!(snap["goals_summary"][0]["target_ms"], 3_600_000);
     assert_eq!(snap["goals_summary"][0]["actual_ms"], 0);
     assert!(snap["goals_summary"][0]["pacing"].is_string());
+    assert_eq!(snap["goals_summary"][0]["period"], "day");
     assert_eq!(snap["acked_action_ids"], json!([]));
     let qa = snap["quick_activities"][0]["id"]
         .as_str()

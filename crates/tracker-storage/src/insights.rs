@@ -504,6 +504,11 @@ async fn wear_snapshot_in(
                     actual_ms: p.actual_seconds.saturating_mul(1000),
                     target_ms: p.target_seconds.saturating_mul(1000),
                     pacing: p.pacing_status,
+                    period: match g.period {
+                        GoalPeriod::Daily => Some("day".into()),
+                        GoalPeriod::Weekly => Some("week".into()),
+                        GoalPeriod::Monthly | GoalPeriod::Custom => None,
+                    },
                 }
             })
             .collect()

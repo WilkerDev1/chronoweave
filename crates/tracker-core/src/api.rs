@@ -462,6 +462,10 @@ pub struct WearGoalSummary {
     pub actual_ms: i64,
     pub target_ms: i64,
     pub pacing: crate::models::PacingStatus,
+    /// `"day"` or `"week"`; absent for monthly and custom goals, which the
+    /// watch shows without a period label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub period: Option<String>,
 }
 
 fn wear_version() -> u8 {
