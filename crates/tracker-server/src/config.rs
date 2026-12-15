@@ -5,6 +5,14 @@ use std::path::{Path, PathBuf};
 use chrono::Duration;
 use rand::RngCore;
 
+/// Webview origins of the Tauri apps: Linux/macOS, then Android (and its
+/// `useHttpsScheme` variant).
+const NATIVE_APP_ORIGINS: [&str; 3] = [
+    "tauri://localhost",
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+];
+
 #[derive(Debug, Clone)]
 pub struct GoogleConfig {
     pub client_id: String,
@@ -133,6 +141,15 @@ impl Config {
                 .and_then(|u| origin_of(u))
                 .map(|o| vec![o]),
         };
+        // The desktop and Android apps call the API cross-origin from their own
+        // webview; a restricted list must still let them in.
+        if let Some(origins) = cfg.cors_origins.as_mut() {
+            for native in NATIVE_APP_ORIGINS {
+                if !origins.iter().any(|o| o == native) {
+                    origins.push(native.to_string());
+                }
+            }
+        }
         cfg.trust_proxy = var2("CHRONOWEAVE_TRUST_PROXY", "TRACKER_TRUST_PROXY").is_some_and(|v| {
             matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
         });
@@ -288,7 +305,12 @@ mod tests {
         assert_eq!(c.db_path, PathBuf::from("/srv/cw/tracker.db"));
         assert_eq!(
             c.cors_origins,
-            Some(vec!["https://cw.example.ts.net".to_string()])
+            Some(vec![
+                "https://cw.example.ts.net".to_string(),
+                "tauri://localhost".to_string(),
+                "http://tauri.localhost".to_string(),
+                "https://tauri.localhost".to_string(),
+            ])
         );
         assert_eq!(c.access_ttl, Duration::minutes(1440));
         assert_eq!(c.max_restore_bytes, 16 * 1024 * 1024);
