@@ -166,7 +166,8 @@ export function buildGoogleAuthorizeUrl(cfg: SupabasePublicConfig, redirectTo: s
     `${trimSlash(cfg.url)}/auth/v1/authorize?provider=google` +
     `&redirect_to=${encodeURIComponent(redirectTo)}` +
     `&code_challenge=${encodeURIComponent(challenge)}` +
-    `&code_challenge_method=S256`
+    `&code_challenge_method=S256` +
+    `&prompt=select_account`
   )
 }
 

@@ -8,7 +8,7 @@
 
 import { useSyncExternalStore } from 'react'
 import { api, auth, serverBase } from './api'
-import { flushOutbox, getState, onSignOut, pushWearNow, refreshAll } from './store'
+import { autoPairWatch, flushOutbox, getState, onSignOut, pushWearNow, refreshAll } from './store'
 import { isWearBridgeAvailable, listConnectedWatches } from './wearBridge'
 
 export interface WatchStatus {
@@ -60,6 +60,8 @@ async function read(): Promise<WatchStatus> {
   ])
   // The phone relays for any watch that runs the app, with or without its own session.
   const ready = watches.filter((w) => w.has_app)
+  // A watch that showed up after sign-in (or a new one) joins this account without a tap.
+  if (ready.length) void autoPairWatch()
   const near = ready.find((w) => w.is_nearby) ?? null
   if (sessions === null && !ready.length) return prev.known ? { ...prev, nearby: false } : prev
   const used = (s: { last_used_at?: string | null; created_at: string }) => s.last_used_at || s.created_at

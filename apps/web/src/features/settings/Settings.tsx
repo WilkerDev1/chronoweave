@@ -17,6 +17,7 @@ import { fmtDuration, fmtTime, dayKey, fmtDateKey, listTimeZones, relativeTime, 
 import { browserTimeZone, type AccentPreset, type Density, type ThemeMode, type TimeEntry, type UserSettings } from '../../lib/types'
 import { Icon } from '../../components/Icon'
 import { Sheet } from '../../components/Sheet'
+import { CwSelect, type CwOption } from '../../components/CwSelect'
 import { dirtyAttr } from '../../components/dirty'
 import { monogram } from '../account/shared'
 import { WatchStatusCard } from '../auth/WatchStatus'
@@ -82,15 +83,50 @@ function SwitchRow({ icon, title, sub, checked, onChange }: { icon: string; titl
   )
 }
 
-function SelectRow({ icon, title, sub, value, onChange, children }: { icon: string; title: string; sub?: ReactNode; value: string | number; onChange: (v: string) => void; children: ReactNode }) {
+/** «GMT-4»-style current offset of an IANA zone, or undefined when unknown. */
+function zoneOffset(zone: string): string | undefined {
+  try {
+    return new Intl.DateTimeFormat('es', { timeZone: zone, timeZoneName: 'shortOffset' }).formatToParts(new Date()).find((p) => p.type === 'timeZoneName')?.value
+  } catch {
+    return undefined
+  }
+}
+
+/** Title and description sit beside a CwSelect; the title names it, the description describes it. */
+function SelectRow<T extends string | number>({
+  icon,
+  title,
+  sub,
+  value,
+  onChange,
+  options,
+  searchable,
+}: {
+  icon: string
+  title: string
+  sub?: ReactNode
+  value: T
+  onChange: (v: T) => void
+  options: readonly CwOption<T>[]
+  searchable?: boolean
+}) {
+  const id = useId().replace(/:/g, '')
   return (
-    <label className="set-row">
+    <div className="set-row">
       <Chip icon={icon} />
-      <Copy title={title} sub={sub} />
-      <select className="input set-select" value={value} onChange={(e) => onChange(e.target.value)}>
-        {children}
-      </select>
-    </label>
+      <Copy title={<span aria-hidden="true">{title}</span>} sub={sub} id={sub ? `${id}-s` : undefined} />
+      <CwSelect<T>
+        id={`set-select-${id}`}
+        className="set-select"
+        label={title}
+        hideLabel
+        describedBy={sub ? `${id}-s` : undefined}
+        value={value}
+        onChange={onChange}
+        options={options}
+        searchable={searchable}
+      />
+    </div>
   )
 }
 
@@ -129,6 +165,8 @@ export function SettingsDialog({ open, onClose, onAccount, onDevices, onPairWatc
   const [saving, setSaving] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
   const zones = useMemo(() => listTimeZones(), [])
+  /** Zone options with their current UTC offset as subtitle (searchable by either). */
+  const zoneList = useMemo<CwOption<string>[]>(() => zones.map((z) => ({ value: z, label: z.replace(/_/g, ' '), subtitle: zoneOffset(z) })), [zones])
   const theme = getThemeMode()
   const watch = useWatchStatus()
   const [haptics, setHaptics] = useState(isHapticsEnabled)
@@ -308,6 +346,8 @@ export function SettingsDialog({ open, onClose, onAccount, onDevices, onPairWatc
   const local = auth.mode === 'local'
   const user = app.user
   const deviceZone = browserTimeZone()
+  // Keep the current zone selectable even when this runtime does not list it.
+  const zoneOptions = zones.includes(draft.timezone) ? zoneList : [{ value: draft.timezone, label: draft.timezone.replace(/_/g, ' '), subtitle: zoneOffset(draft.timezone) }, ...zoneList]
   const syncLine = [
     `Última vez ${relativeTime(s.lastSyncAt)}`,
     s.pending ? `${s.pending} ${s.pending === 1 ? 'cambio pendiente' : 'cambios pendientes'}` : null,
@@ -450,27 +490,23 @@ export function SettingsDialog({ open, onClose, onAccount, onDevices, onPairWatc
               checked={draft.time_format === '24h'}
               onChange={(on) => set('time_format', on ? '24h' : '12h')}
             />
-            <SelectRow icon="calendar_month" title="Inicio de semana" sub="En Agenda, Metas y Reportes." value={draft.week_start} onChange={(v) => set('week_start', Number(v))}>
-              {WEEKDAY_NAMES.map((n, i) => (
-                <option key={n} value={i}>
-                  {n}
-                </option>
-              ))}
-            </SelectRow>
-            <SelectRow
+            <SelectRow<number>
+              icon="calendar_month"
+              title="Inicio de semana"
+              sub="En Agenda, Metas y Reportes."
+              value={draft.week_start}
+              onChange={(v) => set('week_start', v)}
+              options={WEEKDAY_NAMES.map((n, i) => ({ value: i, label: n }))}
+            />
+            <SelectRow<string>
               icon="public"
               title="Zona horaria"
               sub={draft.timezone === deviceZone ? 'La misma que este dispositivo.' : `Este dispositivo usa ${deviceZone}.`}
               value={draft.timezone}
               onChange={(v) => set('timezone', v)}
-            >
-              {!zones.includes(draft.timezone) && <option value={draft.timezone}>{draft.timezone}</option>}
-              {zones.map((z) => (
-                <option key={z} value={z}>
-                  {z}
-                </option>
-              ))}
-            </SelectRow>
+              searchable
+              options={zoneOptions}
+            />
             {draft.timezone !== deviceZone && <ActionRow icon="my_location" title="Usar la zona del dispositivo" trailing={null} onClick={() => set('timezone', deviceZone)} />}
             <details className="set-more">
               <summary className="set-row set-row--tap">
@@ -478,20 +514,20 @@ export function SettingsDialog({ open, onClose, onAccount, onDevices, onPairWatc
                 <Copy title="Más opciones" sub="Fecha, duración, avisos y color de los planes." />
                 <Icon name="expand_more" size={20} className="set-trail" />
               </summary>
-              <SelectRow icon="event" title="Fecha" value={draft.date_format} onChange={(v) => set('date_format', v as UserSettings['date_format'])}>
-                {(['dd/MM/yyyy', 'MM/dd/yyyy', 'yyyy-MM-dd'] as const).map((f) => (
-                  <option key={f} value={f}>
-                    {fmtDateKey(dayKey(Date.now(), draft.timezone), f)}
-                  </option>
-                ))}
-              </SelectRow>
-              <SelectRow icon="timelapse" title="Duración" value={draft.duration_format} onChange={(v) => set('duration_format', v as UserSettings['duration_format'])}>
-                {(['classic', 'clock', 'decimal'] as const).map((f) => (
-                  <option key={f} value={f}>
-                    {fmtDuration(5_580_000, f)}
-                  </option>
-                ))}
-              </SelectRow>
+              <SelectRow<UserSettings['date_format']>
+                icon="event"
+                title="Fecha"
+                value={draft.date_format}
+                onChange={(v) => set('date_format', v)}
+                options={(['dd/MM/yyyy', 'MM/dd/yyyy', 'yyyy-MM-dd'] as const).map((f) => ({ value: f, label: fmtDateKey(dayKey(Date.now(), draft.timezone), f), subtitle: f }))}
+              />
+              <SelectRow<UserSettings['duration_format']>
+                icon="timelapse"
+                title="Duración"
+                value={draft.duration_format}
+                onChange={(v) => set('duration_format', v)}
+                options={(['classic', 'clock', 'decimal'] as const).map((f) => ({ value: f, label: fmtDuration(5_580_000, f) }))}
+              />
               <label className="set-row">
                 <Chip icon="alarm" />
                 <Copy title="Aviso de temporizador largo" sub="Horas en marcha antes de avisar; 0 para nunca." />

@@ -11,26 +11,53 @@ object TimeMath {
 
     /** `1:04:09` or `4:09` (with seconds) — for the foreground, interactive clock only. */
     fun clock(ms: Long): String {
-        val total = (ms.coerceAtLeast(0) / 1000)
-        val h = total / 3600
-        val m = (total % 3600) / 60
-        val s = total % 60
-        return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+        val total = ms.coerceAtLeast(0L) / 1000L
+        val h = total / 3600L
+        val m = (total % 3600L) / 60L
+        val s = total % 60L
+        return buildString(8) {
+            if (h > 0L) {
+                append(h)
+                append(':')
+                appendTwoDigits(m)
+            } else {
+                append(m)
+            }
+            append(':')
+            appendTwoDigits(s)
+        }
     }
 
     /** Pomodoro countdown: `25:00`, `04:09`, `1:00:00`. Rounds up so a fresh block reads its full length. */
     fun countdown(ms: Long): String {
-        val total = (ms.coerceAtLeast(0) + 999) / 1000
-        val h = total / 3600
-        val m = (total % 3600) / 60
-        val s = total % 60
-        return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
+        val total = (ms.coerceAtLeast(0L) + 999L) / 1000L
+        val h = total / 3600L
+        val m = (total % 3600L) / 60L
+        val s = total % 60L
+        return buildString(8) {
+            if (h > 0L) {
+                append(h)
+                append(':')
+            }
+            appendTwoDigits(m)
+            append(':')
+            appendTwoDigits(s)
+        }
     }
 
     /** `1:04` hours:minutes — ambient, Tile, anything that must not show seconds. */
     fun hm(ms: Long): String {
-        val totalMin = ms.coerceAtLeast(0) / 60_000
-        return "%d:%02d".format(totalMin / 60, totalMin % 60)
+        val totalMin = ms.coerceAtLeast(0L) / 60_000L
+        return buildString(6) {
+            append(totalMin / 60L)
+            append(':')
+            appendTwoDigits(totalMin % 60L)
+        }
+    }
+
+    private fun StringBuilder.appendTwoDigits(v: Long) {
+        append(('0'.code + (v / 10L).toInt()).toChar())
+        append(('0'.code + (v % 10L).toInt()).toChar())
     }
 
     /** `1h 24m`, `24m`, `0m` — compact for complications and metadata. */
@@ -57,9 +84,16 @@ object TimeMath {
 
     /** Goal elapsed including running clocks that count towards it since the snapshot. */
     fun goalElapsedNow(goal: WearGoalSummary, timers: List<WearTimer>, now: Long): Long {
-        val live = timers
-            .filter { it.isRunning && it.quickActivityId != null && it.quickActivityId in goal.activityIds }
-            .sumOf { (now - maxOf(it.runningSinceEpochMs, goal.snapshotAtEpochMs)).coerceAtLeast(0L) }
+        if (goal.activityIds.isEmpty()) return goal.elapsedMs
+        var live = 0L
+        for (i in timers.indices) {
+            val t = timers[i]
+            val qid = t.quickActivityId
+            if (t.isRunning && qid != null && qid in goal.activityIds) {
+                val delta = now - maxOf(t.runningSinceEpochMs, goal.snapshotAtEpochMs)
+                if (delta > 0L) live += delta
+            }
+        }
         return goal.elapsedMs + live
     }
 

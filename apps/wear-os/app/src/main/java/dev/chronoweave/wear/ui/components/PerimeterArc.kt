@@ -4,7 +4,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -37,24 +36,55 @@ fun PerimeterArc(
 ) {
     val ambient = LocalAmbient.current.isAmbient
     val target = fraction.coerceIn(-1f, 1f)
-    val animated by animateFloatAsState(target, ChronoMotion.arc(), label = "perimeterArc")
-    val shown = if (animate && !ambient) animated else target
+    val animatedState = if (animate && !ambient) {
+        animateFloatAsState(target, ChronoMotion.arc(), label = "perimeterArc")
+    } else {
+        null
+    }
+    PerimeterArc(
+        fractionProvider = { animatedState?.value ?: target },
+        colorProvider = { color },
+        modifier = modifier,
+        trackColor = trackColor,
+        stroke = stroke,
+        edgeInset = edgeInset,
+        topGapDeg = topGapDeg,
+    )
+}
+
+/**
+ * Draw-phase overload of [PerimeterArc]: [fractionProvider] and [colorProvider] are read strictly inside
+ * [Canvas] during the Draw phase so ticking clocks, Pomodoro countdowns and color transitions never trigger
+ * Compose recomposition.
+ */
+@Composable
+fun PerimeterArc(
+    fractionProvider: () -> Float,
+    colorProvider: () -> Color,
+    modifier: Modifier = Modifier,
+    trackColor: Color? = null,
+    stroke: Dp = 4.dp,
+    edgeInset: Dp = 2.dp,
+    topGapDeg: Float = 0f,
+) {
+    val ambient = LocalAmbient.current.isAmbient
+    val gap = topGapDeg.coerceIn(0f, 180f)
+    val span = 360f - gap
     Canvas(modifier.fillMaxSize()) {
         val strokePx = if (ambient) 1.dp.toPx() else stroke.toPx()
         val inset = edgeInset.toPx() + strokePx / 2f
         val topLeft = Offset(inset, inset)
         val arcSize = Size(size.width - inset * 2, size.height - inset * 2)
-        val gap = topGapDeg.coerceIn(0f, 180f)
-        val span = 360f - gap
         if (!ambient) {
             trackColor?.let {
                 drawArc(it, startAngle = -90f + gap / 2f, sweepAngle = span, useCenter = false, topLeft = topLeft, size = arcSize, style = Stroke(strokePx))
             }
         }
+        val shown = fractionProvider().coerceIn(-1f, 1f)
         val sweep = shown * span
         if (sweep != 0f) {
             drawArc(
-                color = if (ambient) Color.White.copy(alpha = 0.7f) else color,
+                color = if (ambient) Color.White.copy(alpha = 0.7f) else colorProvider(),
                 // Positive sweeps start just right of the clock gap, negative ones just left of it.
                 startAngle = if (sweep > 0f) -90f + gap / 2f else -90f - gap / 2f,
                 sweepAngle = sweep,

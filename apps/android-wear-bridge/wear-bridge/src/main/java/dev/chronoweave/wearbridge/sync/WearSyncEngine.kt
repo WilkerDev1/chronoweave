@@ -6,6 +6,8 @@ import dev.chronoweave.wearbridge.protocol.WearAction
 import dev.chronoweave.wearbridge.protocol.WearActionType
 import dev.chronoweave.wearbridge.protocol.WearProtocolException
 import dev.chronoweave.wearbridge.protocol.WearSnapshot
+import org.json.JSONException
+import org.json.JSONObject
 
 /** Pushes encoded snapshot bytes to the watch. Throws on failure. */
 fun interface SnapshotPublisher {
@@ -48,7 +50,18 @@ enum class ActionOutcome {
     REJECTED_UNSUPPORTED,
 }
 
-enum class BlockReason { NO_CREDENTIALS, NETWORK, AUTH, SERVER }
+enum class BlockReason {
+    NO_CREDENTIALS,
+    NETWORK,
+    AUTH,
+    SERVER,
+
+    /**
+     * The head action targets a `tmp-*` entry the phone app created offline and has not delivered yet. Held (strict
+     * FIFO) until the phone app reports the server id; no WorkManager retry, the next phone push resumes the flush.
+     */
+    PHONE_PENDING,
+}
 
 data class FlushResult(
     val delivered: Int,
@@ -81,6 +94,10 @@ class WearSyncEngine(
     private val clock: Clock = Clock.SYSTEM,
     private val logger: BridgeLogger = BridgeLogger.NONE,
     private val ackWindow: Int = 8,
+    /** `tmp-*` -> server id reports from the phone app (see [PhoneEntryAliases]). */
+    private val phoneAliases: PhoneEntryAliases = PhoneEntryAliases(InMemoryKeyValueStore()),
+    /** How long an action on a never-resolved phone `tmp-*` entry may hold the queue before it is dropped. */
+    private val phoneRefHoldMs: Long = 72L * 60L * 60L * 1000L,
 ) {
     /** Set once the server answered `GET /api/v1/pomodoro` with 404/405: never asked again in this process. */
     @Volatile
@@ -101,7 +118,9 @@ class WearSyncEngine(
             // The watch retried because it has not seen our ack yet: re-send state, don't re-forward.
             logger.log("duplicate action $id, re-acking", null)
             val flush = flushLocked()
-            publishAfterFlush(flush, urgent = true)
+            // Always ack *this* id, even when it fell out of the recent window: after a burst of reconnect sends the
+            // Data Layer may coalesce snapshots, and an old id that is never acked again would be resent forever.
+            publishAfterFlush(flush, urgent = true, ackAlso = id)
             return ActionOutcome.DUPLICATE
         }
 
@@ -142,11 +161,30 @@ class WearSyncEngine(
     /**
      * Publishes a snapshot the phone app already has (e.g. after a local start in the Tauri UI).
      * Returns the encoded size in bytes. Throws if the JSON is invalid or publishing fails.
+     *
+     * Two flavours arrive here:
+     *  * a server snapshot (`GET /wear/snapshot`, `stale` absent): the server is reachable right now, so queued watch
+     *    actions are flushed first and the watch gets the state *after* them;
+     *  * an optimistic phone snapshot (`"stale": true`) built from the phone's local state while it has no internet:
+     *    published as stale, with the phone outbox count added to `pending_phone_actions`, and cached so a later
+     *    `request_sync` while still offline serves it instead of an older server copy.
+     * Both may carry `phone_id_aliases` / `phone_pending_refs` (see [PhoneEntryAliases]).
      */
     @Synchronized
     fun pushSnapshot(snapshotJson: String, urgent: Boolean = true): Int {
         val snapshot = WearSnapshot.decode(snapshotJson)
+        absorbPhoneHints(snapshotJson)
         cache.put(String(stripPhoneStamps(snapshot).encodeRaw(), Charsets.UTF_8))
+        if (snapshot.stale) {
+            return publishStamped(snapshot, stale = true, urgent = urgent, extraPending = snapshot.pendingPhoneActions)
+        }
+        if (queue.size() > 0) {
+            val flush = flushLocked()
+            if (flush.changedServerState) {
+                val fresh = freshSnapshot(flush.lastResponseBody)
+                if (fresh != null) return publishStamped(fresh, stale = false, urgent = urgent)
+            }
+        }
         return publishStamped(snapshot, stale = false, urgent = urgent)
     }
 
@@ -168,7 +206,20 @@ class WearSyncEngine(
         var blocked: BlockReason? = null
 
         while (true) {
-            val next = queue.peek() ?: break
+            val head = queue.peek() ?: break
+            val next = when (val ref = resolvePhoneRef(head)) {
+                is PhoneRef.Ready -> ref.action
+                PhoneRef.Wait -> {
+                    blocked = BlockReason.PHONE_PENDING
+                    break
+                }
+                PhoneRef.Gone -> {
+                    logger.log("${head.clientActionId} targets ${head.entryId}, a phone entry that never reached the server; dropping", null)
+                    queue.remove(head.clientActionId)
+                    rejected.add(head.clientActionId)
+                    continue
+                }
+            }
             val result = api.postAction(next)
             when {
                 result is ApiResult.Success -> {
@@ -204,8 +255,48 @@ class WearSyncEngine(
         return FlushResult(delivered, rejected, queue.size(), blocked, lastBody, unsupported)
     }
 
+    private sealed class PhoneRef {
+        class Ready(val action: WearAction) : PhoneRef()
+        object Wait : PhoneRef()
+        object Gone : PhoneRef()
+    }
+
+    /** Rewrites a phone-local `tmp-*` `entry_id` to its server id (same `client_action_id`), or says why it can't. */
+    private fun resolvePhoneRef(action: WearAction): PhoneRef {
+        val id = action.entryId
+        if (!PhoneEntryAliases.isPhoneLocalId(id)) return PhoneRef.Ready(action)
+        phoneAliases.resolve(id!!)?.let { return PhoneRef.Ready(action.copy(entryId = it)) }
+        return when {
+            // The phone reported its outbox and this create is neither pending nor delivered: it was rejected.
+            phoneAliases.isPending(id) == false -> PhoneRef.Gone
+            clock.nowMs() - action.clientTsMs > phoneRefHoldMs -> PhoneRef.Gone
+            else -> PhoneRef.Wait
+        }
+    }
+
+    /** Reads `phone_id_aliases` / `phone_pending_refs` from a phone push; malformed hints are ignored. */
+    private fun absorbPhoneHints(json: String): Boolean {
+        val root = try {
+            JSONObject(json)
+        } catch (e: JSONException) {
+            return false
+        }
+        val aliasObj = root.optJSONObject("phone_id_aliases")
+        val pendingArr = root.optJSONArray("phone_pending_refs")
+        if (aliasObj == null && pendingArr == null) return false
+        val aliases = HashMap<String, String>()
+        aliasObj?.keys()?.forEach { k ->
+            val v = aliasObj.optString(k, "")
+            if (v.isNotBlank() && !aliasObj.isNull(k)) aliases[k] = v
+        }
+        val pending = pendingArr?.let { arr ->
+            (0 until arr.length()).mapNotNull { i -> arr.optString(i, "").takeIf { it.isNotBlank() } }.toSet()
+        }
+        return phoneAliases.update(aliases, pending)
+    }
+
     /** Publishes the freshest state we can get; never throws (watch link may be down). */
-    private fun publishAfterFlush(flush: FlushResult, urgent: Boolean) {
+    private fun publishAfterFlush(flush: FlushResult, urgent: Boolean, ackAlso: String? = null) {
         val fresh: WearSnapshot? = if (flush.blockedBy == null) freshSnapshot(flush.lastResponseBody) else null
         if (fresh == null && flush.blockedBy == BlockReason.NO_CREDENTIALS && cache.get() == null) {
             // Phone not signed in and nothing ever cached: a synthesized blank snapshot would wipe the watch's valid
@@ -216,7 +307,7 @@ class WearSyncEngine(
         }
         val base = fresh ?: cachedSnapshot()
         try {
-            publishStamped(base, stale = fresh == null, urgent = urgent)
+            publishStamped(base, stale = fresh == null, urgent = urgent, ackAlso = ackAlso)
         } catch (e: Exception) {
             logger.log("snapshot publish failed", e)
         }
@@ -277,10 +368,18 @@ class WearSyncEngine(
         }
     }
 
-    private fun publishStamped(base: WearSnapshot, stale: Boolean, urgent: Boolean): Int {
+    private fun publishStamped(
+        base: WearSnapshot,
+        stale: Boolean,
+        urgent: Boolean,
+        extraPending: Int = 0,
+        ackAlso: String? = null,
+    ): Int {
+        val recent = dedup.recentIds(ackWindow)
+        val acks = if (ackAlso == null || ackAlso in recent) recent else (recent + ackAlso).takeLast(ackWindow.coerceAtLeast(1))
         val bytes = base.copy(
-            ackedActionIds = dedup.recentIds(ackWindow),
-            pendingPhoneActions = queue.size(),
+            ackedActionIds = acks,
+            pendingPhoneActions = queue.size() + extraPending.coerceAtLeast(0),
             stale = stale,
         ).encodeBounded()
         publisher.publish(bytes, urgent)

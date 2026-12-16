@@ -1,7 +1,6 @@
 package dev.chronoweave.wear.ui.newentry
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -9,7 +8,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -30,7 +31,6 @@ import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ScreenScaffold
-import androidx.wear.compose.material3.SurfaceTransformation
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.TransformationSpec
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
@@ -42,10 +42,14 @@ import dev.chronoweave.wear.ui.components.ActivityMark
 import dev.chronoweave.wear.ui.components.activityColor
 import dev.chronoweave.wear.ui.components.rememberBezelSnapBehavior
 import dev.chronoweave.wear.ui.components.rememberChronoHaptics
+import dev.chronoweave.wear.ui.components.rememberSurfaceTransformation
 import dev.chronoweave.wear.ui.theme.ChronoShapes
 import dev.chronoweave.wear.ui.theme.ChronoType
 import dev.chronoweave.wear.ui.theme.LocalChronoAccent
 import dev.chronoweave.wear.ui.theme.LocalChronoOnAccent
+
+private val FreeTitleStyle = ChronoType.name.copy(fontWeight = FontWeight.SemiBold)
+private val TagMarkStyle = ChronoType.name.copy(fontSize = 18.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold)
 
 /**
  * «+ Nuevo» from the deck: how to start the next clock.
@@ -86,7 +90,7 @@ fun NewEntryScreen(
                 },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).transformedHeight(this, spec)
                     .semantics { contentDescription = freeA11y },
-                transformation = SurfaceTransformation(spec),
+                transformation = rememberSurfaceTransformation(spec),
                 shape = ChronoShapes.pill,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = accent,
@@ -98,7 +102,7 @@ fun NewEntryScreen(
                 label = {
                     Text(
                         stringResource(R.string.free_timer),
-                        style = ChronoType.name.copy(fontWeight = FontWeight.SemiBold),
+                        style = FreeTitleStyle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -156,13 +160,16 @@ fun ProjectPickerScreen(state: WearState, onStartProject: (String) -> Unit) {
             item(key = "empty") { EmptyMessage(stringResource(R.string.projects_empty), spec) }
         } else {
             items(state.projects, key = { "p:" + it.id }) { project ->
+                val onPick = remember(project.id, onStartProject, haptic) {
+                    {
+                        haptic.confirm()
+                        onStartProject(project.id)
+                    }
+                }
                 PickerPill(
                     title = project.name,
                     spec = spec,
-                    onClick = {
-                        haptic.confirm()
-                        onStartProject(project.id)
-                    },
+                    onClick = onPick,
                     icon = { ActivityMark(icon = project.icon, running = true, color = activityColor(project.colorHex)) },
                 )
             }
@@ -179,18 +186,21 @@ fun TagPickerScreen(state: WearState, onStartTag: (String) -> Unit) {
             item(key = "empty") { EmptyMessage(stringResource(R.string.tags_empty), spec) }
         } else {
             items(state.tags, key = { "g:" + it.id }) { tag ->
+                val onPick = remember(tag.id, onStartTag, haptic) {
+                    {
+                        haptic.confirm()
+                        onStartTag(tag.id)
+                    }
+                }
                 PickerPill(
                     title = tag.name,
                     spec = spec,
-                    onClick = {
-                        haptic.confirm()
-                        onStartTag(tag.id)
-                    },
+                    onClick = onPick,
                     icon = {
-                        val emoji = EmojiIcon.displayable(tag.icon)
+                        val emoji = remember(tag.icon) { EmojiIcon.displayable(tag.icon) }
                         Text(
                             emoji ?: "#",
-                            style = ChronoType.name.copy(fontSize = 18.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold),
+                            style = TagMarkStyle,
                             color = if (emoji == null) activityColor(tag.colorHex) else androidx.compose.ui.graphics.Color.Unspecified,
                             textAlign = TextAlign.Center,
                             maxLines = 1,
@@ -208,30 +218,33 @@ fun TagPickerScreen(state: WearState, onStartTag: (String) -> Unit) {
  * and 3.5% pole padding (432×432 OLED), header first.
  */
 @Composable
-private fun EntryList(header: String, content: TransformingLazyColumnScope.(TransformationSpec) -> Unit) {
+private fun EntryList(
+    header: String,
+    content: TransformingLazyColumnScope.(TransformationSpec) -> Unit,
+) {
     val listState = rememberTransformingLazyColumnState()
     val spec = rememberTransformationSpec()
+    val snapBehavior = rememberBezelSnapBehavior(listState)
+    val cfg = LocalConfiguration.current
+    val sideInset = remember(cfg.screenWidthDp) { cfg.screenWidthDp.dp * 0.052f }
+    val pole = remember(cfg.screenHeightDp) { cfg.screenHeightDp.dp * 0.035f }
     ScreenScaffold(scrollState = listState) { contentPadding ->
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            val sideInset = maxWidth * 0.052f
-            val pole = maxHeight * 0.035f
-            TransformingLazyColumn(
-                state = listState,
-                contentPadding = PaddingValues(
-                    top = contentPadding.calculateTopPadding() + pole,
-                    bottom = contentPadding.calculateBottomPadding() + pole,
-                ),
-                rotaryScrollableBehavior = rememberBezelSnapBehavior(listState),
-                modifier = Modifier.fillMaxSize().padding(horizontal = sideInset),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                item(key = "header") {
-                    ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) {
-                        Text(header, style = ChronoType.name, color = MaterialTheme.colorScheme.onSurface)
-                    }
+        TransformingLazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(
+                top = contentPadding.calculateTopPadding() + pole,
+                bottom = contentPadding.calculateBottomPadding() + pole,
+            ),
+            rotaryScrollableBehavior = snapBehavior,
+            modifier = Modifier.fillMaxSize().padding(horizontal = sideInset),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            item(key = "header") {
+                ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = rememberSurfaceTransformation(spec)) {
+                    Text(header, style = ChronoType.name, color = MaterialTheme.colorScheme.onSurface)
                 }
-                content(spec)
             }
+            content(spec)
         }
     }
 }
@@ -247,7 +260,7 @@ private fun androidx.wear.compose.foundation.lazy.TransformingLazyColumnItemScop
     Button(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).transformedHeight(this, spec),
-        transformation = SurfaceTransformation(spec),
+        transformation = rememberSurfaceTransformation(spec),
         shape = ChronoShapes.pill,
         colors = ButtonDefaults.filledTonalButtonColors(),
         icon = { Icon(painterResource(iconRes), contentDescription = null) },
@@ -269,7 +282,7 @@ private fun androidx.wear.compose.foundation.lazy.TransformingLazyColumnItemScop
         onClick = onClick,
         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).transformedHeight(this, spec)
             .semantics { contentDescription = a11y },
-        transformation = SurfaceTransformation(spec),
+        transformation = rememberSurfaceTransformation(spec),
         shape = ChronoShapes.pill,
         colors = ButtonDefaults.buttonColors(
             containerColor = colors.secondaryContainer,

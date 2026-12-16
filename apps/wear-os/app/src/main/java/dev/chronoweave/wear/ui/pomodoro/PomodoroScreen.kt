@@ -15,12 +15,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -53,11 +55,14 @@ import dev.chronoweave.wear.data.PomodoroPhase
 import dev.chronoweave.wear.data.PomodoroPreset
 import dev.chronoweave.wear.data.PomodoroTone
 import dev.chronoweave.wear.data.TimeMath
+import dev.chronoweave.wear.data.WearPomodoro
 import dev.chronoweave.wear.data.WearQuickActivity
 import dev.chronoweave.wear.data.WearState
+import dev.chronoweave.wear.data.WearTimer
 import dev.chronoweave.wear.ui.components.ActivityMark
 import dev.chronoweave.wear.ui.components.BezelTick
 import dev.chronoweave.wear.ui.components.FixedScreenScrollInfo
+import dev.chronoweave.wear.ui.components.LocalNowState
 import dev.chronoweave.wear.ui.components.PerimeterArc
 import dev.chronoweave.wear.ui.components.activityColor
 import dev.chronoweave.wear.ui.components.bezelSteps
@@ -66,6 +71,10 @@ import dev.chronoweave.wear.ui.goals.CLOCK_GAP_DEG
 import dev.chronoweave.wear.ui.theme.ChronoType
 import dev.chronoweave.wear.ui.theme.LocalChronoAccent
 import dev.chronoweave.wear.ui.theme.LocalChronoOnAccent
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.take
+
+private val PomodoroHeroStyle = ChronoType.elapsedHero.copy(fontSize = 36.sp, lineHeight = 40.sp)
 
 /**
  * Pomodoro companion: a full-round OLED progress ring hugs the bezel edge (accent / Copper Ember during focus,
@@ -76,7 +85,6 @@ import dev.chronoweave.wear.ui.theme.LocalChronoOnAccent
 @Composable
 fun PomodoroScreen(
     state: WearState,
-    now: Long,
     isActivePage: Boolean = true,
     /** [activityId] null = unfiltered block («Sin filtro»: no favorite, no project). */
     onStart: (activityId: String?, preset: PomodoroPreset) -> Unit,
@@ -86,6 +94,7 @@ fun PomodoroScreen(
     onStop: () -> Unit,
     onCheckDue: () -> Unit,
     onRefresh: () -> Unit,
+    nowState: State<Long> = LocalNowState.current,
 ) {
     val colors = MaterialTheme.colorScheme
     val accent = LocalChronoAccent.current
@@ -107,21 +116,18 @@ fun PomodoroScreen(
     val favorites = state.quickActivities
     // Idle, the activity row cycles «Sin filtro» (null: unfiltered block) then every favorite. With no favorites the
     // block is simply unfiltered — Start is never blocked by a missing favorite.
-    val activityOptions: List<WearQuickActivity?> = listOf<WearQuickActivity?>(null) + favorites
-    val baseActivity = ExpressStart.pomodoroActivity(state)
+    val activityOptions: List<WearQuickActivity?> = remember(favorites) { listOf<WearQuickActivity?>(null) + favorites }
+    val baseActivity = remember(state.pomodoro?.activityId, state.selectedTimerId, timers, favorites) {
+        ExpressStart.pomodoroActivity(state)
+    }
     val activity: WearQuickActivity? = if (ready) {
         val i = activityOptions.indexOf(baseActivity).coerceAtLeast(0)
         activityOptions[(i + activityOffset).mod(activityOptions.size)]
     } else {
         pomo?.activityId?.let { id -> favorites.firstOrNull { it.id == id } }
     }
-    val linked = pomo?.let { PomodoroEngine.linkedTimer(it, timers) }
+    val linked = remember(pomo?.entryId, timers) { pomo?.let { PomodoroEngine.linkedTimer(it, timers) } }
 
-    val remaining = when {
-        pomo == null || ready -> preset.focusMs
-        else -> PomodoroEngine.remainingMs(pomo, timers, now)
-    }
-    val progress = if (pomo == null || ready) 0f else PomodoroEngine.progress(pomo, timers, now)
     val tone = if (ready) PomodoroTone.IDLE else PomodoroEngine.tone(pomo, timers)
     val ringColor: Color = when (tone) {
         PomodoroTone.FOCUS -> accent
@@ -131,8 +137,15 @@ fun PomodoroScreen(
     }
 
     // A counting phase reached zero while visible: let the controller complete it (pulse + next state) once.
+    // Driven via snapshotFlow so PomodoroScreen itself never recomposes on the 1-second tick.
     val counting = pomo != null && (phase == PomodoroPhase.FOCUS || phase.isBreak) && tone != PomodoroTone.PAUSED
-    LaunchedEffect(counting && remaining == 0L) { if (counting && remaining == 0L) onCheckDue() }
+    LaunchedEffect(counting, pomo, timers, nowState) {
+        if (!counting) return@LaunchedEffect
+        snapshotFlow { PomodoroEngine.remainingMs(pomo, timers, nowState.value) == 0L }
+            .filter { it }
+            .take(1)
+            .collect { onCheckDue() }
+    }
 
     val cycleBlock = pomo?.let { PomodoroEngine.displayBlock(it) } ?: 1
     val cycles = pomo?.cyclesPerLongBreak ?: PomodoroEngine.DEFAULT_CYCLES
@@ -160,7 +173,7 @@ fun PomodoroScreen(
     )
 
     // Creative polish ③: when a focus block completes, the ring glides once from Copper Ember to Mineral Sage
-    // (#A5D3B7) instead of snapping; other tone changes cross-fade quickly.
+    // (#A5D3B7) instead of snapping; other tone changes cross-fade quickly. Read in Draw phase only.
     val ring = remember { Animatable(if (breakReady) accent else ringColor) }
     LaunchedEffect(ringColor) {
         ring.animateTo(
@@ -217,8 +230,11 @@ fun PomodoroScreen(
             contentAlignment = Alignment.Center,
         ) {
             PerimeterArc(
-                fraction = if (ready) 0f else progress,
-                color = ring.value,
+                fractionProvider = {
+                    if (ready) 0f
+                    else PomodoroEngine.progress(pomo, timers, if (counting) nowState.value else 0L)
+                },
+                colorProvider = { ring.value },
                 trackColor = colors.outlineVariant.copy(alpha = 0.35f),
                 stroke = 6.dp,
                 topGapDeg = CLOCK_GAP_DEG,
@@ -230,40 +246,33 @@ fun PomodoroScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Text(
-                    cycleLabel,
-                    style = ChronoType.meta,
-                    color = if (tone == PomodoroTone.IDLE) colors.onSurfaceVariant else ring.value,
-                    maxLines = 1,
-                    modifier = Modifier.semantics {
-                        liveRegion = LiveRegionMode.Polite
-                        contentDescription = statusAnnouncement
-                    },
+                PomodoroCycleLabel(
+                    cycleLabel = cycleLabel,
+                    statusAnnouncement = statusAnnouncement,
+                    idle = tone == PomodoroTone.IDLE,
+                    idleColor = colors.onSurfaceVariant,
+                    ringColorProvider = { ring.value },
                 )
-                val countdown = TimeMath.countdown(remaining)
                 val presetDescription = stringResource(R.string.pomo_a11y_preset, preset.focusMin, preset.shortMin)
                 val changePresetLabel = stringResource(R.string.pomo_a11y_change_preset)
-                Text(
-                    countdown,
-                    style = ChronoType.elapsedHero.copy(fontSize = 36.sp, lineHeight = 40.sp),
-                    color = if (tone == PomodoroTone.PAUSED) colors.tertiary else colors.onSurface,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    modifier = Modifier
-                        // H4: a real, labelled button while idle (tap cycles presets on bezel-less watches; the bezel
-                        // still rotates them). While counting it is plain text, read only when focused — no live region.
-                        .then(
-                            if (ready) {
-                                Modifier.clickable(onClickLabel = changePresetLabel, role = Role.Button) {
-                                    presetIndex = (presetIndex + 1).mod(presets.size); haptics.segment()
-                                }
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .semantics {
-                            contentDescription = if (ready) presetDescription else "$cycleLabel, $countdown"
-                        },
+                val onCyclePreset = remember(presets.size, haptics) {
+                    {
+                        presetIndex = (presetIndex + 1).mod(presets.size)
+                        haptics.segment()
+                    }
+                }
+                PomodoroCountdownText(
+                    pomo = pomo,
+                    timers = timers,
+                    preset = preset,
+                    ready = ready,
+                    counting = counting,
+                    paused = tone == PomodoroTone.PAUSED,
+                    cycleLabel = cycleLabel,
+                    presetDescription = presetDescription,
+                    changePresetLabel = changePresetLabel,
+                    onCyclePreset = onCyclePreset,
+                    nowState = nowState,
                 )
                 if (ready) {
                     Text(
@@ -344,4 +353,68 @@ fun PomodoroScreen(
             }
         }
     }
+}
+
+@Composable
+private fun PomodoroCycleLabel(
+    cycleLabel: String,
+    statusAnnouncement: String,
+    idle: Boolean,
+    idleColor: Color,
+    ringColorProvider: () -> Color,
+) {
+    Text(
+        cycleLabel,
+        style = ChronoType.meta,
+        color = if (idle) idleColor else ringColorProvider(),
+        maxLines = 1,
+        modifier = Modifier.semantics {
+            liveRegion = LiveRegionMode.Polite
+            contentDescription = statusAnnouncement
+        },
+    )
+}
+
+/** Tiny ticking leaf: only this Text recomposes once per second while Pomodoro is counting down. */
+@Composable
+private fun PomodoroCountdownText(
+    pomo: WearPomodoro?,
+    timers: List<WearTimer>,
+    preset: PomodoroPreset,
+    ready: Boolean,
+    counting: Boolean,
+    paused: Boolean,
+    cycleLabel: String,
+    presetDescription: String,
+    changePresetLabel: String,
+    onCyclePreset: () -> Unit,
+    nowState: State<Long>,
+) {
+    val colors = MaterialTheme.colorScheme
+    val remaining = when {
+        pomo == null || ready -> preset.focusMs
+        counting -> PomodoroEngine.remainingMs(pomo, timers, nowState.value)
+        else -> PomodoroEngine.remainingMs(pomo, timers, 0L)
+    }
+    val countdown = TimeMath.countdown(remaining)
+    Text(
+        countdown,
+        style = PomodoroHeroStyle,
+        color = if (paused) colors.tertiary else colors.onSurface,
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+        modifier = Modifier
+            // H4: a real, labelled button while idle (tap cycles presets on bezel-less watches; the bezel
+            // still rotates them). While counting it is plain text, read only when focused — no live region.
+            .then(
+                if (ready) {
+                    Modifier.clickable(onClickLabel = changePresetLabel, role = Role.Button, onClick = onCyclePreset)
+                } else {
+                    Modifier
+                },
+            )
+            .semantics {
+                contentDescription = if (ready) presetDescription else "$cycleLabel, $countdown"
+            },
+    )
 }

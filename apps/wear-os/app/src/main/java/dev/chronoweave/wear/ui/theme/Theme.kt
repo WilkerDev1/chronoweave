@@ -65,6 +65,8 @@ object ChronoType {
 object ChronoShapes {
     val running = 16.dp
     val paused = 8.dp
+    val runningCard = RoundedCornerShape(running)
+    val pausedCard = RoundedCornerShape(paused)
     val pill = RoundedCornerShape(percent = 50)
     val chip = RoundedCornerShape(12.dp)
 }
@@ -83,26 +85,34 @@ val LocalChronoOnAccent = compositionLocalOf { Color(0xFF552009) }
 /** Provides the validated OLED accent (see [dev.chronoweave.wear.data.OledAccent]) to everything below. */
 @Composable
 fun ProvideChronoAccent(accentDarkHex: String?, content: @Composable () -> Unit) {
-    val argb = dev.chronoweave.wear.data.OledAccent.resolve(accentDarkHex)
-    val accent = Color(argb)
+    val argb = remember(accentDarkHex) { dev.chronoweave.wear.data.OledAccent.resolve(accentDarkHex) }
+    val accent = remember(argb) { Color(argb) }
     val onAccent = if (argb == dev.chronoweave.wear.data.OledAccent.COPPER_EMBER) Color(0xFF552009) else Color.Black
     CompositionLocalProvider(LocalChronoAccent provides accent, LocalChronoOnAccent provides onAccent, content = content)
 }
 
 /** Shared fast spatial spring (0.72 damping, 1200 stiffness) and critically damped ink (1.0, 1800). Snap under reduced motion. */
 object ChronoMotion {
+    private val snapSpec = snap<Any>()
+    private val spatialSpring = spring<Any>(dampingRatio = 0.72f, stiffness = 1200f)
+    private val inkSpring = spring<Any>(dampingRatio = 1.0f, stiffness = 1800f)
+    private val arcSpring = spring<Any>(dampingRatio = 1.0f, stiffness = 380f)
+
+    @Suppress("UNCHECKED_CAST")
     @Composable
     fun <T> spatial(): AnimationSpec<T> =
-        if (LocalReducedMotion.current) snap() else spring(dampingRatio = 0.72f, stiffness = 1200f)
+        (if (LocalReducedMotion.current) snapSpec else spatialSpring) as AnimationSpec<T>
 
+    @Suppress("UNCHECKED_CAST")
     @Composable
     fun <T> ink(): AnimationSpec<T> =
-        if (LocalReducedMotion.current) snap() else spring(dampingRatio = 1.0f, stiffness = 1800f)
+        (if (LocalReducedMotion.current) snapSpec else inkSpring) as AnimationSpec<T>
 
     /** Progress arcs and dial highlights: a soft, critically damped settle (no overshoot past a real value). */
+    @Suppress("UNCHECKED_CAST")
     @Composable
     fun <T> arc(): AnimationSpec<T> =
-        if (LocalReducedMotion.current) snap() else spring(dampingRatio = 1.0f, stiffness = 380f)
+        (if (LocalReducedMotion.current) snapSpec else arcSpring) as AnimationSpec<T>
 }
 
 @Composable

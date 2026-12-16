@@ -14,6 +14,7 @@ import { swatchKey, swatchVar } from '../../lib/colors'
 import { AssignPicker, type Assignment } from '../../components/AssignPicker'
 import { openEditor } from '../../components/EntryEditor'
 import { Icon } from '../../components/Icon'
+import { CwCombobox } from '../../components/CwCombobox'
 import { ActivityMark, markFor } from '../../components/ActivityMark'
 import { ProjectLabel } from '../../components/ProjectMark'
 import { dirtyAttr } from '../../components/dirty'
@@ -724,19 +725,14 @@ function QuickStart({ draft, variant, formId = 'quickstart-inline', onDone }: { 
   const descField = (
     <label className="field quickstart-desc">
       <span className={variant === 'sheet' ? 'field-label' : 'sr-only'}>Descripción</span>
-      <input
+      <CwCombobox
+        id={`${formId}-description`}
         className="input input--lg"
         value={description}
-        onChange={(e) => setDescription(e.target.value)}
+        onChange={setDescription}
+        suggestions={suggestions}
         placeholder="¿Qué vas a hacer?"
-        list={`${formId}-descriptions`}
-        autoComplete="off"
       />
-      <datalist id={`${formId}-descriptions`}>
-        {suggestions.map((s) => (
-          <option key={s} value={s} />
-        ))}
-      </datalist>
     </label>
   )
 

@@ -1,0 +1,12 @@
+/* CwCombobox · editable field with an anchored suggestion list (replaces the native datalist).
+   Reuses the CwSelect menu surface; nothing is "selected" here, so the active
+   suggestion shows the focus treatment instead of the Mineral Sage selection. */
+
+.cw-combobox__menu { padding-block: 4px; }
+.cw-combobox__option[aria-selected="true"] { background: var(--cw-surface-container-highest); color: var(--cw-on-surface); }
+.cw-combobox__option[data-active="true"] { outline: 3px solid var(--cw-focus); outline-offset: -3px; }
+.cw-combobox__option .cw-select__label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
+
+@media (forced-colors: active) {
+  .cw-combobox__option[data-active="true"] { outline: 2px solid Highlight; }
+}

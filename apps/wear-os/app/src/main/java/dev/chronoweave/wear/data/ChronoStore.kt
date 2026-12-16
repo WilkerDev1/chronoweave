@@ -9,13 +9,16 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
@@ -36,17 +39,34 @@ private val Context.chronoDataStore: DataStore<Preferences> by preferencesDataSt
 class ChronoStore(context: Context, private val defaultServerUrl: String) : WearStateStore {
 
     private val store = context.applicationContext.chronoDataStore
+    @Volatile private var lastWritten: WearState? = null
+    @Volatile private var latestSnapshot: WearState? = null
 
-    override val state: Flow<WearState> = store.data.map { it.toState() }.distinctUntilChanged()
+    override val state: Flow<WearState> = store.data
+        .map { prefs ->
+            val decoded = prefs.toState()
+            latestSnapshot = decoded
+            decoded
+        }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
 
-    override suspend fun update(transform: (WearState) -> WearState): WearState {
+    override suspend fun current(): WearState =
+        lastWritten ?: latestSnapshot ?: withContext(Dispatchers.IO) { state.first() }
+
+    override suspend fun update(transform: (WearState) -> WearState): WearState = withContext(Dispatchers.IO) {
         var result: WearState? = null
         store.edit { prefs ->
-            val next = transform(prefs.toState())
-            prefs.write(next)
+            val prev = lastWritten ?: prefs.toState()
+            val next = transform(prev)
+            if (lastWritten == null || next != prev) {
+                prefs.writeDiff(prev = lastWritten, s = next)
+                lastWritten = next
+                latestSnapshot = next
+            }
             result = next
         }
-        return result!!
+        result!!
     }
 
     private fun Preferences.toState(): WearState = WearState(
@@ -72,27 +92,41 @@ class ChronoStore(context: Context, private val defaultServerUrl: String) : Wear
         pomodoroServer = this[K.pomodoroServer],
     )
 
-    private fun MutablePreferences.write(s: WearState) {
-        this[K.serverUrl] = s.serverUrl
-        setOrRemove(K.accessToken, s.accessToken)
-        setOrRemove(K.refreshToken, s.refreshToken)
-        this[K.timers] = StoreJson.encodeToString(timersSer, s.activeTimers)
-        this[K.quick] = StoreJson.encodeToString(quickSer, s.quickActivities)
-        this[K.projects] = StoreJson.encodeToString(projectsSer, s.projects)
-        this[K.tags] = StoreJson.encodeToString(tagsSer, s.tags)
-        this[K.goals] = StoreJson.encodeToString(goalsSer, s.goals)
-        this[K.pending] = StoreJson.encodeToString(pendingSer, s.pendingActions)
-        this[K.lastSync] = s.lastSyncEpochMs
-        setOrRemove(K.selected, s.selectedTimerId)
-        this[K.todayTotal] = s.todayTotalMs
-        this[K.todayTotalAt] = s.todayTotalAtEpochMs
-        setOrRemove(K.dailyGoal, s.dailyGoalMs)
-        this[K.privacy] = s.privacyMode
-        this[K.channel] = s.lastSyncChannel.name
-        setOrRemove(K.syncError, s.lastSyncError)
-        setOrRemove(K.pomodoro, s.pomodoro?.let { StoreJson.encodeToString(WearPomodoro.serializer(), it) })
-        setOrRemove(K.accent, s.accentDarkHex)
-        setOrRemove(K.pomodoroServer, s.pomodoroServer)
+    private fun MutablePreferences.writeDiff(prev: WearState?, s: WearState) {
+        if (prev == null || prev.serverUrl != s.serverUrl) this[K.serverUrl] = s.serverUrl
+        if (prev == null || prev.accessToken != s.accessToken) setOrRemove(K.accessToken, s.accessToken)
+        if (prev == null || prev.refreshToken != s.refreshToken) setOrRemove(K.refreshToken, s.refreshToken)
+        if (prev == null || (prev.activeTimers !== s.activeTimers && prev.activeTimers != s.activeTimers)) {
+            this[K.timers] = StoreJson.encodeToString(timersSer, s.activeTimers)
+        }
+        if (prev == null || (prev.quickActivities !== s.quickActivities && prev.quickActivities != s.quickActivities)) {
+            this[K.quick] = StoreJson.encodeToString(quickSer, s.quickActivities)
+        }
+        if (prev == null || (prev.projects !== s.projects && prev.projects != s.projects)) {
+            this[K.projects] = StoreJson.encodeToString(projectsSer, s.projects)
+        }
+        if (prev == null || (prev.tags !== s.tags && prev.tags != s.tags)) {
+            this[K.tags] = StoreJson.encodeToString(tagsSer, s.tags)
+        }
+        if (prev == null || (prev.goals !== s.goals && prev.goals != s.goals)) {
+            this[K.goals] = StoreJson.encodeToString(goalsSer, s.goals)
+        }
+        if (prev == null || (prev.pendingActions !== s.pendingActions && prev.pendingActions != s.pendingActions)) {
+            this[K.pending] = StoreJson.encodeToString(pendingSer, s.pendingActions)
+        }
+        if (prev == null || prev.lastSyncEpochMs != s.lastSyncEpochMs) this[K.lastSync] = s.lastSyncEpochMs
+        if (prev == null || prev.selectedTimerId != s.selectedTimerId) setOrRemove(K.selected, s.selectedTimerId)
+        if (prev == null || prev.todayTotalMs != s.todayTotalMs) this[K.todayTotal] = s.todayTotalMs
+        if (prev == null || prev.todayTotalAtEpochMs != s.todayTotalAtEpochMs) this[K.todayTotalAt] = s.todayTotalAtEpochMs
+        if (prev == null || prev.dailyGoalMs != s.dailyGoalMs) setOrRemove(K.dailyGoal, s.dailyGoalMs)
+        if (prev == null || prev.privacyMode != s.privacyMode) this[K.privacy] = s.privacyMode
+        if (prev == null || prev.lastSyncChannel != s.lastSyncChannel) this[K.channel] = s.lastSyncChannel.name
+        if (prev == null || prev.lastSyncError != s.lastSyncError) setOrRemove(K.syncError, s.lastSyncError)
+        if (prev == null || prev.pomodoro != s.pomodoro) {
+            setOrRemove(K.pomodoro, s.pomodoro?.let { StoreJson.encodeToString(WearPomodoro.serializer(), it) })
+        }
+        if (prev == null || prev.accentDarkHex != s.accentDarkHex) setOrRemove(K.accent, s.accentDarkHex)
+        if (prev == null || prev.pomodoroServer != s.pomodoroServer) setOrRemove(K.pomodoroServer, s.pomodoroServer)
     }
 
     private fun <T> MutablePreferences.setOrRemove(key: Preferences.Key<T>, value: T?) {

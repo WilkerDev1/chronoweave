@@ -16,6 +16,7 @@ import { EmptyState } from '../../components/EmptyState'
 import { Icon } from '../../components/Icon'
 import { ProjectLabel, ProjectMark } from '../../components/ProjectMark'
 import { Sheet } from '../../components/Sheet'
+import { CwSelect } from '../../components/CwSelect'
 import { AttachmentStrip, AttachmentViewer, fileIcon, useBlobUrl } from './Attachments'
 import { DayClosing } from './DayClosing'
 import { DayThread } from './DayThread'
@@ -444,47 +445,35 @@ export function Journal() {
         }
       >
         <div className="form-stack">
-          <label className="field">
-            <span className="field-label">Proyecto</span>
-            <select
-              className="input"
-              value={projectId ?? ''}
-              onChange={(e) => {
-                selectProject(e.target.value || null)
-                haptic.light()
-              }}
-            >
-              <option value="">Todos los proyectos</option>
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="field">
-            <span className="field-label">Etiqueta</span>
-            <select className="input" value={tagId} onChange={(e) => (setTagId(e.target.value), haptic.light())}>
-              <option value="">Todas las etiquetas</option>
-              {app.catalog.tags.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <CwSelect
+            id="journal-filter-project"
+            className="field"
+            label="Proyecto"
+            value={projectId ?? ''}
+            onChange={(v) => selectProject(v || null)}
+            searchable={projects.length > 12}
+            options={[{ value: '', label: 'Todos los proyectos' }, ...projects.map((p) => ({ value: p.id, label: p.name }))]}
+          />
+          <CwSelect
+            id="journal-filter-tag"
+            className="field"
+            label="Etiqueta"
+            value={tagId}
+            onChange={setTagId}
+            searchable={app.catalog.tags.length > 12}
+            options={[{ value: '', label: 'Todas las etiquetas' }, ...app.catalog.tags.map((t) => ({ value: t.id, label: t.name }))]}
+          />
           {projectId ? (
-            <label className="field">
-              <span className="field-label">Tarea</span>
-              <select className="input" value={taskId} onChange={(e) => (setTaskId(e.target.value), haptic.light())} disabled={!tasks.length}>
-                <option value="">{tasks.length ? 'Todas las tareas' : 'Este proyecto no tiene tareas'}</option>
-                {tasks.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <CwSelect
+              id="journal-filter-task"
+              className="field"
+              label="Tarea"
+              value={taskId}
+              onChange={setTaskId}
+              disabled={!tasks.length}
+              searchable={tasks.length > 12}
+              options={[{ value: '', label: tasks.length ? 'Todas las tareas' : 'Este proyecto no tiene tareas' }, ...tasks.map((t) => ({ value: t.id, label: t.name }))]}
+            />
           ) : (
             <p className="muted small">Elige un proyecto para filtrar también por tarea.</p>
           )}

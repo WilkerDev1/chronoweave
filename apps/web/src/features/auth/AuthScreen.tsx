@@ -18,7 +18,6 @@ import {
   type SupabasePublicConfig,
 } from '../../lib/supabaseAuth'
 import { Icon } from '../../components/Icon'
-import { onTablistKey } from '../../components/tabs'
 
 /** Official multicolor Google "G" mark. */
 export function GoogleMark() {
@@ -32,8 +31,98 @@ export function GoogleMark() {
   )
 }
 
+/* ---------------------------------------------------------------- Decorative geometry
+   Static, computed once. The backdrop is a precision dial (720,450) with two woven threads
+   braided across the top and bottom margins; at every crossing the under-thread breaks 6px,
+   alternating copper and sage. Nothing here moves. */
+const fmt = (n: number) => (Math.round(n * 10) / 10).toString()
+
+const DIAL_TICKS = Array.from({ length: 60 }, (_, i) => {
+  const a = (i * 6 * Math.PI) / 180
+  const [r0, r1] = i % 5 === 0 ? [388, 420] : [402, 420]
+  const [c, s] = [Math.cos(a), Math.sin(a)]
+  return `M${fmt(720 + r0 * c)} ${fmt(450 + r0 * s)}L${fmt(720 + r1 * c)} ${fmt(450 + r1 * s)}`
+}).join('')
+
+type Braid = { copper: string; sage: string; crossings: { x: number; y: number }[] }
+
+/** Two mirrored threads around `y`, crossing every `half` units from `x0`; G1-continuous cubic half-waves. */
+function braid(y: number, x0: number, half: number, amps: readonly number[]): Braid {
+  const wave = (sign: 1 | -1) => {
+    let d = `M${x0} ${y}`
+    let prevH = 0
+    amps.forEach((amp, k) => {
+      const xa = x0 + k * half
+      const h = (sign * (k % 2 ? -1 : 1) * amp) / 0.75
+      // Keep the tangent through each crossing straight when neighbouring amplitudes differ.
+      const lead = k === 0 ? 0.3642 : 0.3642 * Math.abs(h / prevH)
+      d += `C${fmt(xa + half * Math.min(lead, 0.6))} ${fmt(y + h)} ${fmt(xa + half * 0.6358)} ${fmt(y + h)} ${fmt(xa + half)} ${y}`
+      prevH = h
+    })
+    return d
+  }
+  const crossings = amps.slice(1).map((_, k) => ({ x: x0 + (k + 1) * half, y }))
+  return { copper: wave(1), sage: wave(-1), crossings }
+}
+
+const TOP = braid(56, -400, 480, [30, 58, 46, 34])
+const BOTTOM = braid(842, -200, 360, [24, 34, 28, 40, 26])
+/** Alternate the under-thread at each successive crossing of a braid. */
+const gaps = (b: Braid, firstUnder: 'copper' | 'sage') => ({
+  copper: b.crossings.filter((_, i) => (i % 2 === 0) === (firstUnder === 'copper')),
+  sage: b.crossings.filter((_, i) => (i % 2 === 0) === (firstUnder === 'sage')),
+})
+const TOP_GAPS = gaps(TOP, 'sage')
+const BOTTOM_GAPS = gaps(BOTTOM, 'copper')
+const COPPER_GAPS = [...TOP_GAPS.copper, ...BOTTOM_GAPS.copper]
+const SAGE_GAPS = [...TOP_GAPS.sage, ...BOTTOM_GAPS.sage]
+
+function GapMask({ id, holes }: { id: string; holes: { x: number; y: number }[] }) {
+  return (
+    <mask id={id} maskUnits="userSpaceOnUse" x="-600" y="-100" width="2640" height="1100">
+      <rect x="-600" y="-100" width="2640" height="1100" fill="#fff" />
+      {holes.map((p) => (
+        <circle key={`${p.x},${p.y}`} cx={p.x} cy={p.y} r="3" fill="#000" />
+      ))}
+    </mask>
+  )
+}
+
+/** Static horological backdrop: dial rings, 60 ticks and two woven threads. Purely decorative. */
+function AuthBackdrop() {
+  return (
+    <svg className="auth-backdrop" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
+      <defs>
+        <GapMask id="auth-gap-copper" holes={COPPER_GAPS} />
+        <GapMask id="auth-gap-sage" holes={SAGE_GAPS} />
+      </defs>
+      <g className="auth-backdrop-dial">
+        {[344, 384, 424].map((r) => (
+          <circle key={r} cx="720" cy="450" r={r} vectorEffect="non-scaling-stroke" />
+        ))}
+        <path d={DIAL_TICKS} vectorEffect="non-scaling-stroke" />
+      </g>
+      <path className="auth-thread auth-thread--sage" d={`${TOP.sage}${BOTTOM.sage}`} mask="url(#auth-gap-sage)" vectorEffect="non-scaling-stroke" />
+      <path className="auth-thread auth-thread--copper" d={`${TOP.copper}${BOTTOM.copper}`} mask="url(#auth-gap-copper)" vectorEffect="non-scaling-stroke" />
+    </svg>
+  )
+}
+
+/** ChronoWeave emblem: two threads interlaced over an open dial. Decorative. */
+function AuthEmblem() {
+  return (
+    <svg className="auth-emblem" width="40" height="40" viewBox="0 0 40 40" aria-hidden="true" focusable="false">
+      {/* Open dial: ring broken at the top, a single 12 o'clock mark inside the opening. */}
+      <path className="auth-emblem-dial" d="M26.5 8.74A13 13 0 1 1 13.5 8.74M20 4.5V8.5" />
+      <path className="auth-emblem-thread auth-emblem-thread--sage" d="M3 14C12 14 28 26 37 26" />
+      {/* Copper passes over sage: a short card-coloured halo opens the under-thread at the crossing only. */}
+      <path className="auth-emblem-halo" d="M16.26 21.78C18.74 20.62 21.26 19.38 23.74 18.22" />
+      <path className="auth-emblem-thread auth-emblem-thread--copper" d="M3 26C12 26 28 14 37 14" />
+    </svg>
+  )
+}
+
 type Tab = 'login' | 'register'
-const AUTH_TABS: readonly Tab[] = ['login', 'register']
 type Probe = 'idle' | 'checking' | 'ok' | 'offline' | 'unexpected'
 
 const PROBE_TEXT: Record<Probe, string> = {
@@ -56,6 +145,7 @@ function hostOf(url: string): string {
 }
 
 const REGISTRATION_CLOSED = 'El registro de nuevas cuentas está cerrado en este servidor.'
+const ACCOUNT_DISABLED = 'Esta cuenta está desactivada. Pide ayuda a quien administra el servidor.'
 
 /** User-facing copy for an auth failure; never raw bodies, HTML or env names. */
 function authFailure(e: unknown): string {
@@ -90,7 +180,7 @@ export async function finishSupabaseLogin(accessToken: string): Promise<void> {
 export function supabaseFailure(e: unknown): string {
   if (isSupabaseAuthError(e)) return e.message
   if (isApiError(e) && (e.code === 'registration_closed' || (e.status === 403 && e.code !== 'account_disabled'))) return REGISTRATION_CLOSED
-  if (isApiError(e) && e.code === 'account_disabled') return 'Esta cuenta está desactivada. Pide ayuda a quien administra el servidor.'
+  if (isApiError(e) && e.code === 'account_disabled') return ACCOUNT_DISABLED
   if (isApiError(e) && e.status === 401) return SB_MSG.linkExpired
   return authFailure(e)
 }
@@ -122,8 +212,13 @@ export function AuthScreen({ callback = IDLE, onCallbackDone }: { callback?: Sup
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [newPassword, setNewPassword] = useState('')
+  const [closedNotice, setClosedNotice] = useState(false)
   const probeSeq = useRef(0)
   const urlRef = useRef<HTMLInputElement>(null)
+  /** Only a person opening the server form moves focus into it; an automatic open after a failed probe does not. */
+  const focusUrl = useRef(false)
+  /** Synchronous guard against duplicate submissions between a click and the next render. */
+  const inFlight = useRef(false)
 
   const check = async () => {
     const seq = ++probeSeq.current
@@ -150,11 +245,12 @@ export function AuthScreen({ callback = IDLE, onCallbackDone }: { callback?: Sup
   }, [])
 
   useEffect(() => {
-    if (editing) urlRef.current?.focus()
+    if (editing && focusUrl.current) urlRef.current?.focus()
+    focusUrl.current = false
   }, [editing])
 
   const submit = async () => {
-    if (tab === 'register' && registrationClosed) return
+    if (inFlight.current || (tab === 'register' && registrationClosed)) return
     const errs: Record<string, string> = {}
     if (!/^\S+@\S+\.\S+$/.test(email)) errs.email = 'Escribe un correo válido.'
     if (password.length < (tab === 'register' ? 8 : 1)) errs.password = tab === 'register' ? 'Usa al menos 8 caracteres.' : 'Escribe tu contraseña.'
@@ -165,8 +261,10 @@ export function AuthScreen({ callback = IDLE, onCallbackDone }: { callback?: Sup
       return
     }
     storage.setServerUrl(server.trim())
+    inFlight.current = true
     setBusy(true)
     setNotice(null)
+    setClosedNotice(false)
     try {
       let session: AuthSession
       if (sb && tab === 'login') session = await supabaseLogin(sb, email.trim(), password)
@@ -194,25 +292,27 @@ export function AuthScreen({ callback = IDLE, onCallbackDone }: { callback?: Sup
           setProviders((p) => (p ? { ...p, registration_open: false } : p))
           setErrors({})
         } else setErrors({ form: e.message })
-      } else if (tab === 'register' && isApiError(e) && (e.code === 'registration_closed' || e.status === 403)) {
+      } else if (tab === 'register' && isApiError(e) && e.code !== 'account_disabled' && (e.code === 'registration_closed' || e.status === 403)) {
         setProviders((p) => (p ? { ...p, registration_open: false } : p))
         setErrors({})
-      } else if (isApiError(e) && e.code === 'account_disabled') setErrors({ form: 'Esta cuenta está desactivada. Pide ayuda a quien administra el servidor.' })
+      } else if (isApiError(e) && e.code === 'account_disabled') setErrors({ form: ACCOUNT_DISABLED })
       else if (isApiError(e) && (e.status === 401 || e.status === 403)) setErrors({ password: 'Correo o contraseña incorrectos.' })
       else if (isApiError(e) && e.field && !isUnexpectedResponse(e)) setErrors({ [e.field === 'display_name' ? 'name' : e.field]: e.message })
       else setErrors({ form: authFailure(e) })
     } finally {
+      inFlight.current = false
       setBusy(false)
     }
   }
 
   const forgot = async () => {
-    if (!sb || busy) return
+    if (!sb || busy || inFlight.current) return
     if (!/^\S+@\S+\.\S+$/.test(email)) {
       setErrors({ email: 'Escribe tu correo para enviarte el enlace.' })
       haptic.error()
       return
     }
+    inFlight.current = true
     setBusy(true)
     setErrors({})
     setNotice(null)
@@ -224,6 +324,7 @@ export function AuthScreen({ callback = IDLE, onCallbackDone }: { callback?: Sup
       haptic.error()
       setErrors({ form: supabaseFailure(e) })
     } finally {
+      inFlight.current = false
       setBusy(false)
     }
   }
@@ -279,328 +380,351 @@ export function AuthScreen({ callback = IDLE, onCallbackDone }: { callback?: Sup
   const working = callback.status === 'working'
   const recovering = callback.status === 'recovery'
   const emailEnabled = known ? providers.email_enabled : true
-  const methods = (googleEnabled ? 1 : 0) + (emailEnabled ? 1 : 0)
   const registrationClosed = known && providers.registration_open === false
-  const closedHere = tab === 'register' && registrationClosed
+  const noMethods = known && !googleEnabled && !emailEnabled
+  const blocked = errors.form === ACCOUNT_DISABLED
+  const showSwitch = emailEnabled && !blocked && (tab === 'register' || !registrationClosed)
   const host = hostOf(server)
-  const statusTone = probe === 'ok' ? 'synced' : probe === 'checking' || probe === 'idle' ? 'syncing' : probe === 'offline' ? 'offline' : 'error'
-  const statusIcon = { ok: 'cloud_done', checking: 'sync', idle: 'dns', offline: 'cloud_off', unexpected: 'error' }[probe]
+
+  // Registration closed while signing up: back to sign-in, keep the e-mail and say why.
+  useEffect(() => {
+    if (tab === 'register' && registrationClosed) {
+      setTab('login')
+      setClosedNotice(true)
+    }
+  }, [tab, registrationClosed])
+
+  const switchMode = () => {
+    setTab((t) => (t === 'login' ? 'register' : 'login'))
+    setErrors({})
+    setNotice(null)
+    setClosedNotice(false)
+  }
+
+  const toggleServer = () => {
+    if (!editing) focusUrl.current = true
+    setEditing(!editing)
+  }
 
   return (
     <main className="auth" id="main">
-      <section className="auth-card" aria-labelledby="auth-title">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true">
-            <Icon name="avg_pace" size={28} filled />
-          </span>
-          <div className="brand-copy">
-            <h1 id="auth-title" className="brand-name">
-              ChronoWeave
-            </h1>
-            <p className="muted brand-tagline">Tu tiempo, tus objetivos y tu bitácora, sincronizados entre escritorio, Android y reloj.</p>
-          </div>
-        </div>
-
-        <section className="server-box" data-status={statusTone} aria-label="Servidor de sincronización">
-          <div className="server-row">
-            <span className="server-icon" aria-hidden="true">
-              <Icon name={statusIcon} size={20} className={probe === 'checking' ? 'spin' : undefined} />
-            </span>
-            <div className="server-copy">
-              <span className="server-host">{host}</span>
-              <span className="server-status" role="status" aria-live="polite">
-                {PROBE_TEXT[probe]}
-              </span>
+      <AuthBackdrop />
+      <div className="auth-column">
+        <section className="auth-card" aria-labelledby="auth-title">
+          <header className="auth-brand">
+            <div className="auth-brand-row">
+              <AuthEmblem />
+              <h1 id="auth-title" className="auth-title">
+                ChronoWeave
+              </h1>
             </div>
-          </div>
-          <div className="server-actions">
-            {(probe === 'offline' || probe === 'unexpected') && !editing && (
-              <button type="button" className="cw-button" data-tone="tonal" onClick={() => void check()}>
-                <Icon name="refresh" size={20} /> Probar de nuevo
+            <p className="auth-tagline">Tu tiempo, en claro.</p>
+          </header>
+
+          {working && (
+            <p className="hint auth-notice" role="status">
+              <Icon name="hourglass_top" size={18} />
+              <span>Completando el acceso…</span>
+            </p>
+          )}
+          {callback.status === 'error' && (
+            <div className="auth-callback-error" role="alert">
+              <p className="form-error">{callback.message}</p>
+              <button type="button" className="text-btn" onClick={onCallbackDone}>
+                Entendido
               </button>
-            )}
-            <button type="button" className="text-btn" aria-expanded={editing} aria-controls="server-form" onClick={() => setEditing((v) => !v)}>
-              <Icon name={editing ? 'expand_less' : 'edit'} size={18} /> Cambiar servidor
-            </button>
-          </div>
-          {editing && (
+            </div>
+          )}
+          {notice && !recovering && (
+            <p className="hint auth-notice" role="status">
+              <Icon name="mark_email_read" size={18} />
+              <span>{notice}</span>
+            </p>
+          )}
+          {closedNotice && !recovering && (
+            <p className="hint" role="status">
+              <Icon name="lock" size={18} />
+              <span>{REGISTRATION_CLOSED} Si ya tienes cuenta, inicia sesión.</span>
+            </p>
+          )}
+
+          {recovering ? (
             <form
-              id="server-form"
-              className="server-form"
+              className="form-stack auth-form auth-recovery"
+              aria-labelledby="auth-recovery-title"
+              aria-busy={busy}
               onSubmit={(e) => {
                 e.preventDefault()
-                void check()
+                void saveNewPassword()
               }}
+              noValidate
             >
-              <label className="field">
-                <span className="field-label">Dirección del servidor</span>
-                <input
-                  ref={urlRef}
-                  className="input"
-                  type="url"
-                  inputMode="url"
-                  value={server}
-                  onChange={(e) => {
-                    // A new address invalidates any answer still in flight for the old one.
-                    probeSeq.current++
-                    setServer(e.target.value)
-                    setProviders(null)
-                    setProbe('idle')
-                  }}
-                  placeholder="https://mi-servidor:4311"
-                  autoComplete="url"
-                  aria-describedby="server-help"
-                />
-                <span id="server-help" className="muted small">
-                  Déjalo vacío para usar este mismo origen.
-                </span>
-              </label>
-              <button type="submit" className="cw-button" disabled={probe === 'checking'}>
-                {probe === 'checking' ? 'Comprobando…' : 'Probar de nuevo'}
-              </button>
-            </form>
-          )}
-          <div className="local-mode">
-            <button type="button" className="cw-button btn-outline" onClick={() => void enterLocalMode()}>
-              <Icon name="smartphone" size={20} /> Usar en este dispositivo
-            </button>
-            <p className="muted small">Sin cuenta. Tus datos se guardan aquí y podrás exportarlos a un servidor más adelante.</p>
-          </div>
-        </section>
-
-        {working && (
-          <p className="hint auth-notice" role="status">
-            <Icon name="hourglass_top" size={18} />
-            <span>Completando el acceso…</span>
-          </p>
-        )}
-        {callback.status === 'error' && (
-          <div className="auth-callback-error" role="alert">
-            <p className="form-error">{callback.message}</p>
-            <button type="button" className="text-btn" onClick={onCallbackDone}>
-              Entendido
-            </button>
-          </div>
-        )}
-        {notice && !recovering && (
-          <p className="hint auth-notice" role="status">
-            <Icon name="mark_email_read" size={18} />
-            <span>{notice}</span>
-          </p>
-        )}
-
-        {recovering ? (
-          <form
-            className="form-stack auth-recovery"
-            aria-labelledby="auth-recovery-title"
-            onSubmit={(e) => {
-              e.preventDefault()
-              void saveNewPassword()
-            }}
-            noValidate
-          >
-            <div className="auth-recovery-head">
-              <h2 id="auth-recovery-title" className="auth-recovery-title">
-                Elige una nueva contraseña
-              </h2>
-              <p className="muted small">La usarás para entrar en todos tus dispositivos.</p>
-            </div>
-            <div className="field">
-              <label className="field-label" htmlFor="auth-new-pass">
-                Nueva contraseña
-              </label>
-              <div className="input-with-action input-with-action--reveal">
-                <input
-                  id="auth-new-pass"
-                  className="input"
-                  type={reveal ? 'text' : 'password'}
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  autoComplete="new-password"
-                  autoFocus
-                  aria-invalid={!!errors.newPassword}
-                  aria-describedby={errors.newPassword ? 'err-new-pass' : undefined}
-                />
-                <button
-                  type="button"
-                  className="icon-btn input-reveal"
-                  onClick={() => setReveal((r) => !r)}
-                  aria-pressed={reveal}
-                  aria-controls="auth-new-pass"
-                  aria-label={reveal ? 'Ocultar contraseña' : 'Mostrar contraseña'}
-                >
-                  <Icon name={reveal ? 'visibility_off' : 'visibility'} />
-                </button>
+              <div className="auth-recovery-head">
+                <h2 id="auth-recovery-title" className="auth-recovery-title">
+                  Elige una nueva contraseña
+                </h2>
+                <p className="muted small">La usarás para entrar en todos tus dispositivos.</p>
               </div>
-              {errors.newPassword && (
-                <span className="field-error" id="err-new-pass">
-                  {errors.newPassword}
-                </span>
+              <div className="field">
+                <label className="field-label" htmlFor="auth-new-pass">
+                  Nueva contraseña
+                </label>
+                <div className="input-with-action input-with-action--reveal">
+                  <input
+                    id="auth-new-pass"
+                    className="input"
+                    type={reveal ? 'text' : 'password'}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    autoComplete="new-password"
+                    autoFocus
+                    aria-invalid={!!errors.newPassword}
+                    aria-describedby={errors.newPassword ? 'err-new-pass' : undefined}
+                  />
+                  <button
+                    type="button"
+                    className="icon-btn input-reveal"
+                    onClick={() => setReveal((r) => !r)}
+                    aria-pressed={reveal}
+                    aria-controls="auth-new-pass"
+                    aria-label={reveal ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                  >
+                    <Icon name={reveal ? 'visibility_off' : 'visibility'} />
+                  </button>
+                </div>
+                {errors.newPassword && (
+                  <span className="field-error" id="err-new-pass">
+                    {errors.newPassword}
+                  </span>
+                )}
+              </div>
+              {errors.form && (
+                <p className="form-error" role="alert">
+                  {errors.form}
+                </p>
               )}
-            </div>
-            {errors.form && (
-              <p className="form-error" role="alert">
-                {errors.form}
-              </p>
-            )}
-            <button type="submit" className="cw-button" disabled={busy}>
-              {busy ? 'Un momento…' : 'Guardar y entrar'}
-            </button>
-            <button
-              type="button"
-              className="text-btn auth-recovery-cancel"
-              disabled={busy}
-              onClick={() => {
-                setNewPassword('')
-                setErrors({})
-                onCallbackDone?.()
-              }}
-            >
-              Cancelar
-            </button>
-          </form>
-        ) : (
-          <>
-            <div className="cw-segments auth-tabs" role="tablist" aria-label="Acceso" onKeyDown={(e) => onTablistKey(e, AUTH_TABS, tab, setTab)}>
-              <button type="button" role="tab" aria-selected={tab === 'login'} tabIndex={tab === 'login' ? 0 : -1} onClick={() => setTab('login')}>
-                Iniciar sesión
+              <button type="submit" className="cw-button auth-submit" disabled={busy}>
+                {busy ? 'Un momento…' : 'Guardar y entrar'}
               </button>
-              <button type="button" role="tab" aria-selected={tab === 'register'} tabIndex={tab === 'register' ? 0 : -1} onClick={() => setTab('register')}>
-                Crear cuenta
-              </button>
-            </div>
-
-            {closedHere && (
-              <p className="hint" id="auth-closed" role="status">
-                <Icon name="lock" size={18} />
-                <span>{REGISTRATION_CLOSED} Si ya tienes cuenta, inicia sesión.</span>
-              </p>
-            )}
-
-            {googleEnabled && !closedHere && (
               <button
                 type="button"
-                className="google-btn"
-                disabled={working}
-                onClick={() => void startGoogle()}
-              >
-                <GoogleMark />
-                {tab === 'login' ? 'Continuar con Google' : 'Registrarse con Google'}
-              </button>
-            )}
-            {known && !googleEnabled && (
-              <p className="hint">
-                <Icon name="info" size={18} />
-                <span>Google no está disponible en este servidor.</span>
-              </p>
-            )}
-
-            {googleEnabled && emailEnabled && methods > 1 && !closedHere && (
-              <div className="divider">
-                <span>o con correo</span>
-              </div>
-            )}
-
-            {emailEnabled ? (
-              <form
-                className="form-stack"
-                onSubmit={(e) => {
-                  e.preventDefault()
-                  void submit()
+                className="text-btn auth-recovery-cancel"
+                disabled={busy}
+                onClick={() => {
+                  setNewPassword('')
+                  setErrors({})
+                  onCallbackDone?.()
                 }}
-                noValidate
               >
-                {tab === 'register' && (
+                Cancelar
+              </button>
+            </form>
+          ) : (
+            <>
+              {googleEnabled && (
+                <button type="button" className="auth-google" disabled={working} onClick={() => void startGoogle()}>
+                  <GoogleMark />
+                  Continuar con Google
+                </button>
+              )}
+
+              {googleEnabled && emailEnabled && (
+                <div className="auth-divider">
+                  <span>o</span>
+                </div>
+              )}
+
+              {emailEnabled && (
+                <form
+                  className="form-stack auth-form"
+                  aria-label={tab === 'login' ? 'Entrar con correo' : 'Crear cuenta con correo'}
+                  aria-busy={busy}
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    void submit()
+                  }}
+                  noValidate
+                >
+                  {tab === 'register' && (
+                    <label className="field">
+                      <span className="field-label">Nombre</span>
+                      <input
+                        className="input"
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                        autoComplete="name"
+                        aria-invalid={!!errors.name}
+                        aria-describedby={errors.name ? 'err-name' : undefined}
+                      />
+                      {errors.name && (
+                        <span className="field-error" id="err-name">
+                          {errors.name}
+                        </span>
+                      )}
+                    </label>
+                  )}
                   <label className="field">
-                    <span className="field-label">Nombre</span>
+                    <span className="field-label">Correo electrónico</span>
                     <input
                       className="input"
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      autoComplete="name"
-                      aria-invalid={!!errors.name}
-                      aria-describedby={errors.name ? 'err-name' : undefined}
+                      type="email"
+                      inputMode="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      autoComplete="email"
+                      aria-invalid={!!errors.email}
+                      aria-describedby={errors.email ? 'err-email' : undefined}
                     />
-                    {errors.name && (
-                      <span className="field-error" id="err-name">
-                        {errors.name}
+                    {errors.email && (
+                      <span className="field-error" id="err-email">
+                        {errors.email}
                       </span>
                     )}
                   </label>
-                )}
-                <label className="field">
-                  <span className="field-label">Correo electrónico</span>
-                  <input
-                    className="input"
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    autoComplete={tab === 'login' ? 'username' : 'email'}
-                    aria-invalid={!!errors.email}
-                    aria-describedby={errors.email ? 'err-email' : undefined}
-                  />
-                  {errors.email && (
-                    <span className="field-error" id="err-email">
-                      {errors.email}
-                    </span>
-                  )}
-                </label>
-                <div className="field">
-                  <label className="field-label" htmlFor="auth-pass">
-                    Contraseña
-                  </label>
-                  {/* One bordered box, same width as the e-mail field: borderless input + 48px reveal inside the right edge. */}
-                  <div className="input-with-action input-with-action--reveal">
-                    <input
-                      id="auth-pass"
-                      className="input"
-                      type={reveal ? 'text' : 'password'}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      autoComplete={tab === 'login' ? 'current-password' : 'new-password'}
-                      aria-invalid={!!errors.password}
-                      aria-describedby={errors.password ? 'err-pass' : undefined}
-                    />
-                    <button
-                      type="button"
-                      className="icon-btn input-reveal"
-                      onClick={() => setReveal((r) => !r)}
-                      aria-pressed={reveal}
-                      aria-controls="auth-pass"
-                      aria-label={reveal ? 'Ocultar contraseña' : 'Mostrar contraseña'}
-                    >
-                      <Icon name={reveal ? 'visibility_off' : 'visibility'} />
-                    </button>
+                  <div className="field">
+                    <label className="field-label" htmlFor="auth-pass">
+                      Contraseña
+                    </label>
+                    {/* One bordered box, same width as the e-mail field: borderless input + 48px reveal inside the right edge. */}
+                    <div className="input-with-action input-with-action--reveal">
+                      <input
+                        id="auth-pass"
+                        className="input"
+                        type={reveal ? 'text' : 'password'}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        autoComplete={tab === 'login' ? 'current-password' : 'new-password'}
+                        aria-invalid={!!errors.password}
+                        aria-describedby={errors.password ? 'err-pass' : undefined}
+                      />
+                      <button
+                        type="button"
+                        className="icon-btn input-reveal"
+                        onClick={() => setReveal((r) => !r)}
+                        aria-pressed={reveal}
+                        aria-controls="auth-pass"
+                        aria-label={reveal ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                      >
+                        <Icon name={reveal ? 'visibility_off' : 'visibility'} />
+                      </button>
+                    </div>
+                    {errors.password && (
+                      <span className="field-error" id="err-pass">
+                        {errors.password}
+                      </span>
+                    )}
+                    {sb && tab === 'login' && (
+                      <button type="button" className="text-btn auth-forgot" disabled={busy || working} onClick={() => void forgot()}>
+                        ¿Olvidaste tu contraseña?
+                      </button>
+                    )}
                   </div>
-                  {errors.password && (
-                    <span className="field-error" id="err-pass">
-                      {errors.password}
-                    </span>
+                  {errors.form && (
+                    <p className="form-error" role="alert">
+                      {errors.form}
+                    </p>
                   )}
-                  {sb && tab === 'login' && (
-                    <button type="button" className="text-btn auth-forgot" disabled={busy || working} onClick={() => void forgot()}>
-                      ¿Olvidaste tu contraseña?
-                    </button>
-                  )}
-                </div>
-                {errors.form && (
-                  <p className="form-error" role="alert">
-                    {errors.form}
-                  </p>
-                )}
-                <button type="submit" className="cw-button" disabled={busy || working || closedHere} aria-describedby={closedHere ? 'auth-closed' : undefined}>
-                  {busy ? 'Un momento…' : tab === 'login' ? 'Entrar' : 'Crear cuenta'}
+                  <button type="submit" className="cw-button auth-submit" disabled={busy || working}>
+                    {busy ? 'Un momento…' : tab === 'login' ? 'Entrar' : 'Crear cuenta'}
+                  </button>
+                  <span className="sr-only" role="status" aria-live="polite">
+                    {busy ? 'Un momento…' : ''}
+                  </span>
+                </form>
+              )}
+
+              {!emailEnabled && errors.form && (
+                <p className="form-error" role="alert">
+                  {errors.form}
+                </p>
+              )}
+
+              {showSwitch && (
+                <p className="auth-switch">
+                  {tab === 'login' ? '¿Nuevo aquí?' : '¿Ya tienes cuenta?'}{' '}
+                  <button type="button" className="text-btn auth-switch-btn" disabled={busy} onClick={switchMode}>
+                    {tab === 'login' ? 'Crear cuenta' : 'Iniciar sesión'}
+                  </button>
+                </p>
+              )}
+
+              {noMethods && (
+                <p className="hint" role="status">
+                  <Icon name="info" size={18} />
+                  <span>Este servidor no ofrece ningún método de acceso. Cambia de servidor o usa ChronoWeave sin cuenta con las opciones de abajo.</span>
+                </p>
+              )}
+            </>
+          )}
+        </section>
+
+        {!recovering && (
+          <>
+            <div className="auth-footer">
+              <button type="button" className="auth-footer-btn" disabled={working} onClick={() => void enterLocalMode()}>
+                Usar sin cuenta
+              </button>
+              <span className="auth-footer-dot" aria-hidden="true">
+                ·
+              </span>
+              <button
+                type="button"
+                className="auth-footer-btn auth-host"
+                aria-expanded={editing}
+                aria-controls="auth-server"
+                aria-label={`${host}, cambiar servidor`}
+                title={host}
+                onClick={toggleServer}
+              >
+                <span className="auth-host-name">{host}</span>
+                <Icon name={editing ? 'expand_less' : 'expand_more'} size={18} />
+              </button>
+            </div>
+
+            {editing && (
+              <form
+                id="auth-server"
+                className="auth-server"
+                aria-label="Servidor de sincronización"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  void check()
+                }}
+              >
+                <label className="field">
+                  <span className="field-label">Dirección del servidor</span>
+                  <input
+                    ref={urlRef}
+                    className="input"
+                    type="url"
+                    inputMode="url"
+                    value={server}
+                    onChange={(e) => {
+                      // A new address invalidates any answer still in flight for the old one.
+                      probeSeq.current++
+                      setServer(e.target.value)
+                      setProviders(null)
+                      setProbe('idle')
+                    }}
+                    placeholder="https://mi-servidor:4311"
+                    autoComplete="url"
+                    aria-describedby="auth-server-help auth-server-status"
+                  />
+                  <span id="auth-server-help" className="muted small">
+                    Déjalo vacío para usar este mismo origen.
+                  </span>
+                </label>
+                <p id="auth-server-status" className="auth-server-status" data-probe={probe} role="status" aria-live="polite">
+                  {PROBE_TEXT[probe]}
+                </p>
+                <button type="submit" className="cw-button" disabled={probe === 'checking'}>
+                  {probe === 'checking' ? 'Comprobando…' : 'Conectar'}
                 </button>
               </form>
-            ) : (
-              <p className="hint">
-                <Icon name="info" size={18} />
-                <span>El acceso con correo está desactivado en este servidor.</span>
-              </p>
             )}
           </>
         )}
-      </section>
+      </div>
     </main>
   )
 }

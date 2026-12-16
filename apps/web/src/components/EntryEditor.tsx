@@ -18,6 +18,7 @@ import { TimeRangeField } from './dials/TimeRangeField'
 import { ErrorBoundary } from './ErrorBoundary'
 import { Icon } from './Icon'
 import { Sheet } from './Sheet'
+import { CwCombobox } from './CwCombobox'
 import { onTablistKey } from './tabs'
 
 const NOTES_TABS = ['write', 'preview'] as const
@@ -207,19 +208,7 @@ function EditorForm({ entry, draft }: { entry?: TimeEntry; draft?: EditorDraft }
 
       <label className="field">
         <span className="field-label">Descripción</span>
-        <input
-          className="input"
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-          placeholder="¿En qué trabajaste?"
-          list="editor-descriptions"
-          autoComplete="off"
-        />
-        <datalist id="editor-descriptions">
-          {suggestions.map((s) => (
-            <option key={s} value={s} />
-          ))}
-        </datalist>
+        <CwCombobox id="editor-description" value={description} onChange={setDescription} suggestions={suggestions} placeholder="¿En qué trabajaste?" />
       </label>
 
       <div className="field">

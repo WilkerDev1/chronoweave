@@ -26,7 +26,7 @@ class ChronoWeaveApp : Application() {
 class AppGraph(app: Application) {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val store = ChronoStore(app, BuildConfig.DEFAULT_SERVER_URL)
-    val surfaces = SurfaceRefresher(app)
+    val surfaces = SurfaceRefresher(app, appScope)
     private val direct = DirectSyncClient()
 
     val sync: SyncEngine = SyncEngine(

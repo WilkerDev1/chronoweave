@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
@@ -46,6 +47,7 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     this.webView = webView
+    webView.addJavascriptInterface(AndroidBridge(), ANDROID_BRIDGE_NAME)
     scheduleDelivery(0)
   }
 
@@ -109,7 +111,33 @@ class MainActivity : TauriActivity() {
     scheduleDelivery(RETRY_DELAY_MS)
   }
 
+  /**
+   * Native Android bridge exposed to WebView as `window.__cwAndroid`.
+   * Opens HTTPS URLs (e.g. Supabase/Google OAuth) in Android's real system browser
+   * instead of the embedded WebView, so Android's signed-in Google account chooser
+   * appears and redirects back via `chronoweave://auth/callback`.
+   */
+  private inner class AndroidBridge {
+    @JavascriptInterface
+    fun openBrowser(url: String?): Boolean {
+      if (url.isNullOrBlank() || url.length > MAX_URL_LENGTH) return false
+      val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+      if (!uri.scheme.equals("https", ignoreCase = true) || uri.host.isNullOrBlank()) return false
+      return try {
+        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+          addCategory(Intent.CATEGORY_BROWSABLE)
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(intent)
+        true
+      } catch (_: Throwable) {
+        false
+      }
+    }
+  }
+
   private companion object {
+    const val ANDROID_BRIDGE_NAME = "__cwAndroid"
     const val OAUTH_SCHEME = "chronoweave"
     const val OAUTH_HOST = "auth"
     const val MAX_URL_LENGTH = 8192

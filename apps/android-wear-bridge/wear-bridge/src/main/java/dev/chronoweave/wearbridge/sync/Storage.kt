@@ -121,7 +121,17 @@ class PendingActionQueue(
     fun enqueue(action: WearAction): Boolean {
         if (items.any { it.clientActionId == action.clientActionId }) return false
         items.add(action)
-        while (items.size > capacity) onDropped(items.removeAt(0))
+        while (items.size > capacity) {
+            val dropped = items.removeAt(0)
+            onDropped(dropped)
+            // An evicted offline START takes its dependants with it: a PAUSE/STOP/ADJUST/BOOKMARK that only knows
+            // the START by `entry_client_ref` can never resolve on the server once the START itself is gone.
+            val orphans = items.filter { it.entryClientRef == dropped.clientActionId }
+            if (orphans.isNotEmpty()) {
+                items.removeAll(orphans.toSet())
+                orphans.forEach(onDropped)
+            }
+        }
         persist()
         return true
     }
@@ -172,6 +182,97 @@ class PendingActionQueue(
 
     companion object {
         const val KEY = "pending_actions_v1"
+    }
+}
+
+/**
+ * What the phone app (WebView) knows about entries it created offline (`tmp-*` ids).
+ *
+ * BT-only edge case: the phone starts a timer with no internet, pushes an optimistic snapshot over Bluetooth and the
+ * watch shows it with its `tmp-*` id. A PAUSE/STOP/ADJUST/BOOKMARK tapped on the watch then carries that `tmp-*`
+ * `entry_id`, which the server has never seen. The phone app reports, with every snapshot it pushes:
+ *  * `phone_id_aliases`: `tmp-*` -> server id of creates that already reached the server;
+ *  * `phone_pending_refs`: `tmp-*` ids whose create is still waiting in the phone's outbox.
+ * The bridge rewrites resolvable ids just before forwarding, holds still-pending ones (strict FIFO), and drops the
+ * ones the phone no longer knows at all (their create was rejected).
+ */
+class PhoneEntryAliases(
+    private val store: KeyValueStore,
+    private val capacity: Int = 512,
+) {
+    private val aliases: LinkedHashMap<String, String> = LinkedHashMap()
+
+    /** Null until a phone build that reports pending refs has pushed at least once. */
+    private var pending: Set<String>? = null
+
+    init {
+        load()
+    }
+
+    /** Merges a report from the phone app. Returns true if a new alias arrived or the pending set changed. */
+    @Synchronized
+    fun update(newAliases: Map<String, String>, pendingRefs: Set<String>?): Boolean {
+        var changed = false
+        for ((tmp, real) in newAliases) {
+            if (!isPhoneLocalId(tmp) || real.isBlank() || isPhoneLocalId(real)) continue
+            if (aliases[tmp] != real) {
+                aliases.remove(tmp)
+                aliases[tmp] = real
+                changed = true
+            }
+        }
+        while (aliases.size > capacity) aliases.remove(aliases.keys.first())
+        val reported = pendingRefs?.filter(::isPhoneLocalId)?.toSet()
+        if (reported != null && reported != pending) {
+            pending = reported
+            changed = true
+        }
+        if (changed) persist()
+        return changed
+    }
+
+    @Synchronized
+    fun resolve(id: String): String? = aliases[id]
+
+    /** True / false once the phone reported its pending creates; null when it never did (older phone build). */
+    @Synchronized
+    fun isPending(id: String): Boolean? = pending?.contains(id)
+
+    @Synchronized
+    fun clear() {
+        aliases.clear()
+        pending = null
+        store.remove(KEY)
+    }
+
+    private fun load() {
+        val raw = store.getString(KEY) ?: return
+        try {
+            val root = JSONObject(raw)
+            val arr = root.optJSONArray("aliases") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                val pair = arr.getJSONArray(i)
+                aliases[pair.getString(0)] = pair.getString(1)
+            }
+            root.optJSONArray("pending")?.let { p -> pending = (0 until p.length()).map { p.getString(it) }.toSet() }
+        } catch (e: JSONException) {
+            store.remove(KEY)
+        }
+    }
+
+    private fun persist() {
+        val arr = JSONArray()
+        aliases.forEach { (k, v) -> arr.put(JSONArray().put(k).put(v)) }
+        val root = JSONObject().put("aliases", arr)
+        pending?.let { root.put("pending", JSONArray(it.toList())) }
+        store.putString(KEY, root.toString())
+    }
+
+    companion object {
+        const val KEY = "phone_entry_aliases_v1"
+        const val PHONE_LOCAL_PREFIX = "tmp-"
+
+        fun isPhoneLocalId(id: String?): Boolean = id != null && id.startsWith(PHONE_LOCAL_PREFIX)
     }
 }
 

@@ -163,14 +163,17 @@ internal class DataLayerSnapshotPublisher(context: Context) : SnapshotPublisher 
 
 /** Retries the offline queue with WorkManager once any network is available. */
 internal class WorkManagerRetryScheduler(private val context: Context) : RetryScheduler {
-    override fun scheduleFlush() {
+    override fun scheduleFlush() = scheduleFlush(replace = false)
+
+    /** [replace]: restart now instead of keeping a flush that may be parked in a long backoff. */
+    fun scheduleFlush(replace: Boolean) {
         val request = OneTimeWorkRequestBuilder<FlushPendingActionsWorker>()
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .addTag(WORK_NAME)
             .build()
         WorkManager.getInstance(context.applicationContext)
-            .enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.KEEP, request)
+            .enqueueUniqueWork(WORK_NAME, if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, request)
     }
 
     companion object {
@@ -185,6 +188,7 @@ class FlushPendingActionsWorker(context: Context, params: WorkerParameters) : Wo
         return when (result.blockedBy) {
             BlockReason.NETWORK, BlockReason.SERVER -> if (runAttemptCount < 12) Result.retry() else Result.failure()
             // AUTH / NO_CREDENTIALS: wait for savePhoneSyncCredentials() to reschedule.
+            // PHONE_PENDING: the phone app's next snapshot push (with the server id) resumes the flush.
             else -> Result.success()
         }
     }

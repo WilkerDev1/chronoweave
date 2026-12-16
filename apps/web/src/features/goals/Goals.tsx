@@ -7,6 +7,7 @@ import type { DurationFormat, Goal, GoalInput, GoalPeriod, GoalProgress, GoalSco
 import { EmptyState } from '../../components/EmptyState'
 import { Icon } from '../../components/Icon'
 import { Sheet } from '../../components/Sheet'
+import { CwSelect } from '../../components/CwSelect'
 import { dirtyAttr } from '../../components/dirty'
 import { GoalTargetField } from '../../components/dials/GoalTargetField'
 import { useCompact } from '../deck/useMedia'
@@ -501,34 +502,33 @@ function GoalForm({ editing, onClose, lk }: { editing: Goal | 'new' | null; onCl
             setMins(Math.round((secs % 3600) / 60))
           }}
         />
-        <label className="field">
-          <span className="field-label">Se aplica a</span>
-          <select
-            className="input"
-            value={scopeType}
-            onChange={(e) => {
-              setScopeType(e.target.value as GoalScope['type'])
-              setScopeId('')
-            }}
-          >
-            <option value="all">Todo el tiempo registrado</option>
-            <option value="project">Un proyecto</option>
-            <option value="task">Una tarea</option>
-            <option value="tag">Una etiqueta</option>
-          </select>
-        </label>
+        <CwSelect<GoalScope['type']>
+          id="goal-form-scope"
+          className="field"
+          label="Se aplica a"
+          value={scopeType}
+          onChange={(v) => {
+            setScopeType(v)
+            setScopeId('')
+          }}
+          options={[
+            { value: 'all', label: 'Todo el tiempo registrado' },
+            { value: 'project', label: 'Un proyecto' },
+            { value: 'task', label: 'Una tarea' },
+            { value: 'tag', label: 'Una etiqueta' },
+          ]}
+        />
         {scopeType !== 'all' && (
-          <label className="field">
-            <span className="field-label">Elemento</span>
-            <select className="input" value={scopeId} onChange={(e) => setScopeId(e.target.value)}>
-              <option value="">Elige…</option>
-              {options.map((o) => (
-                <option key={o.id} value={o.id}>
-                  {o.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <CwSelect
+            key={scopeType}
+            id="goal-form-scope-id"
+            className="field"
+            label="Elemento"
+            value={scopeId}
+            onChange={setScopeId}
+            searchable={options.length > 12}
+            options={[{ value: '', label: 'Elige…' }, ...options.map((o) => ({ value: o.id, label: o.name }))]}
+          />
         )}
         {error && (
           <p className="form-error" role="alert">

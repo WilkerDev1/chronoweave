@@ -10,10 +10,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -34,11 +36,13 @@ import dev.chronoweave.wear.data.Pacing
 import dev.chronoweave.wear.data.TimeMath
 import dev.chronoweave.wear.data.WearGoalSummary
 import dev.chronoweave.wear.data.WearState
-import dev.chronoweave.wear.ui.components.PerimeterArc
 import dev.chronoweave.wear.ui.components.BezelTick
+import dev.chronoweave.wear.ui.components.LocalNowState
+import dev.chronoweave.wear.ui.components.PerimeterArc
 import dev.chronoweave.wear.ui.components.bezelSteps
-import dev.chronoweave.wear.ui.theme.LocalChronoAccent
+import dev.chronoweave.wear.ui.theme.ChronoShapes
 import dev.chronoweave.wear.ui.theme.ChronoType
+import dev.chronoweave.wear.ui.theme.LocalChronoAccent
 
 /** Degrees of rim left open at 12 o'clock for the curved system clock (≈ its width on a 192–227dp round). */
 const val CLOCK_GAP_DEG = 48f
@@ -84,8 +88,8 @@ fun pacingLabelRes(pacing: Pacing): Int = when (pacing) {
  * `elapsed / target` and a pacing badge.
  */
 @Composable
-fun GoalsDialScreen(state: WearState, now: Long) {
-    val goals = dialGoals(state)
+fun GoalsDialScreen(state: WearState, nowState: State<Long> = LocalNowState.current) {
+    val goals = remember(state.goals, state.dailyGoalMs, state.todayTotalMs, state.todayTotalAtEpochMs) { dialGoals(state) }
     val colors = MaterialTheme.colorScheme
     var index by rememberSaveable { mutableIntStateOf(0) }
     val n = goals.size
@@ -102,8 +106,15 @@ fun GoalsDialScreen(state: WearState, now: Long) {
                 Text(stringResource(R.string.goals_empty), style = ChronoType.name, color = colors.onSurfaceVariant)
                 return@Box
             }
-            val elapsed = if (goal.id == "_daily") state.todayTotalNow(now) else TimeMath.goalElapsedNow(goal, state.activeTimers, now)
-            val pacing = goal.pacing ?: TimeMath.pacing(elapsed, goal.targetMs, TimeMath.periodProgress(goal.period, now))
+            // Bucket to whole minutes: GoalsDial displays h:mm and slow pacing, so it never needs 1-second recompositions.
+            val minuteBucket by remember(nowState) { derivedStateOf { nowState.value / 60_000L } }
+            val bucketNowMs = minuteBucket * 60_000L
+            val elapsed = remember(goal, state, bucketNowMs) {
+                if (goal.id == "_daily") state.todayTotalNow(bucketNowMs) else TimeMath.goalElapsedNow(goal, state.activeTimers, bucketNowMs)
+            }
+            val pacing = remember(goal, elapsed, bucketNowMs) {
+                goal.pacing ?: TimeMath.pacing(elapsed, goal.targetMs, TimeMath.periodProgress(goal.period, bucketNowMs))
+            }
             val good = pacing == Pacing.MET || pacing == Pacing.AHEAD
             val arcColor = if (good) colors.secondary else LocalChronoAccent.current
             val fraction = TimeMath.fraction(elapsed, goal.targetMs)
@@ -152,6 +163,6 @@ private fun PacingBadge(label: String, pacing: Pacing) {
         style = ChronoType.meta,
         color = fg,
         maxLines = 1,
-        modifier = Modifier.background(bg, RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 4.dp),
+        modifier = Modifier.background(bg, ChronoShapes.chip).padding(horizontal = 10.dp, vertical = 4.dp),
     )
 }

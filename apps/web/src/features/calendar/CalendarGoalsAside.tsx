@@ -6,6 +6,7 @@ import { fmtDuration, todayKey } from '../../lib/time'
 import type { DurationFormat, Goal, GoalPeriod, GoalProgress, GoalScope } from '../../lib/types'
 import { Icon } from '../../components/Icon'
 import { Sheet } from '../../components/Sheet'
+import { CwSelect } from '../../components/CwSelect'
 import { GoalTargetField } from '../../components/dials/GoalTargetField'
 import { PACING } from '../goals/Goals'
 
@@ -238,33 +239,32 @@ function QuickGoalSheet({ open, onClose, lk }: { open: boolean; onClose: () => v
           </div>
         </div>
         <GoalTargetField seconds={seconds} period={period} startDate={today} endDate={today} tz={settings.timezone} onChange={setSeconds} />
-        <label className="field">
-          <span className="field-label">Se aplica a</span>
-          <select
-            className="input"
-            value={scopeType}
-            onChange={(e) => {
-              setScopeType(e.target.value as GoalScope['type'])
-              setScopeId('')
-            }}
-          >
-            <option value="all">Todo el tiempo registrado</option>
-            <option value="project">Un proyecto</option>
-            <option value="tag">Una etiqueta</option>
-          </select>
-        </label>
+        <CwSelect<GoalScope['type']>
+          id="cal-goal-scope"
+          className="field"
+          label="Se aplica a"
+          value={scopeType}
+          onChange={(v) => {
+            setScopeType(v)
+            setScopeId('')
+          }}
+          options={[
+            { value: 'all', label: 'Todo el tiempo registrado' },
+            { value: 'project', label: 'Un proyecto' },
+            { value: 'tag', label: 'Una etiqueta' },
+          ]}
+        />
         {scopeType !== 'all' && (
-          <label className="field">
-            <span className="field-label">{scopeType === 'project' ? 'Proyecto' : 'Etiqueta'}</span>
-            <select className="input" value={scopeId} onChange={(e) => setScopeId(e.target.value)}>
-              <option value="">Elige…</option>
-              {options.map((o) => (
-                <option key={o.id} value={o.id}>
-                  {o.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <CwSelect
+            key={scopeType}
+            id="cal-goal-scope-id"
+            className="field"
+            label={scopeType === 'project' ? 'Proyecto' : 'Etiqueta'}
+            value={scopeId}
+            onChange={setScopeId}
+            searchable={options.length > 12}
+            options={[{ value: '', label: 'Elige…' }, ...options.map((o) => ({ value: o.id, label: o.name }))]}
+          />
         )}
       </form>
     </Sheet>

@@ -1,5 +1,7 @@
 package dev.chronoweave.wear.data
 
+import androidx.compose.runtime.Immutable
+
 /**
  * «Empecé hace…»: the 5 s after a real local start during which the bezel rewinds the new clock's start.
  * Pure (no Android, no clocks): callers pass `SystemClock.elapsedRealtime()` as the monotonic time.
@@ -7,6 +9,7 @@ package dev.chronoweave.wear.data
  * The window follows the timer's identity, not its id: once the START syncs, the watch-local `local-<ref>` id is
  * replaced by the server UUID, and [clientRef] (the START's client action id) still finds the same row.
  */
+@Immutable
 data class StartGrace(
     val timerId: String,
     val clientRef: String?,

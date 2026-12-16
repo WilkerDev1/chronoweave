@@ -569,17 +569,29 @@ function parseSupabase(raw: unknown): SupabaseAuthConfig | null {
 export const isNativeAndroid = () => isTauri() && typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)
 
 /**
- * Opens a URL outside the app: the system browser in the desktop/Android shell (Google
- * refuses embedded WebViews), a new tab in a browser. Resolves false if nothing opened.
+ * Opens a URL outside the app: the real system browser on Android (via MainActivity's
+ * `__cwAndroid.openBrowser` Intent.ACTION_VIEW, never inside the embedded WebView),
+ * the system browser on desktop Tauri, or a new tab in a browser. Resolves false if nothing opened.
  */
 export async function openExternalUrl(url: string): Promise<boolean> {
+  if (typeof window !== 'undefined') {
+    const android = (window as unknown as { __cwAndroid?: { openBrowser?: (u: string) => boolean } }).__cwAndroid
+    if (android && typeof android.openBrowser === 'function') {
+      try {
+        if (android.openBrowser(url)) return true
+      } catch {
+        /* fall through to shell plugin */
+      }
+    }
+  }
   const t = tauri()
   if (t) {
     try {
       await t.invoke('plugin:shell|open', { path: url })
       return true
     } catch {
-      /* shell plugin unavailable: try the WebView's own handler */
+      /* shell plugin unavailable on Android: never trap OAuth in embedded WebView */
+      if (isNativeAndroid()) return false
     }
   }
   try {

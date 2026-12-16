@@ -12,7 +12,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import kotlin.math.abs
 import kotlin.math.sign
 
@@ -66,20 +66,29 @@ fun Modifier.bezelSteps(
     val stepper = remember { BezelStepper() }
     val haptic = rememberChronoHaptics()
     val ambient = LocalAmbient.current.isAmbient
-    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
-    val active = enabled && !ambient && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val latestOnStep by rememberUpdatedState(onStep)
+    val latestEnabled by rememberUpdatedState(enabled)
+    val latestAmbient by rememberUpdatedState(ambient)
+    val latestHaptics by rememberUpdatedState(haptics)
+    val latestTick by rememberUpdatedState(tick)
 
-    LaunchedEffect(active) {
+    LaunchedEffect(enabled, ambient, lifecycle) {
         stepper.reset()
-        if (active) runCatching { focusRequester.requestFocus() }
+        if (!enabled || ambient) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            stepper.reset()
+            runCatching { focusRequester.requestFocus() }
+        }
     }
     return this
         .onRotaryScrollEvent { event ->
-            if (!active) return@onRotaryScrollEvent false
+            if (!latestEnabled || latestAmbient || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                return@onRotaryScrollEvent false
+            }
             val steps = stepper.feed(event.verticalScrollPixels)
             if (steps != 0) {
-                if (haptics) when (tick) {
+                if (latestHaptics) when (latestTick) {
                     BezelTick.CLOCK -> haptic.tick()
                     BezelTick.SEGMENT -> haptic.segment()
                     BezelTick.NONE -> Unit

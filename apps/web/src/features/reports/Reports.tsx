@@ -15,6 +15,7 @@ import { EmptyState } from '../../components/EmptyState'
 import { Icon } from '../../components/Icon'
 import { ProjectMark } from '../../components/ProjectMark'
 import { Sheet } from '../../components/Sheet'
+import { CwSelect } from '../../components/CwSelect'
 import { useCompact, useMedia } from '../deck/useMedia'
 import { onTablistKey } from '../../components/tabs'
 import { ActivityGrid, Donut, Heatmap, ProportionBar, StackedBars, type DonutSlice } from './Charts'
@@ -581,16 +582,16 @@ export function Reports() {
             <p className="rd-kpi-value cw-timer">{exact(report.focus.totalMs, df)}</p>
             <div className="rd-kpi-note rd-kpi-focus">
               <span>{plural(report.focus.sessions, 'tramo', 'tramos')}</span>
-              <label className="rd-focus-select">
-                <span className="sr-only">Umbral de enfoque profundo</span>
-                <select className="input" value={focusMins} onChange={(e) => setFocusMins(Number(e.target.value))}>
-                  {FOCUS.map((m) => (
-                    <option key={m} value={m}>
-                      ≥ {m} min
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <CwSelect<number>
+                id="rd-focus-threshold"
+                className="rd-focus-select"
+                label="Umbral de enfoque profundo"
+                hideLabel
+                value={focusMins}
+                onChange={setFocusMins}
+                haptics={false}
+                options={FOCUS.map((m) => ({ value: m, label: `≥ ${m} min` }))}
+              />
             </div>
           </div>
           <div className="rd-kpi">

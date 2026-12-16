@@ -17,6 +17,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
@@ -47,8 +48,9 @@ import dev.chronoweave.wear.graph
 import dev.chronoweave.wear.ui.components.AmbientScreen
 import dev.chronoweave.wear.ui.components.AmbientUi
 import dev.chronoweave.wear.ui.components.LocalAmbient
+import dev.chronoweave.wear.ui.components.LocalNowState
 import dev.chronoweave.wear.ui.components.rememberChronoHaptics
-import dev.chronoweave.wear.ui.components.rememberNow
+import dev.chronoweave.wear.ui.components.rememberNowState
 import dev.chronoweave.wear.ui.deck.DeckScreen
 import dev.chronoweave.wear.ui.detail.TimerDetailScreen
 import dev.chronoweave.wear.ui.dial.RadialDialScreen
@@ -155,15 +157,12 @@ private object Routes {
 @Composable
 private fun ChronoApp(vm: MainViewModel, deepLink: DeepLinks.Request?, onDeepLinkConsumed: () -> Unit) {
     val state by vm.state.collectAsStateWithLifecycle()
-    val undo by vm.undo.collectAsStateWithLifecycle()
-    val syncing by vm.syncing.collectAsStateWithLifecycle()
-    val message by vm.message.collectAsStateWithLifecycle()
-    val startGrace by vm.startGrace.collectAsStateWithLifecycle()
     val ambient = LocalAmbient.current
     val nav = rememberSwipeDismissableNavController()
 
-    // One shared tick: only while something runs (a clock, or a Pomodoro break) and the app is interactive.
-    val now = rememberNow(ticking = state?.hasRunning == true || state?.pomodoro?.phase?.isBreak == true)
+    // One shared tick holder: provided as a State<Long> via LocalNowState so ChronoApp, NavHost,
+    // HorizontalPager, DeckScreen, TransformingLazyColumn and TimerRow containers NEVER recompose on 1s ticks.
+    val nowState = rememberNowState(ticking = state?.hasRunning == true || state?.pomodoro?.phase?.isBreak == true)
 
     LaunchedEffect(deepLink, state != null) {
         val req = deepLink ?: return@LaunchedEffect
@@ -175,21 +174,30 @@ private fun ChronoApp(vm: MainViewModel, deepLink: DeepLinks.Request?, onDeepLin
         }
         onDeepLinkConsumed()
     }
-    LaunchedEffect(message) {
-        if (message != null) {
-            delay(2_500)
-            vm.clearMessage()
-        }
-    }
 
-    // Destination lambdas are kept by the nav graph and do not see later values of captured locals, so the
-    // per-second clock and the state are read through State objects inside each destination. Capturing `now`
-    // directly froze every elapsed clock until some unrelated change rebuilt the graph.
-    val nowState = rememberUpdatedState(now)
+    // Destination lambdas are kept by the nav graph and do not see later values of captured locals, so state is
+    // read through a State holder inside each destination while callbacks stay stably remembered.
     val stateRef = rememberUpdatedState(state)
-    val syncingState = rememberUpdatedState(syncing)
-    val graceState = rememberUpdatedState(startGrace)
+    val onOpenDetail = remember(vm, nav) { { id: String -> vm.select(id); nav.navigate(Routes.detail(id)) } }
+    val onOpenNewEntry = remember(nav) { { nav.navigate(Routes.NEW_ENTRY) { launchSingleTop = true } } }
+    val onOpenGoals = remember(nav) { { nav.navigate(Routes.GOALS) } }
+    val onOpenSettings = remember(nav) { { nav.navigate(Routes.SETTINGS) } }
+    val onStartDefault = remember(vm) { { activityId: String -> vm.start(activityId); Unit } }
+    val onStartFree = remember(vm) { { vm.startFree(); Unit } }
+    val onToggle = remember(vm) { { id: String -> vm.toggle(id); Unit } }
+    val onSelect = remember(vm) { { id: String -> vm.select(id); Unit } }
+    val onAdjust = remember(vm) { { tid: String, delta: Long -> vm.adjust(tid, delta); Unit } }
+    val onGraceEnd = remember(vm) { { g: dev.chronoweave.wear.data.StartGrace -> vm.clearStartGrace(g) } }
+    val onBookmark = remember(vm) { { tid: String, done: (Boolean) -> Unit -> vm.bookmark(tid, done); Unit } }
+    val onPomoStart = remember(vm) { { activityId: String?, preset: dev.chronoweave.wear.data.PomodoroPreset -> vm.pomodoroStart(activityId, preset); Unit } }
+    val onPomoTogglePause = remember(vm) { { vm.pomodoroTogglePause(); Unit } }
+    val onPomoStartBreak = remember(vm) { { vm.pomodoroStartBreak(); Unit } }
+    val onPomoSkip = remember(vm) { { vm.pomodoroSkip(); Unit } }
+    val onPomoStop = remember(vm) { { vm.pomodoroStop(); Unit } }
+    val onPomoCheckDue = remember(vm) { { vm.pomodoroCheckDue(); Unit } }
+    val onPomoRefresh = remember(vm) { { vm.pomodoroRefresh(); Unit } }
 
+    CompositionLocalProvider(LocalNowState provides nowState) {
     ProvideChronoAccent(state?.accentDarkHex) {
     AppScaffold(timeText = { if (!ambient.isAmbient) TimeText() }) {
         if (state != null) {
@@ -201,6 +209,7 @@ private fun ChronoApp(vm: MainViewModel, deepLink: DeepLinks.Request?, onDeepLin
                     val pagerState = rememberPagerState(initialPage = 0) { 2 }
                     val scope = rememberCoroutineScope()
                     val haptics = rememberChronoHaptics()
+                    val onOpenPomodoro = remember(scope, pagerState) { { scope.launch { pagerState.animateScrollToPage(1) }; Unit } }
                     LaunchedEffect(pagerState) {
                         snapshotFlow { pagerState.settledPage }
                             .distinctUntilChanged()
@@ -210,41 +219,44 @@ private fun ChronoApp(vm: MainViewModel, deepLink: DeepLinks.Request?, onDeepLin
                     HorizontalPagerScaffold(pagerState = pagerState) {
                         HorizontalPager(
                             state = pagerState,
+                            beyondViewportPageCount = 0,
+                            key = { it },
                             flingBehavior = PagerScaffoldDefaults.snapWithSpringFlingBehavior(state = pagerState),
                             modifier = Modifier.fillMaxSize(),
                         ) { page ->
                             val s = stateRef.value ?: return@HorizontalPager
                             AnimatedPage(pageIndex = page, pagerState = pagerState) {
                                 when (page) {
-                                    0 -> DeckScreen(
-                                        state = s,
-                                        now = nowState.value,
-                                        onOpenDetail = { id -> vm.select(id); nav.navigate(Routes.detail(id)) },
-                                        onToggle = { vm.toggle(it) },
-                                        onStart = { vm.start(it) },
-                                        onStartFree = { vm.startFree() },
-                                        onSelect = { vm.select(it) },
-                                        onOpenNewEntry = { nav.navigate(Routes.NEW_ENTRY) { launchSingleTop = true } },
-                                        onOpenGoals = { nav.navigate(Routes.GOALS) },
-                                        onOpenSettings = { nav.navigate(Routes.SETTINGS) },
-                                        onOpenPomodoro = { scope.launch { pagerState.animateScrollToPage(1) } },
-                                        startGrace = graceState.value,
-                                        isActivePage = pagerState.currentPage == 0,
-                                        onAdjust = { tid, delta -> vm.adjust(tid, delta) },
-                                        onGraceEnd = { vm.clearStartGrace(it) },
-                                        onBookmark = { tid, done -> vm.bookmark(tid, done) },
-                                    )
+                                    0 -> {
+                                        val startGrace by vm.startGrace.collectAsStateWithLifecycle()
+                                        DeckScreen(
+                                            state = s,
+                                            onOpenDetail = onOpenDetail,
+                                            onToggle = onToggle,
+                                            onStart = onStartDefault,
+                                            onStartFree = onStartFree,
+                                            onSelect = onSelect,
+                                            onOpenNewEntry = onOpenNewEntry,
+                                            onOpenGoals = onOpenGoals,
+                                            onOpenSettings = onOpenSettings,
+                                            onOpenPomodoro = onOpenPomodoro,
+                                            startGrace = startGrace,
+                                            isActivePage = pagerState.currentPage == 0,
+                                            onAdjust = onAdjust,
+                                            onGraceEnd = onGraceEnd,
+                                            onBookmark = onBookmark,
+                                        )
+                                    }
                                     else -> PomodoroScreen(
                                         state = s,
-                                        now = nowState.value,
                                         isActivePage = pagerState.currentPage == 1,
-                                        onStart = { activityId, preset -> vm.pomodoroStart(activityId, preset) },
-                                        onTogglePause = { vm.pomodoroTogglePause() },
-                                        onStartBreak = { vm.pomodoroStartBreak() },
-                                        onSkip = { vm.pomodoroSkip() },
-                                        onStop = { vm.pomodoroStop() },
-                                        onCheckDue = { vm.pomodoroCheckDue() },
-                                        onRefresh = { vm.pomodoroRefresh() },
+                                        onStart = onPomoStart,
+                                        onTogglePause = onPomoTogglePause,
+                                        onStartBreak = onPomoStartBreak,
+                                        onSkip = onPomoSkip,
+                                        onStop = onPomoStop,
+                                        onCheckDue = onPomoCheckDue,
+                                        onRefresh = onPomoRefresh,
                                     )
                                 }
                             }
@@ -255,28 +267,28 @@ private fun ChronoApp(vm: MainViewModel, deepLink: DeepLinks.Request?, onDeepLin
                     val s = stateRef.value ?: return@composable
                     PomodoroScreen(
                         state = s,
-                        now = nowState.value,
-                        onStart = { activityId, preset -> vm.pomodoroStart(activityId, preset) },
-                        onTogglePause = { vm.pomodoroTogglePause() },
-                        onStartBreak = { vm.pomodoroStartBreak() },
-                        onSkip = { vm.pomodoroSkip() },
-                        onStop = { vm.pomodoroStop() },
-                        onCheckDue = { vm.pomodoroCheckDue() },
-                        onRefresh = { vm.pomodoroRefresh() },
+                        onStart = onPomoStart,
+                        onTogglePause = onPomoTogglePause,
+                        onStartBreak = onPomoStartBreak,
+                        onSkip = onPomoSkip,
+                        onStop = onPomoStop,
+                        onCheckDue = onPomoCheckDue,
+                        onRefresh = onPomoRefresh,
                     )
                 }
                 composable(Routes.DETAIL) { entry ->
                     val id = entry.arguments?.getString("id").orEmpty()
                     val s = stateRef.value ?: return@composable
+                    val onStopDetail = remember(vm, nav) { { tid: String -> vm.stop(tid); nav.popBackStack(); Unit } }
+                    val onGoneDetail = remember(nav) { { if (nav.currentDestination?.route == Routes.DETAIL) nav.popBackStack(); Unit } }
                     TimerDetailScreen(
                         state = s,
                         timerId = id,
-                        now = nowState.value,
-                        onToggle = { vm.toggle(it) },
-                        onAdjust = { tid, delta -> vm.adjust(tid, delta) },
-                        onBookmark = { tid, done -> vm.bookmark(tid, done) },
-                        onStop = { tid -> vm.stop(tid); nav.popBackStack() },
-                        onGone = { if (nav.currentDestination?.route == Routes.DETAIL) nav.popBackStack() },
+                        onToggle = onToggle,
+                        onAdjust = onAdjust,
+                        onBookmark = onBookmark,
+                        onStop = onStopDetail,
+                        onGone = onGoneDetail,
                     )
                 }
                 composable(Routes.DIAL) {
@@ -326,13 +338,14 @@ private fun ChronoApp(vm: MainViewModel, deepLink: DeepLinks.Request?, onDeepLin
                 }
                 composable(Routes.GOALS) {
                     val s = stateRef.value ?: return@composable
-                    GoalsDialScreen(state = s, now = nowState.value)
+                    GoalsDialScreen(state = s)
                 }
                 composable(Routes.SETTINGS) {
                     val s = stateRef.value ?: return@composable
+                    val syncing by vm.syncing.collectAsStateWithLifecycle()
                     PairingSettingsScreen(
                         state = s,
-                        syncing = syncingState.value,
+                        syncing = syncing,
                         onPair = vm::pair,
                         onSetServerUrl = { vm.setServerUrl(it) },
                         onSyncNow = { vm.syncNow() },
@@ -343,37 +356,53 @@ private fun ChronoApp(vm: MainViewModel, deepLink: DeepLinks.Request?, onDeepLin
             }
         }
 
-        // Undo banner after a Stop (the STOP is held locally for the same window).
-        undo?.let { info ->
-            if (!ambient.isAmbient) {
-                Box(Modifier.fillMaxSize().padding(top = 30.dp), contentAlignment = Alignment.TopCenter) {
-                    CompactButton(
-                        onClick = { vm.undoStop() },
-                        label = {
-                            Text(
-                                stringResource(R.string.stopped_banner, info.title) + " · " + stringResource(R.string.action_undo),
-                                style = ChronoType.meta,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                        ),
-                    )
-                }
-            }
-        }
-        message?.let { msg ->
-            if (!ambient.isAmbient) {
-                Box(Modifier.fillMaxSize().padding(top = 30.dp), contentAlignment = Alignment.TopCenter) {
-                    Text(msg, style = ChronoType.meta, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
+        if (!ambient.isAmbient) {
+            UndoBanner(vm)
+            MessageBanner(vm)
         }
 
         if (ambient.isAmbient) AmbientScreen(state, ambient)
     }
+    }
+    }
+}
+
+/** Isolated overlay: undo banner state changes never recompose ChronoApp or the home pager. */
+@Composable
+private fun UndoBanner(vm: MainViewModel) {
+    val undo by vm.undo.collectAsStateWithLifecycle()
+    val info = undo ?: return
+    Box(Modifier.fillMaxSize().padding(top = 30.dp), contentAlignment = Alignment.TopCenter) {
+        CompactButton(
+            onClick = { vm.undoStop() },
+            label = {
+                Text(
+                    stringResource(R.string.stopped_banner, info.title) + " · " + stringResource(R.string.action_undo),
+                    style = ChronoType.meta,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ),
+        )
+    }
+}
+
+/** Isolated overlay: transient toast messages never recompose ChronoApp or the home pager. */
+@Composable
+private fun MessageBanner(vm: MainViewModel) {
+    val message by vm.message.collectAsStateWithLifecycle()
+    LaunchedEffect(message) {
+        if (message != null) {
+            delay(2_500)
+            vm.clearMessage()
+        }
+    }
+    val msg = message ?: return
+    Box(Modifier.fillMaxSize().padding(top = 30.dp), contentAlignment = Alignment.TopCenter) {
+        Text(msg, style = ChronoType.meta, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

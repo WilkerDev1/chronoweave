@@ -1,5 +1,6 @@
 package dev.chronoweave.wear.data
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -13,6 +14,7 @@ enum class TimerState { RUNNING, PAUSED }
  * Elapsed time is always derived, never ticked:
  * `RUNNING -> accumulatedMs + (now - runningSinceEpochMs)`, `PAUSED -> accumulatedMs`.
  */
+@Immutable
 @Serializable
 data class WearTimer(
     val id: String,
@@ -44,6 +46,7 @@ data class WearTimer(
 }
 
 /** A pinned favorite that starts with one tap. */
+@Immutable
 @Serializable
 data class WearQuickActivity(
     val id: String,
@@ -54,6 +57,7 @@ data class WearQuickActivity(
 )
 
 /** A synced project: "Por proyecto" starts an entry linked to it (no favorite needed). */
+@Immutable
 @Serializable
 data class WearProject(
     val id: String,
@@ -64,6 +68,7 @@ data class WearProject(
 )
 
 /** A synced tag: "Por etiqueta" starts an entry tagged with it, titled `#name`. */
+@Immutable
 @Serializable
 data class WearTag(
     val id: String,
@@ -83,6 +88,7 @@ enum class GoalPeriod { DAY, WEEK, MONTH, CUSTOM }
 enum class Pacing { MET, AHEAD, ON_TRACK, BEHIND }
 
 /** A temporal goal ("Objetivo temporal") summarised for the wrist. */
+@Immutable
 @Serializable
 data class WearGoalSummary(
     val id: String,
@@ -119,6 +125,7 @@ enum class WearActionType(val wire: String) {
 }
 
 /** A user action applied optimistically and waiting to reach the phone or the server. */
+@Immutable
 @Serializable
 data class PendingWearAction(
     val clientActionId: String,
@@ -174,6 +181,7 @@ enum class PomodoroPhase(val wire: String) {
  * - SHORT/LONG_BREAK: runs until [dueAtEpochMs].
  * - [local]: device-only fallback for servers without `/api/v1/pomodoro` (404) or phone-only pairing.
  */
+@Immutable
 @Serializable
 data class WearPomodoro(
     val phase: PomodoroPhase,
@@ -199,6 +207,7 @@ data class WearPomodoro(
 }
 
 /** Everything the watch persists. Kept deliberately small: it is rewritten on every action. */
+@Immutable
 data class WearState(
     val serverUrl: String,
     val accessToken: String? = null,
@@ -243,16 +252,42 @@ data class WearState(
      * active timer, else the oldest running one, else the oldest paused one.
      */
     val focusedTimer: WearTimer?
-        get() = activeTimers.firstOrNull { it.id == selectedTimerId }
-            ?: runningTimers.minByOrNull { it.startedAtEpochMs }
-            ?: activeTimers.minByOrNull { it.startedAtEpochMs }
+        get() {
+            var oldestRunning: WearTimer? = null
+            var oldestAny: WearTimer? = null
+            for (i in activeTimers.indices) {
+                val t = activeTimers[i]
+                if (t.id == selectedTimerId) return t
+                if (t.isRunning && (oldestRunning == null || t.startedAtEpochMs < oldestRunning.startedAtEpochMs)) {
+                    oldestRunning = t
+                }
+                if (oldestAny == null || t.startedAtEpochMs < oldestAny.startedAtEpochMs) {
+                    oldestAny = t
+                }
+            }
+            return oldestRunning ?: oldestAny
+        }
 
-    fun timer(id: String?): WearTimer? = activeTimers.firstOrNull { it.id == id }
+    fun timer(id: String?): WearTimer? {
+        if (id == null) return null
+        for (i in activeTimers.indices) {
+            val t = activeTimers[i]
+            if (t.id == id) return t
+        }
+        return null
+    }
 
     /** Today's total including the live part of running clocks since the last server total. */
     fun todayTotalNow(nowEpochMs: Long): Long {
         val since = todayTotalAtEpochMs
-        val live = runningTimers.sumOf { t -> (nowEpochMs - maxOf(t.runningSinceEpochMs, since)).coerceAtLeast(0L) }
+        var live = 0L
+        for (i in activeTimers.indices) {
+            val t = activeTimers[i]
+            if (t.isRunning) {
+                val delta = nowEpochMs - maxOf(t.runningSinceEpochMs, since)
+                if (delta > 0L) live += delta
+            }
+        }
         return todayTotalMs + live
     }
 }

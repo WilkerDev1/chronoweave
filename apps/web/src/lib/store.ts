@@ -106,8 +106,19 @@ import {
   type UserSettings,
 } from './types'
 import { localBackend } from './localBackend'
-import { applyAppearance, loadCachedAppearance, saveCachedAppearance, type AppearanceInput, type CachedAppearance } from './theme'
-import { isWearBridgeAvailable, pushWearPairConfig, pushWearSnapshot } from './wearBridge'
+import { ACCENT_PRESETS, applyAppearance, loadCachedAppearance, saveCachedAppearance, type AppearanceInput, type CachedAppearance } from './theme'
+import {
+  buildOfflineWearSnapshot,
+  createWatchAutoPairer,
+  isWearBridgeAvailable,
+  listConnectedWatches,
+  phoneIdHints,
+  pushWearPairConfig,
+  pushWearSnapshot,
+  readAutoPairRecord,
+  writeAutoPairRecord,
+  type AutoPairResult,
+} from './wearBridge'
 
 export type SyncStatus = 'synced' | 'syncing' | 'offline' | 'error' | 'conflict' | 'local'
 
@@ -529,6 +540,8 @@ function enqueue(op: NewOutboxOp, why: 'offline' | 'waiting') {
   enqueueOp(op)
   const pending = readOutbox().length
   setSync(why === 'offline' ? { pending, status: 'offline' } : { pending, status: state.sync.status === 'offline' ? 'offline' : 'syncing' })
+  // A change kept for later still reaches a Bluetooth-connected watch right away (optimistic snapshot).
+  scheduleWearPush()
 }
 
 /** The local copy of a record created offline takes its server id (queued ops were remapped on disk). */
@@ -840,21 +853,64 @@ let invalidateTimer: ReturnType<typeof setTimeout> | undefined
 let wearPushTimer: ReturnType<typeof setTimeout> | undefined
 let wearPushSeq = 0
 
-/** Fetches the snapshot now and hands it to the phone's Wear bridge (Bluetooth). Resolves whether it was handed over. */
+/** Accent of the last server wear snapshot (the offline snapshot reuses it). */
+let lastWearAccent: string | null = null
+
+/** `tmp-*` creates the server has not answered yet: queued, in flight, or still shown as a timer. */
+function wearPendingRefs(): string[] {
+  const refs = new Set<string>(inFlightCreates)
+  for (const op of readOutbox()) if (op.tempId) refs.add(op.tempId)
+  for (const t of state.timers) if (t.id.startsWith('tmp-')) refs.add(t.id)
+  return [...refs]
+}
+
+/** Optimistic snapshot of the phone's own state, for a watch reached over Bluetooth while offline. */
+export function offlineWearSnapshotJson(now = Date.now()): string {
+  const preset = state.settings.accent_preset ?? 'copper_ember'
+  const accent = lastWearAccent ?? (preset === 'custom' ? null : (ACCENT_PRESETS.find((p) => p.id === preset)?.dark ?? null))
+  return JSON.stringify(
+    buildOfflineWearSnapshot({
+      now,
+      timers: state.timers,
+      entries: Object.values(state.entries),
+      catalog: state.catalog,
+      goals: state.goals,
+      progress: state.progress,
+      pomodoro: state.pomodoro,
+      accentDarkHex: accent,
+      pendingOps: readOutbox().length,
+      idMap: readIdMap(),
+      pendingRefs: wearPendingRefs(),
+    }),
+  )
+}
+
+/**
+ * Hands the watch a fresh snapshot over Bluetooth (phone Wear bridge). Online: the server's
+ * `GET /wear/snapshot` plus the `tmp-*` → id hints the bridge needs for watch taps on timers
+ * the phone created offline. Offline (or server unreachable): an optimistic snapshot built from
+ * the phone's own state, marked stale, so phone-side starts/pauses/stops still show on the wrist.
+ * Resolves whether the bridge took it.
+ */
 export async function pushWearNow(): Promise<boolean> {
   if (!isWearBridgeAvailable() || auth.mode !== 'remote' || !auth.session || state.phase !== 'ready') return false
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false
   clearTimeout(wearPushTimer)
   const seq = ++wearPushSeq
+  // A newer push superseded this one, or the session ended meanwhile.
+  const current = () => seq === wearPushSeq && auth.mode === 'remote' && !!auth.session && state.phase === 'ready'
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return pushWearSnapshot(offlineWearSnapshotJson())
   try {
     const snap = await api.wearSnapshot()
-    // A newer push superseded this one, or the session ended meanwhile.
-    if (seq !== wearPushSeq || auth.mode !== 'remote' || !auth.session) return false
+    if (!current()) return false
     if (!snap || typeof snap !== 'object') return false
-    pushWearSnapshot(JSON.stringify(snap))
-    return true
-  } catch {
-    /* offline or older server: the watch keeps its last snapshot */
+    const accent = (snap as { accent_dark_hex?: unknown }).accent_dark_hex
+    if (typeof accent === 'string' && accent) lastWearAccent = accent
+    return await pushWearSnapshot(JSON.stringify({ ...(snap as Record<string, unknown>), ...phoneIdHints(readIdMap(), wearPendingRefs()) }))
+  } catch (e) {
+    if (!current()) return false
+    // No internet (BT-only) or the server is down: the watch still mirrors the phone.
+    if (isRetryableError(e)) return pushWearSnapshot(offlineWearSnapshotJson())
+    /* an older server without /wear/snapshot: the watch keeps its last snapshot */
     return false
   }
 }
@@ -876,6 +932,32 @@ export function scheduleWearPush() {
  */
 export function pushWearPairCode(code: string, ttlMs?: number): Promise<{ reached: number } | null> {
   return pushWearPairConfig(serverBase(), code, ttlMs)
+}
+
+/**
+ * Zero-tap watch pairing: signing in (or restoring a session) on the Android app puts every
+ * connected watch running ChronoWeave on the same account. Runs again only when the account,
+ * the server or the watch changed (`cw.watch.autopaired.v1`); never blocks or fails sign-in.
+ */
+const watchAutoPair = createWatchAutoPairer({
+  account: () => {
+    if (!isWearBridgeAvailable() || auth.mode !== 'remote' || !auth.session || state.phase !== 'ready') return null
+    const userId = auth.session.user?.id ?? state.user?.id
+    const serverUrl = serverBase()
+    return userId && serverUrl ? { userId, serverUrl } : null
+  },
+  listWatches: listConnectedWatches,
+  createPairCode: () => api.wearPairCreate(),
+  pushPairConfig: pushWearPairConfig,
+  pushSnapshot: () => pushWearNow(),
+  notify: (message) => showSnack(message),
+  online: () => typeof navigator === 'undefined' || navigator.onLine !== false,
+  read: readAutoPairRecord,
+  write: writeAutoPairRecord,
+})
+
+export function autoPairWatch(): Promise<AutoPairResult> {
+  return watchAutoPair.run()
 }
 
 /** Watch bridge helpers for screens that need them (pair modal, settings). */
@@ -940,7 +1022,10 @@ function checkLongTimers() {
 
 export async function boot() {
   initTheme()
-  window.addEventListener('online', () => void flushOutbox())
+  window.addEventListener('online', () => {
+    void flushOutbox()
+    if (auth.mode === 'remote') void autoPairWatch()
+  })
   window.addEventListener('offline', () => auth.mode === 'remote' && setSync({ status: 'offline' }))
   auth.onLost((reason) => {
     // logout() clears the snackbar, so the explanation is shown once it has finished.
@@ -979,6 +1064,7 @@ export async function boot() {
     await refreshAll()
     if (auth.mode === 'remote') {
       if (readOutbox().length) void flushOutbox()
+      void autoPairWatch()
     }
     syncTimerNotificationNow(true)
     void drainEarlyNotificationActions()
@@ -1059,6 +1145,7 @@ export async function completeLogin(session: StoredSession) {
   set({ phase: 'ready', user, entries: {}, timers: [], catalog: EMPTY_CATALOG, goals: [], progress: {}, pomodoro: null, pomodoroSupported: true })
   startBackground()
   await refreshAll()
+  void autoPairWatch()
 }
 
 export async function enterLocalMode() {
@@ -1095,6 +1182,9 @@ export async function logout(callServer = true) {
   stopBackground()
   storage.clearAccount()
   clearAttachmentCache()
+  // The next account (or server) pairs the watch again; the bridge forgets the token below.
+  watchAutoPair.reset()
+  lastWearAccent = null
   for (const hook of signOutHooks) {
     try {
       hook()

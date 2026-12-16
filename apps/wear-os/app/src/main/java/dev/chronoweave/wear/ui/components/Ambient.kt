@@ -12,10 +12,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,27 +49,42 @@ data class AmbientUi(
 val LocalAmbient = staticCompositionLocalOf { AmbientUi() }
 
 /**
- * The single shared clock for the interactive UI. Ticks once per second ONLY while the activity is
- * RESUMED, not ambient, and a visible timer is running; otherwise it is frozen (zero wakeups).
- * In ambient mode it follows the system's once-a-minute ambient update.
+ * Shared 1-second clock holder provided as a stable [State] so root containers (NavHost, HorizontalPager,
+ * DeckScreen, TransformingLazyColumn, TimerRow containers) NEVER recompose on the 1-second tick.
+ * Only tiny leaf Text composables and Draw-phase Canvas lambdas read `LocalNowState.current.value`.
+ */
+val LocalNowState = staticCompositionLocalOf<State<Long>> { mutableLongStateOf(0L) }
+
+/**
+ * The single shared clock for the interactive UI, returned as a stable [State] without reading its value
+ * during composition. Ticks once per second ONLY while the activity is RESUMED, not ambient, and a visible
+ * timer is running; otherwise it is frozen (zero wakeups).
  */
 @Composable
-fun rememberNow(ticking: Boolean): Long {
+fun rememberNowState(ticking: Boolean): State<Long> {
     val ambient = LocalAmbient.current
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val nowState = remember { mutableLongStateOf(System.currentTimeMillis()) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(ticking, ambient.isAmbient) {
-        now = System.currentTimeMillis()
+    LaunchedEffect(ticking, ambient.isAmbient, ambient.updateEpochMs) {
+        if (ambient.isAmbient && ambient.updateEpochMs > 0) {
+            nowState.longValue = ambient.updateEpochMs
+            return@LaunchedEffect
+        }
+        nowState.longValue = System.currentTimeMillis()
         if (!ticking || ambient.isAmbient) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
-                now = System.currentTimeMillis()
-                delay(1_000L - now % 1_000L) // align to the second boundary: one wakeup per second, no drift
+                val t = System.currentTimeMillis()
+                nowState.longValue = t
+                delay(1_000L - t % 1_000L) // align to the second boundary: one wakeup per second, no drift
             }
         }
     }
-    return if (ambient.isAmbient && ambient.updateEpochMs > 0) ambient.updateEpochMs else now
+    return nowState
 }
+
+@Composable
+fun rememberNow(ticking: Boolean): Long = rememberNowState(ticking).value
 
 /**
  * Ambient frame: pure black, no filled shapes, no seconds, no motion. A small static time + active count +

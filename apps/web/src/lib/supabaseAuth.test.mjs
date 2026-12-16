@@ -61,7 +61,7 @@ test('buildGoogleAuthorizeUrl', () => {
   const url = S.buildGoogleAuthorizeUrl(cfg, 'chronoweave://auth/callback', 'abc_-')
   assert.equal(
     url,
-    'https://abc.supabase.co/auth/v1/authorize?provider=google&redirect_to=chronoweave%3A%2F%2Fauth%2Fcallback&code_challenge=abc_-&code_challenge_method=S256',
+    'https://abc.supabase.co/auth/v1/authorize?provider=google&redirect_to=chronoweave%3A%2F%2Fauth%2Fcallback&code_challenge=abc_-&code_challenge_method=S256&prompt=select_account',
   )
 })
 

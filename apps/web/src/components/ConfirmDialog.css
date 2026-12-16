@@ -1,0 +1,22 @@
+/* ConfirmDialog · shared confirm / alert / prompt on the M3 Sheet (radius xl).
+   Copper Ember for the action, red only for irreversible removal or failures. */
+
+.cw-confirm { inline-size: min(28rem, calc(100% - 32px)); }
+.cw-confirm__body { display: grid; gap: 16px; }
+.cw-confirm__message {
+  margin: 0; max-inline-size: 68ch;
+  font: var(--cw-type-body-large); color: var(--cw-on-surface-variant);
+  overflow-wrap: anywhere;
+}
+.cw-confirm__message[data-tone="error"] {
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 12px 16px; border-radius: var(--cw-shape-md);
+  background: var(--cw-error-container); color: var(--cw-on-error-container);
+}
+.cw-confirm__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding-block-start: 4px; }
+.cw-confirm__actions > .cw-button { min-block-size: 48px; }
+
+@media (width < 600px) {
+  .cw-confirm { inline-size: 100%; }
+  .cw-confirm__actions > .cw-button { flex: 1 1 auto; }
+}

@@ -1,10 +1,64 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- ChronoWeave round launcher (pre-adaptive fallback). Generated from apps/desktop/src-tauri/icons/chronoweave-icon.svg geometry. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
-    <path android:fillColor="#FF000000" android:pathData="M24,0a24,24 0,1 0,0.001 0z" />
-    <path android:fillColor="#00000000" android:strokeColor="#FF763015" android:strokeWidth="3"
-        android:pathData="M24,7a17,17 0,1 0,0.001 0z" />
-    <path android:fillColor="#00000000" android:strokeColor="#FFFFAF91" android:strokeWidth="3" android:strokeLineCap="round"
-        android:pathData="M24,7A17,17 0,0 1,40.2 29.2" />
-    <path android:fillColor="#FFA5D3B7" android:pathData="M20,17.5v13c0,0.8 0.9,1.3 1.6,0.8l9.6,-6.5c0.6,-0.4 0.6,-1.2 0,-1.6l-9.6,-6.5C20.9,16.2 20,16.7 20,17.5z" />
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:pathData="M0,54 A54,54 0 1 1 108,54 A54,54 0 1 1 0,54 Z"
+        android:fillColor="#FF171411" />
+    <group
+        android:translateX="54"
+        android:translateY="54"
+        android:scaleX="1.25"
+        android:scaleY="1.25">
+        <path
+            android:pathData="M10.083,20.672 A23,23 0 0 1 -13.491,18.628"
+            android:strokeColor="#FF4E433B"
+            android:strokeWidth="5"
+            android:strokeLineCap="butt" />
+        <path
+            android:pathData="M-19.254,12.581 A23,23 0 0 1 -3.201,-22.776"
+            android:strokeColor="#FF4E433B"
+            android:strokeWidth="5"
+            android:strokeLineCap="butt" />
+        <path
+            android:pathData="M14.1,0 A1.9,1.9 0 1 1 17.9,0 A1.9,1.9 0 1 1 14.1,0 Z"
+            android:fillColor="#FF4E433B" />
+        <path
+            android:pathData="M-1.9,16 A1.9,1.9 0 1 1 1.9,16 A1.9,1.9 0 1 1 -1.9,16 Z"
+            android:fillColor="#FF4E433B" />
+        <path
+            android:pathData="M-17.9,0 A1.9,1.9 0 1 1 -14.1,0 A1.9,1.9 0 1 1 -17.9,0 Z"
+            android:fillColor="#FF4E433B" />
+        <path
+            android:pathData="M22.874,-2.404 A23,23 0 0 1 12.861,19.068"
+            android:strokeColor="#FFC65B33"
+            android:strokeWidth="5"
+            android:strokeLineCap="butt" />
+        <path
+            android:pathData="M0,-23 A23,23 0 0 1 22.497,-4.782"
+            android:strokeColor="#FFFFAF91"
+            android:strokeWidth="5"
+            android:strokeLineCap="butt" />
+        <path
+            android:pathData="M-21.496,21.496 C-14.465,14.465 -13.219,9.125 -7.206,4.317"
+            android:strokeColor="#FFA5D3B7"
+            android:strokeWidth="5"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M7.168,-4.38 C9.938,-6.673 11.607,-9.035 13.789,-11.57"
+            android:strokeColor="#FFA5D3B7"
+            android:strokeWidth="5"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M0,-8.4 L0,-17"
+            android:strokeColor="#FFFFAF91"
+            android:strokeWidth="5.6"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M-5,0 A5,5 0 1 1 5,0 A5,5 0 1 1 -5,0 Z"
+            android:fillColor="#FFFBF7F2" />
+    </group>
 </vector>

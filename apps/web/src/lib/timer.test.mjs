@@ -679,3 +679,213 @@ test('outbox: words like «tmp-file» in a description are text, not temp ids', 
   assert.equal(res.done, true)
   assert.deepEqual(sent, ['limpiar tmp-cache'])
 })
+
+// ---------------------------------------------------------------------------
+// Wear bridge: BT-only optimistic snapshot, tmp-* hints and zero-tap watch pairing
+// ---------------------------------------------------------------------------
+
+const W = await import('./wearBridge.ts')
+
+test('offline wear snapshot mirrors phone timers, catalog, goals and accent, marked stale', () => {
+  const now = new Date(2026, 11, 16, 10, 0, 0).getTime()
+  const iso = (ms) => new Date(ms).toISOString()
+  const running = {
+    id: 'tmp-11111111-2222-4333-8444-555555555555',
+    description: '',
+    notes: '',
+    project_id: 'p1',
+    tag_ids: ['t1'],
+    quick_activity_id: null,
+    kind: 'logged',
+    state: 'running',
+    // 30 min, a pause, then 15 min still open.
+    segments: [
+      { started_at: iso(now - 60 * MIN), ended_at: iso(now - 30 * MIN) },
+      { started_at: iso(now - 15 * MIN), ended_at: null },
+    ],
+    start_time: iso(now - 60 * MIN),
+    created_at: iso(now),
+    updated_at: iso(now),
+    attachments: [],
+    _pending: true,
+  }
+  const paused = { ...running, id: 'srv-paused', description: 'Leer', project_id: null, tag_ids: [], state: 'paused', segments: [{ started_at: iso(now - 10 * MIN), ended_at: iso(now - 5 * MIN) }], _pending: false }
+  const yesterday = { ...paused, id: 'old', state: 'completed', segments: [{ started_at: iso(now - 26 * 60 * MIN), ended_at: iso(now - 25 * 60 * MIN) }] }
+  const planned = { ...paused, id: 'plan', kind: 'planned', state: 'completed' }
+  const catalog = {
+    clients: [],
+    tasks: [],
+    projects: [
+      { id: 'p1', name: 'Tesis', color: '#315F4B', icon: '📚', pinned: false, archived: false },
+      { id: 'p2', name: 'archivado', color: '#000000', pinned: false, archived: true },
+    ],
+    tags: [{ id: 't1', name: 'foco', color: null, archived: false }],
+    quick_activities: [
+      { id: 'q2', name: 'B', description: '', tag_ids: [], color: '#111111', sort_order: 2, pinned_to_wear: true, archived: false },
+      { id: 'q1', name: 'A', description: '', tag_ids: [], color: '#222222', icon: '☕', sort_order: 1, pinned_to_wear: true, archived: false },
+      { id: 'q3', name: 'C', description: '', tag_ids: [], color: '#333333', sort_order: 0, pinned_to_wear: false, archived: false },
+    ],
+  }
+  const snap = W.buildOfflineWearSnapshot({
+    now,
+    timers: [running, paused],
+    entries: [paused, yesterday, planned],
+    catalog,
+    goals: [{ id: 'g1', name: 'Diaria', target_seconds: 7200, period: 'daily', scope: 'all', archived: false }],
+    progress: { g1: { goal_id: 'g1', actual_seconds: 3600, target_seconds: 7200, pacing_status: 'behind' } },
+    pomodoro: null,
+    accentDarkHex: '#a7d0b3',
+    pendingOps: 2,
+    idMap: { 'tmp-aaaaaaaa-0000-4000-8000-000000000000': 'srv-1' },
+    pendingRefs: [running.id],
+  })
+  assert.equal(snap.stale, true)
+  assert.equal(snap.pending_phone_actions, 2)
+  assert.equal(snap.server_time_ms, now)
+  assert.equal(snap.accent_dark_hex, '#A7D0B3')
+  assert.equal(snap.daily_goal_target_ms, 7_200_000)
+  const [r, p] = snap.active_timers
+  assert.equal(r.entry_id, running.id)
+  assert.equal(r.name, 'Tesis') // no description: the project name, like the server
+  assert.equal(r.color, '#315F4B')
+  assert.equal(r.icon, '📚')
+  assert.equal(r.state, 'running')
+  assert.equal(r.elapsed_ms, 45 * MIN)
+  assert.equal(r.accumulated_ms, 30 * MIN)
+  assert.equal(r.running_since_ms, now - 15 * MIN)
+  assert.equal(p.name, 'Leer')
+  assert.equal(p.state, 'paused')
+  assert.equal(p.elapsed_ms, 5 * MIN)
+  assert.equal(p.running_since_ms, undefined)
+  // Today only, logged only, each entry once: 45 + 5 min.
+  assert.equal(snap.today_total_ms, 50 * MIN)
+  assert.deepEqual(snap.quick_activities.map((q) => q.id), ['q1', 'q2'])
+  assert.deepEqual(snap.projects.map((x) => x.id), ['p1'])
+  assert.deepEqual(snap.tags.map((x) => x.name), ['foco'])
+  assert.deepEqual(snap.goals_summary, [{ id: 'g1', name: 'Diaria', actual_ms: 3_600_000, target_ms: 7_200_000, pacing: 'behind', period: 'day' }])
+  assert.deepEqual(snap.phone_id_aliases, { 'tmp-aaaaaaaa-0000-4000-8000-000000000000': 'srv-1' })
+  assert.deepEqual(snap.phone_pending_refs, [running.id])
+  assert.ok(JSON.stringify(snap).length < 4096)
+})
+
+test('phone id hints: only tmp-* aliases, pending minus already-resolved', () => {
+  const h = W.phoneIdHints({ 'tmp-a': 'real-a', 'tmp-b': 'tmp-c', other: 'x' }, ['tmp-a', 'tmp-d', 'tmp-d', 'srv-e'])
+  assert.deepEqual(h.phone_id_aliases, { 'tmp-a': 'real-a' })
+  assert.deepEqual(h.phone_pending_refs, ['tmp-d'])
+})
+
+function pairerHarness() {
+  const h = {
+    account: { userId: 'u1', serverUrl: 'https://chrono.example' },
+    online: true,
+    watches: [{ id: 'w1', display_name: 'Galaxy', is_nearby: true, has_app: true }],
+    codes: 0,
+    pushes: [],
+    reached: 1,
+    codeError: null,
+    snapshots: 0,
+    toasts: [],
+    record: null,
+    clock: 1_000_000,
+  }
+  h.pairer = W.createWatchAutoPairer({
+    account: () => h.account,
+    listWatches: async () => h.watches,
+    createPairCode: async () => {
+      if (h.codeError) throw h.codeError
+      h.codes++
+      return { code: String(100000 + h.codes), expires_at: new Date(h.clock + 5 * MIN).toISOString() }
+    },
+    pushPairConfig: async (url, code, ttl) => {
+      h.pushes.push({ url, code, ttl })
+      return { reached: h.reached }
+    },
+    pushSnapshot: async () => void h.snapshots++,
+    notify: (m) => h.toasts.push(m),
+    online: () => h.online,
+    read: () => h.record,
+    write: (r) => void (h.record = r),
+    now: () => h.clock,
+  })
+  return h
+}
+
+test('auto-pair: first sign-in pairs the watch once, then only when account, server or watch change', async () => {
+  const h = pairerHarness()
+  assert.equal(await h.pairer.run(), 'paired')
+  assert.deepEqual(h.pushes, [{ url: 'https://chrono.example', code: '100001', ttl: 5 * MIN }])
+  assert.deepEqual(h.record, { user_id: 'u1', server_url: 'https://chrono.example', watch_ids: ['w1'], at: h.clock })
+  assert.equal(h.snapshots, 1)
+  assert.deepEqual(h.toasts, ['Reloj vinculado automáticamente a tu cuenta'])
+
+  // App restart with the same account: nothing is minted.
+  assert.equal(await h.pairer.run(), 'already')
+  assert.equal(h.codes, 1)
+
+  // Another account on this phone → the watch follows it.
+  h.account = { userId: 'u2', serverUrl: 'https://chrono.example' }
+  assert.equal(await h.pairer.run(), 'paired')
+  assert.equal(h.record.user_id, 'u2')
+  // Another server URL → paired again.
+  h.account = { userId: 'u2', serverUrl: 'https://tracker.lan' }
+  assert.equal(await h.pairer.run(), 'paired')
+  // A second watch appears → paired, both remembered.
+  h.watches = [...h.watches, { id: 'w2', display_name: 'Pixel', is_nearby: false, has_app: true }]
+  assert.equal(await h.pairer.run(), 'paired')
+  assert.deepEqual(h.record.watch_ids, ['w1', 'w2'])
+  assert.equal(h.codes, 4)
+})
+
+test('auto-pair: no watch, local/offline sessions and concurrent calls never mint extra codes', async () => {
+  const h = pairerHarness()
+  h.watches = [{ id: 'w0', display_name: 'Sin app', is_nearby: true, has_app: false }]
+  assert.equal(await h.pairer.run(), 'no-watch')
+  h.account = null
+  assert.equal(await h.pairer.run(), 'skipped')
+  h.account = { userId: 'u1', serverUrl: 'https://chrono.example' }
+  h.online = false
+  assert.equal(await h.pairer.run(), 'skipped')
+  assert.equal(h.codes, 0)
+
+  h.online = true
+  h.watches = [{ id: 'w1', display_name: 'Galaxy', is_nearby: true, has_app: true }]
+  const [a, b, c] = await Promise.all([h.pairer.run(), h.pairer.run(), h.pairer.run()])
+  assert.deepEqual([a, b, c], ['paired', 'paired', 'paired'])
+  assert.equal(h.codes, 1)
+})
+
+test('auto-pair: a failure backs off 60 s and never throws; sign-out forgets the pairing', async () => {
+  const h = pairerHarness()
+  h.codeError = new Error('network')
+  assert.equal(await h.pairer.run(), 'failed')
+  h.codeError = null
+  assert.equal(await h.pairer.run(), 'backoff')
+  h.clock += W.AUTOPAIR_RETRY_MS
+  h.reached = 0 // the watch was out of reach
+  assert.equal(await h.pairer.run(), 'failed')
+  assert.equal(h.record, null)
+  assert.deepEqual(h.toasts, [])
+  h.clock += W.AUTOPAIR_RETRY_MS
+  h.reached = 1
+  assert.equal(await h.pairer.run(), 'paired')
+
+  // Account switch while the code was being minted: the code is dropped, nothing recorded.
+  h.pairer.reset()
+  assert.equal(h.record, null)
+  const slow = pairerHarness()
+  slow.account = { userId: 'u1', serverUrl: 'https://chrono.example' }
+  const orig = slow.account
+  const run = slow.pairer.run()
+  slow.account = { ...orig, userId: 'u9' }
+  assert.equal(await run, 'skipped')
+  assert.equal(slow.pushes.length, 0)
+})
+
+test('auto-pair record round-trips through localStorage and tolerates garbage', () => {
+  W.writeAutoPairRecord({ user_id: 'u', server_url: 'https://s', watch_ids: ['w'], at: 5 })
+  assert.deepEqual(W.readAutoPairRecord(), { user_id: 'u', server_url: 'https://s', watch_ids: ['w'], at: 5 })
+  localStorage.setItem(W.AUTOPAIR_KEY, '{nope')
+  assert.equal(W.readAutoPairRecord(), null)
+  W.writeAutoPairRecord(null)
+  assert.equal(localStorage.getItem(W.AUTOPAIR_KEY), null)
+})

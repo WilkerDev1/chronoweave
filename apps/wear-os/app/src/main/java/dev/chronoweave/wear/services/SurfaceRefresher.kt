@@ -8,16 +8,32 @@ import dev.chronoweave.wear.complication.ChronoComplicationService
 import dev.chronoweave.wear.data.PomodoroEngine
 import dev.chronoweave.wear.data.WearState
 import dev.chronoweave.wear.tile.ChronoTileService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 
 /**
  * Pushes state changes to the glance surfaces. Tiles and complications are refreshed only when something
  * they render actually changed (ids, states, anchors, selection, favorites, goals, privacy) — never per tick.
+ * When [scope] is supplied, Binder IPCs (AlarmManager, ForegroundService, Tile, Complications) run sequentially
+ * off the main thread via a conflated channel so rapid taps / bezel detents never drop UI frames.
  */
-class SurfaceRefresher(context: Context) {
+class SurfaceRefresher(context: Context, scope: CoroutineScope? = null) {
     private val app = context.applicationContext
     @Volatile private var lastSignature: Int? = null
     @Volatile private var lastOngoingSignature: Int? = null
     @Volatile private var lastPomodoroDue: Long? = -1L
+
+    private val queue: Channel<WearState>? = scope?.let { s ->
+        Channel<WearState>(Channel.CONFLATED).also { ch ->
+            s.launch(Dispatchers.IO) {
+                for (state in ch) {
+                    applyRefresh(state)
+                }
+            }
+        }
+    }
 
     /** Forces the next [refresh] to re-publish the Ongoing Activity (e.g. POST_NOTIFICATIONS just granted). */
     fun invalidateOngoing() {
@@ -25,6 +41,15 @@ class SurfaceRefresher(context: Context) {
     }
 
     fun refresh(state: WearState) {
+        val ch = queue
+        if (ch != null) {
+            ch.trySend(state)
+        } else {
+            applyRefresh(state)
+        }
+    }
+
+    private fun applyRefresh(state: WearState) {
         val now = System.currentTimeMillis()
         // Due instant rounded to the second: pausing / resuming / skipping re-arms, ticking does not.
         val pomoSig = PomodoroEngine.dueAt(state.pomodoro, state.activeTimers, now)?.let { it / 1000L }

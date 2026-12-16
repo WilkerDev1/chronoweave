@@ -10,6 +10,11 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import dev.chronoweave.wear.ui.theme.ChronoPalette
+import java.util.concurrent.ConcurrentHashMap
+
+private const val ACTIVITY_COLOR_CACHE_LIMIT = 64
+private val activityColorCache = ConcurrentHashMap<String, Color>()
+private val defaultActivityColor = Color(ChronoPalette.legibleOnDark(ChronoPalette.primary))
 
 /** 20dp status glyph: steady dot (running) or pause bars (paused). Never animates per tick. */
 @Composable
@@ -29,4 +34,12 @@ fun StatusGlyph(running: Boolean, color: Color, modifier: Modifier = Modifier) {
 }
 
 /** Activity color, lifted for legibility on the dark watch UI (see [ChronoPalette.legibleOnDark]). */
-fun activityColor(hex: String?): Color = Color(ChronoPalette.legibleOnDark(ChronoPalette.parse(hex)))
+fun activityColor(hex: String?): Color {
+    if (hex.isNullOrEmpty()) return defaultActivityColor
+    activityColorCache[hex]?.let { return it }
+    val resolved = Color(ChronoPalette.legibleOnDark(ChronoPalette.parse(hex)))
+    if (activityColorCache.size < ACTIVITY_COLOR_CACHE_LIMIT) {
+        activityColorCache[hex] = resolved
+    }
+    return resolved
+}

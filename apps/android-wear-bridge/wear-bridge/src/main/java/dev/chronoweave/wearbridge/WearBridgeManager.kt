@@ -18,6 +18,7 @@ import dev.chronoweave.wearbridge.sync.ActionDeduplicator
 import dev.chronoweave.wearbridge.sync.FlushResult
 import dev.chronoweave.wearbridge.sync.HttpTrackerApiClient
 import dev.chronoweave.wearbridge.sync.PendingActionQueue
+import dev.chronoweave.wearbridge.sync.PhoneEntryAliases
 import dev.chronoweave.wearbridge.sync.ServerUrlPolicy
 import dev.chronoweave.wearbridge.sync.SnapshotCache
 import dev.chronoweave.wearbridge.sync.WearSyncEngine
@@ -84,6 +85,7 @@ object WearBridgeManager {
                     publisher = DataLayerSnapshotPublisher(app),
                     scheduler = WorkManagerRetryScheduler(app),
                     logger = androidLogger,
+                    phoneAliases = aliases(app),
                 ).also { engineInstance = it }
             }
         }
@@ -168,7 +170,18 @@ object WearBridgeManager {
     fun savePhoneSyncCredentials(context: Context, serverUrl: String, accessToken: String) {
         val app = context.applicationContext
         credentials(app).save(serverUrl, accessToken)
-        WorkManagerRetryScheduler(app).scheduleFlush()
+        // A fresh token (sign-in, or the phone refreshed an expired one after an offline stretch) must wake the
+        // queue now: REPLACE so a flush parked in a long exponential backoff (or one that ended on 401) does not
+        // keep the watch's actions waiting, plus an immediate attempt on the bridge thread.
+        WorkManagerRetryScheduler(app).scheduleFlush(replace = true)
+        val engine = engine(app)
+        executor.execute {
+            try {
+                engine.flushPending()
+            } catch (e: Exception) {
+                androidLogger.log("flush after new credentials failed", e)
+            }
+        }
     }
 
     /** Call on sign-out: forgets the token, offline queue and cached snapshot. */
@@ -179,6 +192,7 @@ object WearBridgeManager {
         val engine = engine(app)
         engine.queue.clear()
         SnapshotCache(SharedPreferencesKeyValueStore.state(app)).clear()
+        aliases(app).clear()
     }
 
     /** Retries queued watch actions now (e.g. when the app returns to the foreground). */
@@ -204,6 +218,14 @@ object WearBridgeManager {
         }
         return source.task
     }
+
+    @Volatile
+    private var aliasStore: PhoneEntryAliases? = null
+
+    private fun aliases(app: Context): PhoneEntryAliases =
+        aliasStore ?: synchronized(this) {
+            aliasStore ?: PhoneEntryAliases(SharedPreferencesKeyValueStore.state(app)).also { aliasStore = it }
+        }
 
     private fun credentials(app: Context): SecureCredentialStore =
         credentialStore ?: synchronized(this) {

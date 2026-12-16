@@ -3,6 +3,7 @@ package dev.chronoweave.wear.ui
 import android.app.Application
 import android.os.SystemClock
 import android.text.format.DateFormat
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.chronoweave.wear.R
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.Date
 
+@Immutable
 data class UndoInfo(val mutation: TimerMutation, val title: String)
 
 /** Where the UI should go after handling a deep link from Tile / complication / Ongoing chip. */

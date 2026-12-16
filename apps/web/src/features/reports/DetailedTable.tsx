@@ -7,6 +7,7 @@ import { dayKey, fmtDayMonth, fmtTime, fmtWeekdayShort } from '../../lib/time'
 import type { DurationFormat, PatchEntryInput, TimeFormat } from '../../lib/types'
 import { openEditor } from '../../components/EntryEditor'
 import { Icon } from '../../components/Icon'
+import { CwSelect } from '../../components/CwSelect'
 import { ProjectMark } from '../../components/ProjectMark'
 import { exactDuration, sortRows, sumRows, type DetailRow, type SortDir, type SortKey } from './desktopReports'
 
@@ -226,23 +227,23 @@ export function DetailedTable({
                   <td className="rd-col-dur cw-timer">{exactDuration(r.ms, df)}</td>
                   <td className="rd-col-proj">
                     {editing ? (
-                      <select
-                        className="input rd-inline-input"
+                      <CwSelect
+                        id={`rd-edit-project-${r.id}`}
+                        label="Proyecto"
+                        hideLabel
+                        triggerClassName="rd-inline-input"
                         value={draft.projectId}
-                        aria-label="Proyecto"
                         disabled={saving}
-                        onChange={(e) => setDraft({ ...draft, projectId: e.target.value })}
-                        onKeyDown={onEditKey}
-                      >
-                        <option value={NO_PROJECT}>Sin proyecto</option>
-                        {lk.projects
-                          .filter((p) => !p.archived || p.id === r.projectId)
-                          .map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.name}
-                            </option>
-                          ))}
-                      </select>
+                        onChange={(v) => setDraft({ ...draft, projectId: v })}
+                        onTriggerKeyDown={onEditKey}
+                        searchable={lk.projects.length > 12}
+                        options={[
+                          { value: NO_PROJECT, label: 'Sin proyecto', leading: <ProjectMark swatch="slate" size="sm" /> },
+                          ...lk.projects
+                            .filter((p) => !p.archived || p.id === r.projectId)
+                            .map((p) => ({ value: p.id, label: p.name, subtitle: p.archived ? 'Archivado' : undefined, leading: <ProjectMark swatch={lk.swatch(p.id)} size="sm" /> })),
+                        ]}
+                      />
                     ) : (
                       <span className="rd-proj">
                         <ProjectMark swatch={r.projectId ? lk.swatch(r.projectId) : 'slate'} size="sm" />

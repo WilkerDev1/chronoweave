@@ -1,5 +1,8 @@
 package dev.chronoweave.wear.data
 
+import androidx.compose.runtime.Immutable
+import java.util.concurrent.ConcurrentHashMap
+
 /**
  * Emoji marks for activities. The server stores a free `icon` string (an emoji from the web picker, but older data
  * may hold Material icon names such as `"target"`). Only short, pure-emoji strings are drawn; anything else falls
@@ -7,9 +10,22 @@ package dev.chronoweave.wear.data
  */
 object EmojiIcon {
     private const val MAX_CHARS = 16 // a ZWJ family / flag sequence fits; sentences do not
+    private const val MAX_CACHE_ENTRIES = 64
+    private const val NULL_SENTINEL = "\u0000"
+    private val cache = ConcurrentHashMap<String, String>()
 
     fun displayable(raw: String?): String? {
-        val s = raw?.trim().orEmpty()
+        if (raw.isNullOrEmpty()) return null
+        cache[raw]?.let { return if (it === NULL_SENTINEL) null else it }
+        val resolved = computeDisplayable(raw)
+        if (cache.size < MAX_CACHE_ENTRIES) {
+            cache[raw] = resolved ?: NULL_SENTINEL
+        }
+        return resolved
+    }
+
+    private fun computeDisplayable(raw: String): String? {
+        val s = raw.trim()
         if (s.isEmpty() || s.length > MAX_CHARS) return null
         var hasPictograph = false
         var graphemeStarts = 0
@@ -106,6 +122,7 @@ object OledAccent {
 }
 
 /** A Pomodoro preset selectable with the bezel: focus minutes + its breaks (long break every set). */
+@Immutable
 data class PomodoroPreset(val focusMin: Int, val shortMin: Int, val longMin: Int = 20) {
     val focusMs: Long get() = focusMin * 60_000L
     val shortMs: Long get() = shortMin * 60_000L

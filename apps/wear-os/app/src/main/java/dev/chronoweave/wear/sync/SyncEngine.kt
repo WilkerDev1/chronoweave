@@ -268,7 +268,11 @@ class SyncEngine(
         val base = DirectSyncClient.normalizeBaseUrl(serverUrl)
         try {
             val tokens = direct.exchangePairCode(base, code)
-            store.update { it.copy(serverUrl = base, accessToken = tokens.accessToken, refreshToken = tokens.refreshToken, lastSyncError = null, pomodoroServer = null) }
+            store.update { s ->
+                val clean = if (s.isPaired || DirectSyncClient.normalizeBaseUrl(s.serverUrl) != base) s.signedOut() else s
+                clean.copy(serverUrl = base, accessToken = tokens.accessToken, refreshToken = tokens.refreshToken, lastSyncError = null, pomodoroServer = null)
+            }
+            phoneDegradedUntil = 0L
             syncNow(force = true)
             PairResult.Ok
         } catch (e: DirectSyncClient.PairingException) {
@@ -288,7 +292,11 @@ class SyncEngine(
         if (!config.isUsable(clock())) return PairResult.InvalidOrExpired
         if (config.isPairingCode) return pair(config.credential, config.serverUrl)
         val base = DirectSyncClient.normalizeBaseUrl(config.serverUrl)
-        store.update { it.copy(serverUrl = base, accessToken = config.credential, refreshToken = null, lastSyncError = null, pomodoroServer = null) }
+        store.update { s ->
+            val clean = if (s.isPaired || DirectSyncClient.normalizeBaseUrl(s.serverUrl) != base) s.signedOut() else s
+            clean.copy(serverUrl = base, accessToken = config.credential, refreshToken = null, lastSyncError = null, pomodoroServer = null)
+        }
+        phoneDegradedUntil = 0L
         syncNow(force = true)
         return PairResult.Ok
     }

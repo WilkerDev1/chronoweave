@@ -26,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
@@ -55,6 +56,17 @@ import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
+
+private val DialEmojiStyle = ChronoType.name.copy(fontSize = 26.sp, lineHeight = 30.sp)
+private val DialTitleStyle = ChronoType.name.copy(fontSize = 20.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold)
+
+private data class DialNodeVisual(
+    val cosA: Float,
+    val sinA: Float,
+    val emoji: String?,
+    val color: Color,
+    val isActive: Boolean,
+)
 
 /** Quick focus-block presets (null = free running). */
 val FOCUS_PRESETS_MIN: List<Int?> = listOf(null, 15, 25, 45, 60, 90)
@@ -111,13 +123,27 @@ fun RadialDialScreen(
 
     // The highlight ring travels along the rim to the selected node with a spring (shortest way round), instead of
     // jumping; it settles and stops — no idle animation. Snaps under reduced motion.
+    // Read inside Canvas (Draw phase only) so the 60fps spring never recomposes RadialDialScreen.
     var ringTarget by remember { mutableFloatStateOf(nodeAngleDeg(index, n)) }
     LaunchedEffect(index, n) {
         val goal = nodeAngleDeg(index, n)
         val delta = ((goal - ringTarget) % 360f + 540f) % 360f - 180f
         ringTarget += delta
     }
-    val ringAngle by animateFloatAsState(ringTarget, ChronoMotion.arc(), label = "dialRing")
+    val ringAngleState = animateFloatAsState(ringTarget, ChronoMotion.arc(), label = "dialRing")
+    val nodeVisuals = remember(favorites, state.activeTimers) {
+        val activeIds = state.activeTimers.mapNotNull { it.quickActivityId }.toSet()
+        favorites.mapIndexed { i, fav ->
+            val rad = (nodeAngleDeg(i, favorites.size) - 90f) * PI.toFloat() / 180f
+            DialNodeVisual(
+                cosA = cos(rad),
+                sinA = sin(rad),
+                emoji = EmojiIcon.displayable(fav.icon),
+                color = activityColor(fav.colorHex),
+                isActive = fav.id in activeIds,
+            )
+        }
+    }
     val emojiPaint = remember {
         android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textAlign = android.graphics.Paint.Align.CENTER }
     }
@@ -175,27 +201,31 @@ fun RadialDialScreen(
             ) {
                 val center = Offset(size.width / 2f, size.height / 2f)
                 val rimRadius = size.minDimension / 2f - 14.dp.toPx()
-                drawCircle(colors.outlineVariant, radius = rimRadius, center = center, style = Stroke(1.dp.toPx()))
+                val stroke1 = Stroke(1.dp.toPx())
+                drawCircle(colors.outlineVariant, radius = rimRadius, center = center, style = stroke1)
                 if (n > 0) {
-                    val ringRad = (ringAngle - 90f) * PI.toFloat() / 180f
+                    val ringRad = (ringAngleState.value - 90f) * PI.toFloat() / 180f
                     val ringPos = Offset(center.x + rimRadius * cos(ringRad), center.y + rimRadius * sin(ringRad))
                     drawCircle(accent, radius = 13.dp.toPx(), center = ringPos, style = Stroke(2.dp.toPx()))
                 }
-                favorites.forEachIndexed { i, fav ->
-                    val rad = (nodeAngleDeg(i, n) - 90f) * PI.toFloat() / 180f
-                    val p = Offset(center.x + rimRadius * cos(rad), center.y + rimRadius * sin(rad))
+                val selEmojiPx = 18.dp.toPx()
+                val normEmojiPx = 14.dp.toPx()
+                val selDotPx = 7.dp.toPx()
+                val normDotPx = 5.dp.toPx()
+                val activeRingPx = 10.dp.toPx()
+                for (i in nodeVisuals.indices) {
+                    val node = nodeVisuals[i]
+                    val p = Offset(center.x + rimRadius * node.cosA, center.y + rimRadius * node.sinA)
                     val isSel = i == index
-                    val isActive = state.activeTimers.any { it.quickActivityId == fav.id }
-                    val emoji = EmojiIcon.displayable(fav.icon)
-                    if (emoji != null) {
+                    if (node.emoji != null) {
                         // Emoji marks render crisply at node size; no colored backdrop on OLED black.
-                        emojiPaint.textSize = (if (isSel) 18 else 14).dp.toPx()
+                        emojiPaint.textSize = if (isSel) selEmojiPx else normEmojiPx
                         val fm = emojiPaint.fontMetrics
-                        drawContext.canvas.nativeCanvas.drawText(emoji, p.x, p.y - (fm.ascent + fm.descent) / 2f, emojiPaint)
+                        drawContext.canvas.nativeCanvas.drawText(node.emoji, p.x, p.y - (fm.ascent + fm.descent) / 2f, emojiPaint)
                     } else {
-                        drawCircle(activityColor(fav.colorHex), radius = (if (isSel) 7 else 5).dp.toPx(), center = p)
+                        drawCircle(node.color, radius = if (isSel) selDotPx else normDotPx, center = p)
                     }
-                    if (isActive && !isSel) drawCircle(accent, radius = 10.dp.toPx(), center = p, style = Stroke(1.dp.toPx()))
+                    if (node.isActive && !isSel) drawCircle(accent, radius = activeRingPx, center = p, style = stroke1)
                 }
             }
             Column(
@@ -206,12 +236,12 @@ fun RadialDialScreen(
                 if (selected == null) {
                     Text(stringResource(R.string.favorites), style = ChronoType.name, color = colors.onSurfaceVariant)
                 } else {
-                    EmojiIcon.displayable(selected.icon)?.let { emoji ->
-                        Text(emoji, style = ChronoType.name.copy(fontSize = 26.sp, lineHeight = 30.sp), maxLines = 1)
+                    nodeVisuals.getOrNull(index)?.emoji?.let { emoji ->
+                        Text(emoji, style = DialEmojiStyle, maxLines = 1)
                     }
                     Text(
                         text = selected.title,
-                        style = ChronoType.name.copy(fontSize = 20.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold),
+                        style = DialTitleStyle,
                         color = colors.onSurface,
                         textAlign = TextAlign.Center,
                         maxLines = 2,

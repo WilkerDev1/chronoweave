@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -18,6 +19,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -44,7 +46,9 @@ import androidx.wear.compose.material3.Text
 import dev.chronoweave.wear.R
 import dev.chronoweave.wear.data.TimeMath
 import dev.chronoweave.wear.data.WearState
+import dev.chronoweave.wear.data.WearTimer
 import dev.chronoweave.wear.ui.components.FixedScreenScrollInfo
+import dev.chronoweave.wear.ui.components.LocalNowState
 import dev.chronoweave.wear.ui.components.PerimeterArc
 import dev.chronoweave.wear.ui.components.ActivityMark
 import dev.chronoweave.wear.ui.components.BezelTick
@@ -68,13 +72,13 @@ private const val ARC_FULL_SCALE_MIN = 60f
 fun TimerDetailScreen(
     state: WearState,
     timerId: String,
-    now: Long,
     onToggle: (String) -> Unit,
     onAdjust: (String, Long) -> Unit,
     onStop: (String) -> Unit,
     onGone: () -> Unit,
     /** «Marca este momento» (running only); the callback reports whether the bookmark was persisted. */
     onBookmark: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
+    nowState: State<Long> = LocalNowState.current,
 ) {
     val timer = state.timer(timerId)
     LaunchedEffect(timer == null) { if (timer == null) onGone() }
@@ -91,9 +95,6 @@ fun TimerDetailScreen(
     val running = timer.isRunning
     val accent = if (running) brand else colors.tertiary
     val onAccentColor = if (running) onBrand else colors.onTertiary
-    val elapsedMs = timer.currentElapsedMs(now)
-    val minDelta = -(elapsedMs / 60_000L).toInt()
-    val previewMs = (elapsedMs + deltaMin * 60_000L).coerceAtLeast(0L)
     val others = state.activeTimers.size - 1
 
     fun exitScrub() {
@@ -137,6 +138,8 @@ fun TimerDetailScreen(
                 .fillMaxSize()
                 // ±1 min detents tick like a watch crown; ±5 min detents land with a coarser segment tick.
                 .bezelSteps(enabled = scrubbing, tick = if (stepMin == 1) BezelTick.CLOCK else BezelTick.SEGMENT) { steps ->
+                    val elapsedMs = if (running) timer.currentElapsedMs(nowState.value) else timer.accumulatedMs
+                    val minDelta = -(elapsedMs / 60_000L).toInt()
                     val next = (deltaMin + steps * stepMin).coerceAtLeast(minDelta)
                     if (next == deltaMin) haptic.reject() else deltaMin = next
                 },
@@ -171,13 +174,7 @@ fun TimerDetailScreen(
                         )
                     }
                     Spacer(Modifier.height(4.dp))
-                    Text(
-                        TimeMath.clock(previewMs),
-                        style = ChronoType.elapsedHero,
-                        color = accent,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                    )
+                    DetailHeroClock(timer = timer, deltaMin = deltaMin, color = accent, nowState = nowState)
                     Text(
                         TimeMath.signedMinutes(deltaMin * 60_000L),
                         style = ChronoType.rowTimer,
@@ -205,13 +202,7 @@ fun TimerDetailScreen(
                         color = colors.onSurfaceVariant,
                         maxLines = 1,
                     )
-                    Text(
-                        TimeMath.clock(elapsedMs),
-                        style = ChronoType.elapsedHero,
-                        color = colors.onSurface,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                    )
+                    DetailHeroClock(timer = timer, deltaMin = 0, color = colors.onSurface, nowState = nowState)
                     Spacer(Modifier.height(2.dp))
                     // «Marca este momento» shares the action row while running (48dp targets, 4dp gaps); on narrow
                     // rounds or large type it moves to its own line so no target shrinks.
@@ -253,4 +244,18 @@ fun TimerDetailScreen(
             }
         }
     }
+}
+
+/** Tiny ticking leaf: only this hero clock Text recomposes once per second while [timer] is running. */
+@Composable
+private fun DetailHeroClock(timer: WearTimer, deltaMin: Int, color: Color, nowState: State<Long>) {
+    val elapsedMs = if (timer.isRunning) timer.currentElapsedMs(nowState.value) else timer.accumulatedMs
+    val shownMs = if (deltaMin == 0) elapsedMs else (elapsedMs + deltaMin * 60_000L).coerceAtLeast(0L)
+    Text(
+        TimeMath.clock(shownMs),
+        style = ChronoType.elapsedHero,
+        color = color,
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+    )
 }

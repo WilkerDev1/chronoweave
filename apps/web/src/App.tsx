@@ -14,6 +14,7 @@ import { swatchVar } from './lib/colors'
 import { Icon } from './components/Icon'
 import { Sheet } from './components/Sheet'
 import { Snackbar } from './components/Snackbar'
+import { ConfirmDialogHost } from './components/ConfirmDialog'
 import { EntryEditorHost, openEditor } from './components/EntryEditor'
 import { CommandPalette, type PaletteCommand } from './components/CommandPalette'
 import { ActivityMark, markFor } from './components/ActivityMark'
@@ -500,6 +501,7 @@ export function App() {
       <>
         <AuthScreen callback={callback} onCallbackDone={dismissCallback} />
         <Snackbar />
+        <ConfirmDialogHost />
       </>
     )
   return <Shell />
@@ -1032,6 +1034,7 @@ function Shell() {
         onManage={openDevices}
       />
       <Snackbar />
+      <ConfirmDialogHost />
     </div>
   )
 }

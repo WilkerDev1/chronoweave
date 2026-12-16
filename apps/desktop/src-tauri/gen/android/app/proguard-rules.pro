@@ -33,3 +33,8 @@
 -keep class * extends androidx.work.ListenableWorker { <init>(android.content.Context, androidx.work.WorkerParameters); }
 -keep class * extends androidx.work.InputMerger { <init>(); }
 -keep class androidx.work.OverwritingInputMerger { <init>(); }
+
+# Keep Android WebView JavascriptInterface used to launch system browser for OAuth.
+-keepclassmembers class dev.chronoweave.tracker.MainActivity$AndroidBridge {
+    @android.webkit.JavascriptInterface <methods>;
+}

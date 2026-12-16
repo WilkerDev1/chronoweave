@@ -11,6 +11,7 @@ import { ProjectMark } from '../../components/ProjectMark'
 import { ActivityMark, activityMarkKind } from '../../components/ActivityMark'
 import { EmojiPicker } from '../../components/EmojiPicker'
 import { Sheet } from '../../components/Sheet'
+import { CwSelect } from '../../components/CwSelect'
 import { dirtyAttr } from '../../components/dirty'
 import { useCompact } from '../deck/useMedia'
 
@@ -393,17 +394,14 @@ function ProjectForm({ editing, onClose, clients }: { editing: Project | 'new' |
           <span className="field-label">Color</span>
           <SwatchPicker value={color} onChange={setColor} />
         </div>
-        <label className="field">
-          <span className="field-label">Cliente</span>
-          <select className="input" value={clientId} onChange={(e) => setClientId(e.target.value)}>
-            <option value="">Sin cliente</option>
-            {clients.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        </label>
+        <CwSelect
+          id="project-form-client"
+          className="field"
+          label="Cliente"
+          value={clientId}
+          onChange={setClientId}
+          options={[{ value: '', label: 'Sin cliente' }, ...clients.map((c) => ({ value: c.id, label: c.name }))]}
+        />
         <label className="check">
           <input type="checkbox" checked={pinned} onChange={(e) => setPinned(e.target.checked)} /> Fijar arriba en los selectores
         </label>
@@ -513,16 +511,15 @@ function TasksTab({ creating, onCreated }: TabProps) {
         canSave={!!newProject}
         onSave={(name) => void saveCatalogItem<Task>('tasks', null, { name, project_id: newProject, completed: false })}
       >
-        <label className="field">
-          <span className="field-label">Proyecto</span>
-          <select className="input" value={newProject} onChange={(e) => setNewProject(e.target.value)}>
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </label>
+        <CwSelect
+          id="new-task-project"
+          className="field"
+          label="Proyecto"
+          value={newProject}
+          onChange={setNewProject}
+          searchable={projects.length > 12}
+          options={projects.map((p) => ({ value: p.id, label: p.name }))}
+        />
       </NameSheet>
     </div>
   )
