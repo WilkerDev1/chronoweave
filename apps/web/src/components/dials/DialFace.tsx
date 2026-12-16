@@ -8,6 +8,15 @@ export function dialGeometry(side: number) {
   return { c, r: Math.max(40, c - 28) }
 }
 
+/**
+ * Numeral ring clearance from the track (where handle centres live): at least
+ * 28 px plus half the tallest numeral line (label-large, 20 px), so a 44 px
+ * handle on the track never covers a number. Handles never leave the track.
+ */
+export const HANDLE_CLEARANCE = 28
+export const NUMERAL_HALF_HEIGHT = 10
+export const numeralRadius = (r: number) => Math.max(12, r - HANDLE_CLEARANCE - NUMERAL_HALF_HEIGHT)
+
 export interface DialTicksProps {
   c: number
   r: number
@@ -18,12 +27,10 @@ export interface DialTicksProps {
   /** Every n-th tick is a bold anchor (12/3/6/9). */
   anchorEvery: number
   labels: string[]
-  /** A handle drawn inside the track (offset handle): numerals under it are hidden. */
-  occlude?: { x: number; y: number; radius: number } | null
 }
 
-/** Minute ticks and numerals, drawn inside the track. */
-export function DialTicks({ c, r, count, majorEvery, anchorEvery, labels, occlude }: DialTicksProps) {
+/** Minute ticks and numerals, drawn inside the track. Numerals are never hidden. */
+export function DialTicks({ c, r, count, majorEvery, anchorEvery, labels }: DialTicksProps) {
   const ticks: ReactNode[] = []
   for (let i = 0; i < count; i++) {
     const a = (i / count) * TAU
@@ -45,14 +52,13 @@ export function DialTicks({ c, r, count, majorEvery, anchorEvery, labels, occlud
       />,
     )
   }
-  const nr = r - 34
+  const nr = numeralRadius(r)
   const anchorRatio = anchorEvery / majorEvery
   return (
     <g aria-hidden="true">
       {ticks}
       {labels.map((label, i) => {
         const p = pointAt(c, c, nr, (i / labels.length) * TAU)
-        if (occlude && Math.hypot(p.x - occlude.x, p.y - occlude.y) < occlude.radius) return null
         return (
           <text
             key={i}

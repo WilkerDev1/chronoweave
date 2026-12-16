@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { haptic } from '../../lib/haptics'
 import { useLookup, type Lookup } from '../../lib/lookup'
 import { deleteGoal, refreshProgress, saveGoal, useApp } from '../../lib/store'
 import { fmtDateKey, fmtDuration, todayKey } from '../../lib/time'
@@ -100,6 +101,7 @@ export function Goals() {
   const lk = useLookup(app.catalog)
   const compact = useCompact()
   const [editing, setEditing] = useState<Goal | 'new' | null>(null)
+  const [detailId, setDetailId] = useState<string | null>(null)
   const [showArchived, setShowArchived] = useState(false)
   const df = app.settings.duration_format
 
@@ -109,50 +111,59 @@ export function Goals() {
 
   const active = app.goals.filter((g) => !g.archived && !g.deleted_at)
   const archived = app.goals.filter((g) => g.archived && !g.deleted_at)
-  const [featured, ...rest] = active
+  const detail = active.find((g) => g.id === detailId) ?? null
+  const metCount = active.filter((g) => app.progress[g.id]?.pacing_status === 'met').length
+  const create = () => setEditing('new')
+  const addButton = (
+    <button type="button" className="cw-button goals-add" data-tone={compact ? 'tonal' : undefined} onClick={create}>
+      <Icon name="add" size={20} /> Meta
+    </button>
+  )
 
   return (
-    <div className="page goals has-fab">
+    <div className="page goals">
       <header className="page-head">
         <div>
-          <h1 className="page-title">Objetivos</h1>
+          <h1 className="page-title">Metas</h1>
           <p className="page-sub">Metas de tiempo por día, semana o mes. Zona {app.settings.timezone}.</p>
         </div>
-        {!compact && (
-          <button type="button" className="cw-button" onClick={() => setEditing('new')}>
-            <Icon name="add" size={20} /> Nuevo objetivo
-          </button>
-        )}
+        {!compact && active.length > 0 && addButton}
       </header>
 
       {active.length === 0 ? (
         <EmptyState
           icon="flag"
-          title="Aún no tienes objetivos"
+          title="Aún no tienes metas"
           body="Define cuántas horas quieres dedicar y ChronoWeave te dirá si vas en ritmo."
           action={
-            <button type="button" className="cw-button" onClick={() => setEditing('new')}>
-              Crear objetivo
+            <button type="button" className="cw-button" onClick={create}>
+              <Icon name="add" size={20} /> Crear meta
             </button>
           }
         />
       ) : (
-        <>
-          {featured && <GoalHero g={featured} p={app.progress[featured.id]} lk={lk} df={df} onEdit={() => setEditing(featured)} />}
-          {rest.length > 0 && (
-            <ul className="goal-grid">
-              {rest.map((g) => (
-                <GoalCard key={g.id} g={g} p={app.progress[g.id]} lk={lk} df={df} onEdit={() => setEditing(g)} />
-              ))}
-            </ul>
-          )}
-        </>
+        <section className="goals-list" aria-labelledby="goals-list-title">
+          <div className="goals-bar">
+            <h2 id="goals-list-title" className="goals-count">
+              Vigentes <span className="cw-metric">{active.length}</span>
+              <span className="goals-count-met">
+                · <span className="cw-metric">{metCount}</span> {metCount === 1 ? 'cumplida' : 'cumplidas'}
+              </span>
+            </h2>
+            {compact && addButton}
+          </div>
+          <ul className="goal-rows">
+            {active.map((g) => (
+              <GoalRow key={g.id} g={g} p={app.progress[g.id]} lk={lk} df={df} onOpen={() => setDetailId(g.id)} />
+            ))}
+          </ul>
+        </section>
       )}
 
       {archived.length > 0 && (
         <section className="archived">
           <button type="button" className="text-btn" aria-expanded={showArchived} onClick={() => setShowArchived((v) => !v)}>
-            <Icon name={showArchived ? 'expand_less' : 'expand_more'} size={20} /> Archivados ({archived.length})
+            <Icon name={showArchived ? 'expand_less' : 'expand_more'} size={20} /> Archivadas ({archived.length})
           </button>
           {showArchived && (
             <ul className="plain-list">
@@ -164,7 +175,14 @@ export function Goals() {
                   <button type="button" className="text-btn" onClick={() => void saveGoal(g.id, { ...toInput(g), archived: false })}>
                     Restaurar
                   </button>
-                  <button type="button" className="text-btn text-btn--danger" onClick={() => void deleteGoal(g.id)}>
+                  <button
+                    type="button"
+                    className="text-btn text-btn--danger"
+                    onClick={() => {
+                      haptic.warning()
+                      void deleteGoal(g.id)
+                    }}
+                  >
                     Eliminar
                   </button>
                 </li>
@@ -174,15 +192,69 @@ export function Goals() {
         </section>
       )}
 
-      {compact && (
-        <button type="button" className="cw-fab" onClick={() => setEditing('new')}>
-          <Icon name="add" size={24} />
-          <span>Meta</span>
-        </button>
-      )}
-
+      <Sheet open={!!detail} onClose={() => setDetailId(null)} title="Detalle de la meta" className="goal-detail">
+        {detail && (
+          <GoalHero
+            g={detail}
+            p={app.progress[detail.id]}
+            lk={lk}
+            df={df}
+            onEdit={() => {
+              setDetailId(null)
+              setEditing(detail)
+            }}
+          />
+        )}
+      </Sheet>
       <GoalForm editing={editing} onClose={() => setEditing(null)} lk={lk} />
     </div>
+  )
+}
+
+/** Compact list row: realizado / objetivo, remaining or explicit excess, status with icon and an 8px track capped at 100 %. */
+function GoalRow({ g, p, lk, df, onOpen }: { g: Goal; p?: GoalProgress; lk: Lookup; df: DurationFormat; onOpen: () => void }) {
+  const over = p ? p.actual_seconds - p.target_seconds : 0
+  const pct = p ? Math.round(p.progress_ratio * 100) : 0
+  return (
+    <li>
+      <button type="button" className="goal-row" onClick={onOpen} aria-label={`${g.name}. Abrir detalle`}>
+        <span className="goal-row-top">
+          <span className="goal-row-name">{g.name}</span>
+          {p && <PacingPill status={p.pacing_status} />}
+        </span>
+        <span className="goal-row-scope">
+          {PERIOD_LABEL[g.period]} · {scopeLabel(g.scope, lk)}
+        </span>
+        {p ? (
+          <>
+            <span
+              className="track goal-row-track"
+              data-tone={PACING[p.pacing_status].tone}
+              role="progressbar"
+              aria-label={`Progreso de ${g.name}`}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.min(100, pct)}
+              aria-valuetext={`${pct} %`}
+            >
+              <span style={{ width: `${Math.min(100, p.progress_ratio * 100)}%` }} />
+            </span>
+            <span className="goal-row-numbers">
+              <span>
+                <span className="cw-metric goal-row-actual">{fmtDuration(p.actual_seconds * 1000, df)}</span>
+                <span className="muted"> / {fmtDuration(p.target_seconds * 1000, df)}</span>
+              </span>
+              <span className="goal-row-left cw-metric" data-over={over > 0 ? 'true' : undefined}>
+                {over > 0 ? `+${fmtDuration(over * 1000, df)} sobre la meta (${pct} %)` : `Faltan ${fmtDuration(p.remaining_seconds * 1000, df)}`}
+              </span>
+            </span>
+          </>
+        ) : (
+          <span className="muted">Calculando progreso…</span>
+        )}
+        <Icon name="chevron_right" size={20} className="goal-row-chevron" />
+      </button>
+    </li>
   )
 }
 
@@ -252,38 +324,6 @@ function Streaks({ p }: { p: GoalProgress }) {
   )
 }
 
-function GoalCard({ g, p, lk, df, onEdit }: { g: Goal; p?: GoalProgress; lk: Lookup; df: DurationFormat; onEdit: () => void }) {
-  const pct = p ? Math.round(Math.min(1, p.progress_ratio) * 100) : 0
-  return (
-    <li className="goal-card cw-card">
-      <div className="goal-card-top">
-        <div className="goal-card-body">
-          <h3 className="goal-card-title">{g.name}</h3>
-          <p className="muted small">
-            {PERIOD_LABEL[g.period]} · {scopeLabel(g.scope, lk)}
-          </p>
-        </div>
-        <button type="button" className="icon-btn" aria-label={`Editar ${g.name}`} onClick={onEdit}>
-          <Icon name="edit" />
-        </button>
-      </div>
-      {p ? (
-        <>
-          <div className="goal-card-progress">
-            <span className="cw-metric goal-card-pct">{pct}%</span>
-            <PacingPill status={p.pacing_status} />
-          </div>
-          <Track ratio={p.progress_ratio} status={p.pacing_status} label={`Progreso de ${g.name}`} />
-          <GoalNumbers p={p} df={df} />
-          <Streaks p={p} />
-        </>
-      ) : (
-        <p className="muted">Calculando progreso…</p>
-      )}
-    </li>
-  )
-}
-
 function toInput(g: Goal): GoalInput {
   return { name: g.name, target_seconds: g.target_seconds, period: g.period, scope: g.scope, start_date: g.start_date ?? null, end_date: g.end_date ?? null, archived: g.archived }
 }
@@ -334,10 +374,14 @@ function GoalForm({ editing, onClose, lk }: { editing: Goal | 'new' | null; onCl
 
   const submit = async () => {
     const target = hours * 3600 + mins * 60
-    if (!name.trim()) return setError('Ponle un nombre al objetivo.')
-    if (target <= 0) return setError('La meta debe ser mayor que cero.')
-    if (scopeType !== 'all' && !scopeId) return setError('Elige a qué se aplica el objetivo.')
-    if (period === 'custom' && endDate < startDate) return setError('La fecha final no puede ser anterior a la inicial.')
+    const fail = (msg: string) => {
+      haptic.error()
+      setError(msg)
+    }
+    if (!name.trim()) return fail('Ponle un nombre a la meta.')
+    if (target <= 0) return fail('La meta debe ser mayor que cero.')
+    if (scopeType !== 'all' && !scopeId) return fail('Elige a qué se aplica la meta.')
+    if (period === 'custom' && endDate < startDate) return fail('La fecha final no puede ser anterior a la inicial.')
     const scope: GoalScope = scopeType === 'all' ? { type: 'all' } : { type: scopeType, id: scopeId }
     const body: GoalInput = {
       name: name.trim(),
@@ -350,6 +394,7 @@ function GoalForm({ editing, onClose, lk }: { editing: Goal | 'new' | null; onCl
     }
     try {
       await saveGoal(g?.id ?? null, body)
+      haptic.confirm()
       onClose()
     } catch {
       /* reported by the store */
@@ -369,7 +414,7 @@ function GoalForm({ editing, onClose, lk }: { editing: Goal | 'new' | null; onCl
     <Sheet
       open={!!editing}
       onClose={onClose}
-      title={g ? 'Editar objetivo' : 'Nuevo objetivo'}
+      title={g ? 'Editar meta' : 'Nueva meta'}
       footer={
         <>
           {g && (
@@ -378,6 +423,7 @@ function GoalForm({ editing, onClose, lk }: { editing: Goal | 'new' | null; onCl
                 type="button"
                 className="cw-button btn-danger"
                 onClick={() => {
+                  haptic.warning()
                   void deleteGoal(g.id)
                   onClose()
                 }}

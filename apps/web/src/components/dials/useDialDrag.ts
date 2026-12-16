@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
+import { haptic } from '../../lib/haptics'
 import { angleAt, beginAccumulator, clientToSvg, snapValue, stepAccumulator, tapTarget, type Accumulator } from './dialMath'
 
 export interface HandleModel {
@@ -17,6 +18,12 @@ export interface DialDragOptions {
   perTurn: number
   step: number
   read: (id: string) => HandleModel | null
+  /**
+   * Haptic detents in dial units. Crossing a `major` multiple plays `light`, a
+   * `minor` one plays `tick` (major wins when both are crossed by one move).
+   * Without detents every snapped change ticks.
+   */
+  detents?: { minor: number; major: number }
   /** Called once when a pointer gesture finishes (not on cancel). */
   onSettle?: (id: string) => void
   onGrab?: (id: string) => void
@@ -36,15 +43,47 @@ interface DragState {
   acc: Accumulator
 }
 
+/** Minimum gap between drag pulses (ms): crisp, never a buzz. */
+export const DRAG_PULSE_MS = 45
+
+/** Which detent (if any) a move from `a` to `b` crosses; major wins. Pure, exported for tests. */
+export function crossedDetent(a: number, b: number, detents?: { minor: number; major: number }): 'major' | 'minor' | null {
+  if (a === b) return null
+  if (!detents) return 'minor'
+  const lo = Math.min(a, b)
+  const hi = Math.max(a, b)
+  // A multiple m crossed or landed on: lo < m ≤ hi when increasing, lo ≤ m < hi when decreasing.
+  const crosses = (step: number) => {
+    if (!(step > 0)) return false
+    const first = b > a ? Math.floor(lo / step) * step + step : Math.ceil(hi / step) * step - step
+    return b > a ? first <= hi : first >= lo
+  }
+  if (crosses(detents.major)) return 'major'
+  if (crosses(detents.minor)) return 'minor'
+  return null
+}
+
 /**
  * Pointer-captured circular drag with continuous unwrap. Values update the
  * parent draft live; Escape and pointercancel restore the original value.
+ * Haptics: `drag` when the gesture starts, `light` on each major detent, `tick` on minor detents,
+ * at most one pulse every 45 ms.
  */
 export function useDialDrag(opts: DialDragOptions) {
   const ref = useRef(opts)
   ref.current = opts
   const drag = useRef<DragState | null>(null)
   const [dragging, setDragging] = useState<string | null>(null)
+  const lastPulse = useRef(Number.NEGATIVE_INFINITY)
+
+  const pulse = (kind: 'major' | 'minor' | 'grab') => {
+    const t = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    if (kind !== 'grab' && t - lastPulse.current < DRAG_PULSE_MS) return
+    lastPulse.current = t
+    if (kind === 'grab') haptic.drag()
+    else if (kind === 'minor') haptic.tick()
+    else haptic.light()
+  }
 
   const angleOf = (e: { clientX: number; clientY: number }) => {
     const { svgRef, side } = ref.current
@@ -87,6 +126,7 @@ export function useDialDrag(opts: DialDragOptions) {
     if (!fromTrack && e.currentTarget instanceof HTMLElement) e.currentTarget.focus({ preventScroll: true })
     drag.current = { id, pointerId: e.pointerId, el: e.currentTarget, model, origin: model.value, base, last: base, acc: beginAccumulator(base, angle) }
     ref.current.onGrab?.(id)
+    pulse('grab')
     setDragging(id)
   }
 
@@ -99,6 +139,8 @@ export function useDialDrag(opts: DialDragOptions) {
     d.acc = stepAccumulator(d.acc, angle, perTurn, d.model.min, d.model.max)
     const next = snapValue(d.acc.raw, d.base, step, d.model.min, d.model.max)
     if (next !== d.last) {
+      const kind = crossedDetent(d.last, next, ref.current.detents)
+      if (kind) pulse(kind)
       d.last = next
       d.model.write(next)
     }

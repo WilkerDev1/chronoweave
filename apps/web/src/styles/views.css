@@ -11,8 +11,8 @@
    accessible h1 and takes no space. The first useful row starts at the top. */
 @media (width < 600px) {
   .page:is(.deck, .calendar, .journal, .goals, .reports, .catalog) {
-    gap: 16px;
-    padding-block-start: 16px;
+    gap: 12px;
+    padding-block-start: 8px;
   }
   .page:is(.deck, .calendar, .journal, .goals, .reports, .catalog) > .page-head {
     position: absolute;
@@ -266,6 +266,7 @@
   gap: 12px;
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
+@media (width < 600px) { .page.deck .quick-grid { gap: 8px; } }
 @media (width >= 600px) {
   .page.deck .quick-grid { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
 }
@@ -297,6 +298,7 @@
   border-radius: var(--cw-shape-md);
   background: var(--cw-surface);
 }
+@media (width < 600px) { .page.deck .quick-tile { min-block-size: 124px; padding: 10px 12px 12px; } }
 .page.deck .quick-wear { color: inherit; }
 .page.deck .quick-name {
   font: var(--cw-type-title-medium);
@@ -334,6 +336,8 @@
 .page.deck .today-main {
   flex: 1 1 auto;
   min-inline-size: 0;
+  min-block-size: 48px;
+  align-content: center;
   display: grid;
   gap: 2px;
   padding: 8px 0;
@@ -366,22 +370,84 @@
 .page.calendar .cal-tabs > button { white-space: nowrap; }
 .page.calendar .cal-opts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-inline-start: auto; }
 
-/* Compact toolbar: two 48px rows, 104px in all (target ≤ 112px). */
-.page.calendar .cal-toolbar--compact { display: grid; gap: 8px; }
-.page.calendar .cal-toolbar-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-inline-size: 0; }
-.page.calendar .cal-toolbar--compact .cal-nav { flex: 1 1 auto; }
-.page.calendar .cal-toolbar--compact .cal-range { margin-inline-start: 4px; }
-.page.calendar .cal-view-btn { flex: none; padding-inline: 12px 16px; }
-.page.calendar .cal-mode-switch {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px;
-  max-inline-size: none;
-  padding: 4px;
+/* Header: «Martes, 15 dic» + unique total + tune icon, then horizontally scrollable week strip. */
+.page.calendar .cal-top { display: grid; gap: 4px; min-inline-size: 0; }
+.page.calendar .cal-dayhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-inline-size: 0; }
+.page.calendar .cal-dayhead-left { display: flex; align-items: center; gap: 8px; min-inline-size: 0; }
+.page.calendar .cal-dayhead-right { display: flex; align-items: center; gap: 4px; flex: none; }
+.page.calendar .cal-today-pill {
+  min-block-size: 32px; padding: 0 10px; border: 1px solid var(--cw-outline-variant);
+  border-radius: var(--cw-shape-full); background: var(--cw-surface-container-high);
+  color: var(--cw-on-surface); font: var(--cw-type-label-medium); cursor: pointer; flex: none;
 }
-.page.calendar .cal-mode-switch > button { min-block-size: 40px; padding: 4px 12px; gap: 6px; }
+.page.calendar .cal-tune-btn { flex: none; min-inline-size: 44px; min-block-size: 44px; }
+.page.calendar .cal-date-title {
+  min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: var(--cw-type-title-medium); color: var(--cw-on-surface);
+}
+.page.calendar .cal-day-total { flex: none; margin: 0; }
+.page.calendar .cal-day-total .cw-timer {
+  display: inline-block; min-inline-size: 7ch; text-align: end;
+  font: 600 1.0625rem/1.5rem var(--cw-font-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; color: var(--cw-on-surface);
+}
+
+.page.calendar .cal-strip { min-inline-size: 0; }
+.page.calendar .cal-strip-days {
+  display: grid; grid-template-columns: repeat(7, minmax(44px, 1fr)); gap: 0;
+  touch-action: pan-y; user-select: none;
+}
+.page.calendar .cal-strip-day {
+  position: relative; display: grid; place-items: center; align-content: start; gap: 0;
+  min-inline-size: 44px; block-size: 46px; padding: 3px 0 0; margin: 0;
+  border: 1px solid transparent; border-radius: var(--cw-shape-full);
+  background: transparent; color: var(--cw-on-surface-variant); cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color var(--cw-effect-fast), color var(--cw-effect-fast), transform var(--cw-spatial-fast), border-radius var(--cw-spatial);
+}
+.page.calendar .cal-strip-wd { font: var(--cw-type-label-small); line-height: 14px; }
+.page.calendar .cal-strip-dn { font: var(--cw-type-title-medium); line-height: 22px; font-variant-numeric: tabular-nums; color: var(--cw-on-surface); }
+.page.calendar .cal-strip-day:hover { background: var(--cw-surface-container-high); }
+.page.calendar .cal-strip-day[data-range="true"] { background: var(--cw-surface-container); border-radius: var(--cw-shape-md); }
+.page.calendar .cal-strip-day[aria-selected="true"] {
+  background: var(--cw-secondary-container); color: var(--cw-on-secondary-container);
+  border-color: currentColor; border-radius: var(--cw-shape-full);
+}
+.page.calendar .cal-strip-day[aria-selected="true"] .cal-strip-dn { color: var(--cw-on-secondary-container); }
+/* Today: Copper Ember dot under the number (shape + aria-current, never color alone),
+   with a few pixels of air below the digits: labels sit at the top, the dot at the bottom. */
+.page.calendar .cal-strip-day[aria-current="date"]::after {
+  content: ""; position: absolute; inset-block-end: 4px; inset-inline-start: 50%;
+  inline-size: 5px; block-size: 5px; margin-inline-start: -2.5px;
+  border-radius: var(--cw-shape-full); background: var(--cw-primary);
+}
+.page.calendar .cal-strip-day[aria-current="date"] .cal-strip-dn { font-weight: 700; }
+
+.page.calendar .cal-toolbar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: flex-start; }
+.page.calendar .cal-split-switch { min-block-size: 44px; color: var(--cw-on-surface); font: var(--cw-type-label-large); }
 .page.calendar .cal-view-sheet { display: grid; gap: 20px; }
 .page.calendar .cal-view-sheet .cw-segments { flex-wrap: nowrap; }
+.page.calendar .cal-span > button { white-space: nowrap; }
+
+@media (width < 600px) {
+  .page.calendar { gap: 4px; padding-block-start: 2px; padding-block-end: 0; }
+  .page.calendar .cal-top { gap: 2px; border-block-end: 1px solid var(--cw-outline-variant); padding-block-end: 4px; }
+  .page.calendar .cal-strip-days {
+    display: flex; flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain;
+    scroll-snap-type: x proximity; -webkit-overflow-scrolling: touch; touch-action: pan-x;
+    scrollbar-width: none;
+  }
+  .page.calendar .cal-strip-days::-webkit-scrollbar { display: none; }
+  .page.calendar .cal-strip-day { flex: 0 0 calc(100% / 7); min-inline-size: 44px; scroll-snap-align: start; }
+  .page.calendar .cal-grid[data-compact="true"] {
+    margin-inline: calc(-1 * var(--gutter, 16px));
+    border-radius: 0; border-inline: 0; border-block-start: 0;
+  }
+  .page.calendar .cal-head-row[data-single-split="true"] .cal-day-head { padding: 4px 2px; }
+}
+/* 320px: shrink only the strip's outer margins to 6px so 7 × 44px fit. */
+@media (width < 360px) {
+  .page.calendar .cal-strip { margin-inline: calc(6px - var(--gutter, 16px)); }
+}
 
 /* Grid fits the real space left in main; headers and hours stay sticky in their own scroller. */
 .page.calendar .cal-scroll {
@@ -389,14 +455,124 @@
   min-block-size: 360px;
   scroll-padding-inline-start: var(--gutter-w);
 }
-.page.calendar .cal-grid[data-compact="true"] .cal-scroll {
-  max-block-size: calc(100dvh - var(--cw-top-height, 64px) - var(--cw-nav-height, 80px) - var(--cw-dock-height, 0px) - 152px);
-  min-block-size: 280px;
-  scroll-snap-type: x proximity;
+.page.calendar .cal-grid[data-compact="true"] .cal-scroll { scroll-snap-type: x proximity; }
+
+/* Compact Agenda grid: the page fills exactly what main leaves between the top bar and the
+   navigation (dock and express bar included, whatever their height), so main never overflows
+   and never scrolls. The day header stays pinned under the top bar; only the timeline scrolls
+   vertically (.cal-scroll) and only the strip scrolls sideways (.cal-strip-days, pan-x).
+   A fixed calc() height used to overshoot by ~30px, letting main scroll the header away. */
+@media (width < 600px) {
+  .shell-main:has(.page.calendar:is([data-mode="week"], [data-mode="split"])) {
+    display: flex; flex-direction: column;
+    overflow: hidden; overscroll-behavior: none;
+    padding-block: 0; scroll-padding-block: 0;
+  }
+  .page.calendar:is([data-mode="week"], [data-mode="split"]) {
+    flex: 1 1 auto; min-block-size: 0; overflow: hidden;
+  }
+  .page.calendar:is([data-mode="week"], [data-mode="split"]) > .cal-top { flex: none; }
+  .page.calendar:is([data-mode="week"], [data-mode="split"]) > .cal-panel {
+    flex: 1 1 auto; min-block-size: 0; display: flex; flex-direction: column;
+  }
+  .page.calendar .cal-grid[data-compact="true"] { flex: 1 1 auto; min-block-size: 0; display: flex; flex-direction: column; }
+  .page.calendar .cal-grid[data-compact="true"] .cal-scroll {
+    flex: 1 1 auto; block-size: auto; max-block-size: none; min-block-size: 0;
+  }
 }
 .page.calendar .cal-grid[data-compact="true"] .cal-day-head { scroll-snap-align: start; padding-inline: 2px; }
 .page.calendar .cal-grid[data-compact="true"] .cal-hour { inset-inline-end: 4px; font-size: 0.625rem; }
 .page.calendar .cal-grid[data-compact="true"] .cal-dn { inline-size: 36px; block-size: 36px; font: var(--cw-type-title-medium); }
+
+/* Keyboard slot cursor: one tab stop, drawn only while it has focus. Pointers tap the lane itself. */
+.page.calendar .cal-cursor {
+  position: absolute;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-inline-size: 0;
+  padding: 0 6px;
+  overflow: hidden;
+  border: 2px solid var(--cw-primary);
+  border-radius: var(--cw-shape-sm);
+  background: var(--cw-primary-container);
+  color: var(--cw-on-primary-container);
+  font: var(--cw-type-label-small);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  /* Clear of the sticky day header and hour gutter when scrolled into view. */
+  scroll-margin: 88px 8px 24px 56px;
+}
+.page.calendar .cal-cursor:focus-visible { opacity: 1; outline: 3px solid var(--cw-focus); outline-offset: 1px; }
+
+/* Draft slot: a tap on empty space selects it, its edges resize in quarter hours, a second tap
+   opens the editor. Flat Copper Ember container with a crisp primary border; grips are 12px
+   dots on the borders with 44×28px hit areas that never scroll the timeline. */
+.page.calendar .cal-lane { -webkit-touch-callout: none; user-select: none; }
+.page.calendar .cal-draft {
+  position: absolute; inset-inline: 2px; z-index: 4; box-sizing: border-box;
+  border: 2px solid var(--cw-primary); border-radius: var(--cw-shape-sm);
+  background: var(--cw-primary-container); color: var(--cw-on-primary-container);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--cw-shadow) 18%, transparent);
+  transition: top var(--cw-spatial-fast), height var(--cw-spatial-fast);
+}
+.page.calendar .cal-draft-body {
+  position: absolute; inset: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 0;
+  min-inline-size: 0; padding: 4px 34px 4px 8px; overflow: hidden;
+  border: 0; border-radius: inherit; background: transparent; color: inherit;
+  text-align: start; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+}
+.page.calendar .cal-draft-body:focus-visible { outline: 3px solid var(--cw-focus); outline-offset: 2px; }
+.page.calendar .cal-draft-range {
+  max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: var(--cw-type-label-medium); font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.page.calendar .cal-draft-hint { max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--cw-type-label-small); }
+.page.calendar .cal-draft[data-short="true"] .cal-draft-body { justify-content: center; padding-block: 0; }
+.page.calendar .cal-draft[data-short="true"] .cal-draft-hint { display: none; }
+.page.calendar .cal-draft[data-tight="true"] .cal-draft-range { font: var(--cw-type-label-small); font-weight: 600; }
+.page.calendar .cal-draft-close {
+  position: absolute; inset-block-start: 2px; inset-inline-end: 2px; z-index: 2;
+  display: grid; place-items: center; inline-size: 28px; block-size: 28px; padding: 0;
+  border: 0; border-radius: var(--cw-shape-full); background: transparent; color: inherit; cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+/* 44px hit area around the 28px glyph. */
+.page.calendar .cal-draft-close::before { content: ""; position: absolute; inset: -8px; }
+.page.calendar .cal-draft-close:hover { background: color-mix(in srgb, var(--cw-on-primary-container) 10%, transparent); }
+.page.calendar .cal-draft-close:focus-visible { outline: 3px solid var(--cw-focus); outline-offset: 1px; }
+.page.calendar .cal-draft[data-short="true"] .cal-draft-close { inset-block-start: 50%; margin-block-start: -14px; }
+.page.calendar .cal-draft[data-tight="true"] .cal-draft-close { inline-size: 24px; block-size: 24px; margin-block-start: -12px; }
+.page.calendar .cal-draft-grip {
+  position: absolute; z-index: 3; display: grid; place-items: center;
+  inline-size: 44px; block-size: 28px; inset-inline-start: calc(50% - 22px);
+  cursor: ns-resize; touch-action: none; -webkit-tap-highlight-color: transparent;
+}
+.page.calendar .cal-draft-grip--top { inset-block-start: -15px; }
+.page.calendar .cal-draft-grip--bottom { inset-block-end: -15px; }
+/* Narrow lanes: the top grip moves to the start so it never sits on the dismiss button. */
+.page.calendar .cal-draft[data-narrow="true"] .cal-draft-grip--top { inset-inline-start: -4px; }
+.page.calendar .cal-draft-dot {
+  inline-size: 12px; block-size: 12px; border-radius: var(--cw-shape-full);
+  background: var(--cw-primary); box-shadow: 0 0 0 2px var(--cw-surface);
+}
+@media (prefers-reduced-motion: reduce) { .page.calendar .cal-draft { transition: none; } }
+
+/* An hour this day never had (clock change) while its neighbours did. */
+.page.calendar .cal-day-skip {
+  position: absolute;
+  inset-inline: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: var(--cw-surface-container-highest);
+  color: var(--cw-on-surface-variant);
+  font: var(--cw-type-label-small);
+  text-align: center;
+}
 
 /* Adaptive blocks: name and range when wide, glyph + start under 96px, glyph only under 48px. */
 .page.calendar .cal-block-name { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -454,8 +630,23 @@
 .page.journal .journal-tabs { align-self: flex-start; justify-self: start; }
 .page.journal .journal-tabs .count-badge { min-inline-size: 24px; }
 .page.journal .journal-search { display: flex; gap: 8px; align-items: stretch; max-inline-size: 720px; }
+.page.journal .journal-search[data-files="true"] { justify-content: flex-start; }
 .page.journal .journal-search .filter-search { flex: 1 1 auto !important; min-inline-size: 0; }
-.page.journal .journal-filters-btn { flex: none; }
+.page.journal .journal-filters-btn { flex: none; min-block-size: 48px; }
+/* Only active filters, each removable. */
+.page.journal .journal-active { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.page.journal .journal-active-chip { min-block-size: 44px; padding-inline: 12px 8px; gap: 6px; max-inline-size: 100%; }
+.page.journal .journal-active-label { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Notes: two-line excerpt until expanded. */
+.page.journal .journal-notes { display: grid; gap: 2px; min-inline-size: 0; }
+.page.journal .journal-notes[data-clamped="true"] .markdown {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
+}
+.page.journal .journal-notes[data-clamped="true"] .markdown :is(h1, h2, h3, h4, p, ul, ol, pre, blockquote) { display: inline; margin: 0; font: inherit; }
+.page.journal .journal-notes-toggle { justify-self: start; min-block-size: 44px; padding-inline: 4px 12px; margin-inline-start: -4px; }
+/* Compact attachment strip: one scrollable row of small previews. */
+.page.journal .journal-att .att-list { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; padding-block-end: 4px; scroll-snap-type: x proximity; }
+.page.journal .journal-att .att-item { flex: 0 0 auto; max-inline-size: 240px; scroll-snap-align: start; }
 .page.journal .journal-panel { display: grid; gap: 16px; min-inline-size: 0; }
 .page.journal .journal-more { justify-self: start; }
 
@@ -465,6 +656,12 @@
   margin-block-end: 12px;
   font: 600 1.5rem/2rem var(--cw-font-display);
   color: var(--cw-on-surface);
+}
+@media (width < 600px) {
+  .page.journal .journal-controls { gap: 8px; }
+  .page.journal .journal-panel { gap: 12px; }
+  .page.journal .journal-days { gap: 20px; }
+  .page.journal .journal-date { margin-block-end: 8px; font-size: 1.25rem; line-height: 1.75rem; }
 }
 .page.journal .journal-entries { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
 .page.journal .journal-entry {
@@ -534,7 +731,7 @@
   .page.journal .journal-entry-title { font: var(--cw-type-title-medium); }
   .page.journal .journal-edit { min-inline-size: 48px; justify-content: center; padding: 0; }
   .page.journal .journal-edit-label { display: none; }
-  .page.journal .journal-entry .att-item { flex-basis: 100%; }
+  .page.journal .journal-att .att-item { max-inline-size: 200px; }
 }
 
 /* Archivos: one row per file with a 56px preview, size and source entry. */
@@ -695,38 +892,102 @@
 .page.goals .goal-card .goal-actual { font: var(--cw-type-title-large); }
 .page.goals .goal-card .streaks { font: var(--cw-type-label-medium); gap: 12px; }
 
+/* List: one compact row per goal. Ring, pace, zone and streak live in the detail sheet. */
+.page.goals .goals-list { display: grid; gap: 8px; }
+.page.goals .goals-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-block-size: 48px; }
+.page.goals .goals-count { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; font: var(--cw-type-title-medium); }
+.page.goals .goals-count-met { font: var(--cw-type-body-medium); color: var(--cw-on-surface-variant); }
+.page.goals .goals-add { flex: none; }
+.page.goals .goal-rows {
+  list-style: none; margin: 0; padding: 0;
+  display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+}
+.page.goals .goal-row {
+  position: relative; display: grid; gap: 8px; inline-size: 100%; min-block-size: 96px;
+  padding: 14px 44px 14px 16px;
+  border: 1px solid transparent; border-radius: var(--cw-shape-lg);
+  background: var(--cw-surface-container-low); color: var(--cw-on-surface);
+  text-align: start; font: inherit; cursor: pointer;
+}
+.page.goals .goal-row:hover { background: var(--cw-surface-container); }
+.page.goals .goal-row-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-inline-size: 0; }
+.page.goals .goal-row-name { min-inline-size: 0; font: var(--cw-type-title-medium); overflow-wrap: anywhere; }
+.page.goals .goal-row-top .pacing-pill { flex: none; }
+.page.goals .goal-row-scope { font: var(--cw-type-body-small); color: var(--cw-on-surface-variant); overflow-wrap: anywhere; }
+.page.goals .goal-row-track { block-size: 8px; }
+.page.goals .goal-row-numbers { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; font: var(--cw-type-body-medium); }
+.page.goals .goal-row-actual { font: var(--cw-type-title-small); }
+.page.goals .goal-row-left { color: var(--cw-on-surface-variant); }
+.page.goals .goal-row-left[data-over="true"] { color: var(--cw-secondary); font-weight: 600; }
+.page.goals .goal-row-chevron { position: absolute; inset-inline-end: 12px; inset-block-start: 50%; margin-block-start: -10px; color: var(--cw-on-surface-variant); }
+
+@media (width < 600px) {
+  .page.goals .goal-row { gap: 6px; min-block-size: 88px; padding-block: 12px; }
+}
+
+/* Detail sheet: the hero stacks in one column whatever the window width. */
+.page.goals .goal-detail .goal-hero {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "ring" "head" "data" "pace";
+  justify-items: center;
+  gap: 16px;
+  padding: 0;
+  background: transparent;
+  text-align: center;
+}
+.page.goals .goal-detail .ring--xxl { inline-size: 176px; block-size: 176px; }
+.page.goals .goal-detail .goal-hero-head, .page.goals .goal-detail .goal-hero-data { justify-items: center; inline-size: 100%; }
+.page.goals .goal-detail .goal-hero-data { display: grid; justify-content: center; }
+.page.goals .goal-detail .goal-hero-pace {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 12px;
+  inline-size: 100%; padding: 12px 0 0; border: 0; border-block-start: 1px solid var(--cw-outline-variant); background: transparent;
+}
+.page.goals .goal-detail .goal-hero-pace > p { flex: 1 1 100%; order: 0; margin: 0; }
+.page.goals .goal-detail .goal-hero-edit { order: 1; margin: 4px 0 0; }
+
 /* ================================================================ Reports */
 
-/* Pinned filter summary instead of an open filter wall. */
-.page.reports .report-bar {
-  position: sticky;
-  inset-block-start: 0;
-  z-index: 6;
-  display: flex;
-  flex-wrap: wrap;
+/* The page scrolls whole inside .shell-main: nothing is pinned, so the data owns the screen. */
+/* Positioned so visually hidden text stays inside the scroller instead of stretching the shell. */
+.page.reports { position: relative; gap: 16px; }
+.page.reports > .report-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-inline-size: 0; }
+
+/* One 44px row: ‹ period › · Filtros · Exportar. */
+.page.reports > .report-bar { display: flex; align-items: center; gap: 8px; min-inline-size: 0; }
+.page.reports .report-stepper { display: flex; align-items: center; flex: none; }
+.page.reports .report-stepper > .icon-btn { inline-size: 44px; block-size: 44px; }
+.page.reports .report-pill {
+  display: inline-flex;
   align-items: center;
-  gap: 8px 12px;
-  padding: 8px 8px 8px 16px;
-  border-radius: var(--cw-shape-xl);
-  background: var(--cw-surface-container);
+  justify-content: center;
+  flex: none;
+  gap: 6px;
+  min-inline-size: 44px;
+  block-size: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--cw-outline-variant);
+  border-radius: var(--cw-shape-md);
+  background: transparent;
   color: var(--cw-on-surface);
-}
-.page.reports .report-summary {
-  flex: 1 1 22rem;
-  min-inline-size: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 16px;
-  margin: 0;
   font: var(--cw-type-label-large);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--cw-effect-fast), color var(--cw-effect-fast), border-radius var(--cw-spatial);
 }
-.page.reports .report-summary > div { min-inline-size: 0; }
-.page.reports .report-summary dd { display: inline-flex; align-items: center; gap: 6px; min-block-size: 24px; margin: 0; overflow-wrap: anywhere; }
-.page.reports .report-summary .cw-icon { color: var(--cw-on-surface-variant); }
-.page.reports .report-summary-dates { font: var(--cw-type-body-medium); color: var(--cw-on-surface-variant); white-space: nowrap; }
-.page.reports .report-bar-actions { display: flex; gap: 8px; flex: none; margin-inline-start: auto; }
+.page.reports .report-pill:hover { background: var(--cw-surface-container-high); }
+.page.reports .report-pill:active { border-radius: var(--cw-shape-sm); }
+.page.reports .report-pill:disabled { cursor: not-allowed; border-style: dashed; color: var(--cw-on-surface-variant); }
+.page.reports :is(.report-period-btn, .report-pill[data-active="true"], .report-filters-btn[aria-expanded="true"]) {
+  border-color: transparent;
+  background: var(--cw-secondary-container);
+  color: var(--cw-on-secondary-container);
+}
+.page.reports .report-period-btn { gap: 4px; padding-inline: 14px 6px; }
+.page.reports .report-range-label { font-variant-numeric: tabular-nums; }
+.page.reports .report-period-unit { font: var(--cw-type-label-medium); }
+.page.reports .report-bar-actions { display: flex; align-items: center; gap: 8px; flex: none; margin-inline-start: auto; }
 .page.reports .report-export { position: relative; }
-.page.reports .report-export-menu { position: absolute; inset-inline-end: 0; inset-block-start: calc(100% + 8px); z-index: 8; min-inline-size: 240px; }
+.page.reports .report-export-menu { inset-block-start: calc(100% + 8px); z-index: 8; min-inline-size: 240px; }
 .page.reports .report-export-menu > button {
   display: grid;
   grid-template-columns: 24px minmax(0, 1fr);
@@ -736,6 +997,7 @@
 }
 .page.reports .report-export-menu > button > .small { grid-column: 2; }
 
+/* Filters: inline drawer from 600px, bottom sheet below. */
 .page.reports .report-drawer {
   display: grid;
   gap: 16px;
@@ -746,81 +1008,198 @@
 }
 .page.reports .report-filter-panel { display: grid; gap: 20px; }
 .page.reports .report-filter-panel .filter-group { display: grid; gap: 8px; }
-.page.reports .report-focus-presets { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); max-inline-size: 480px; }
-.page.reports .report-focus-presets > button { padding-inline: 4px; font-variant-numeric: tabular-nums; }
 .page.reports .report-drawer-foot { display: flex; align-items: center; gap: 8px; padding-block-start: 12px; border-block-start: 1px solid var(--cw-outline-variant); }
 
-/* Compact: summary beside two actions (Filtros + icon export) keeps the pinned bar short. */
-@media (width < 600px) {
-  .page.reports .report-bar { flex-wrap: nowrap; align-items: center; padding: 6px 6px 6px 12px; border-radius: var(--cw-shape-lg-plus); }
-  .page.reports .report-summary { flex: 1 1 auto; gap: 0 10px; font: var(--cw-type-label-medium); }
-  .page.reports .report-summary dd { min-block-size: 20px; gap: 4px; }
-  .page.reports .report-summary .cw-icon { font-size: 16px !important; }
-  .page.reports .report-summary-dates { font: var(--cw-type-label-medium); color: var(--cw-on-surface-variant); }
-  .page.reports .report-bar-actions { gap: 4px; }
-  .page.reports .report-bar-actions .cw-button { padding-inline: 12px; }
-  .page.reports .report-export-btn[data-icon-only="true"] { inline-size: 48px; padding: 0; }
-  .page.reports .report-filter-panel .cw-segments:not(.report-focus-presets) { flex-wrap: wrap; }
-}
-
-/* KPIs: total full width + 2×2 on compact, five equal columns on wide screens. */
-.page.reports .kpis { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.page.reports .kpi--total { grid-column: 1 / -1; }
-.page.reports .kpi { display: grid; gap: 4px; align-content: start; min-inline-size: 0; }
-.page.reports .kpi-value { overflow-wrap: anywhere; }
-@media (width >= 1024px) {
-  .page.reports .kpis { grid-template-columns: repeat(5, minmax(0, 1fr)); }
-  .page.reports .kpi--total { grid-column: auto; }
-}
-@media (width < 600px) {
-  .page.reports .kpi { padding: 12px 14px; }
-  .page.reports .kpi-label { font: var(--cw-type-label-medium); }
-  .page.reports .kpi-value { font: var(--cw-type-headline-small); }
-}
-@media (width < 360px) {
-  .page.reports .kpis { grid-template-columns: minmax(0, 1fr); }
-}
-
-/* Breakdown: aligned grid rows, inset 8px tracks, no overflow. */
-.page.reports .breakdown { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
-.page.reports .breakdown > li { display: grid; gap: 4px; min-inline-size: 0; }
-.page.reports .breakdown-row {
+/* «Periodo» and «Exportar» sheets: one 56px row per choice. */
+.page.reports .report-period-panel { display: grid; gap: 16px; }
+.page.reports .report-period-list { display: grid; gap: 4px; }
+.page.reports .report-period-list > button {
   display: grid;
-  grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr) 24px;
   align-items: center;
-  gap: 10px;
+  min-block-size: 56px;
+  padding: 8px 16px;
+  border: 0;
+  border-radius: var(--cw-shape-lg);
+  background: transparent;
+  color: var(--cw-on-surface);
+  text-align: start;
+  cursor: pointer;
+  transition: background-color var(--cw-effect-fast);
+}
+.page.reports .report-period-list > button:hover { background: var(--cw-surface-container-highest); }
+.page.reports .report-period-list > button[aria-pressed="true"] { background: var(--cw-secondary-container); color: var(--cw-on-secondary-container); }
+.page.reports .report-period-list > button > .cw-icon { grid-column: 2; grid-row: 1 / span 2; }
+.page.reports .report-period-name { font: var(--cw-type-title-medium); }
+.page.reports .report-period-hint { grid-row: 2; font: var(--cw-type-body-medium); }
+.page.reports .report-period-list > button:not([aria-pressed="true"]) :is(.report-period-hint, .cw-icon) { color: var(--cw-on-surface-variant); }
+.page.reports .report-period-custom { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.page.reports .report-period-custom > :is(.field-error, .cw-button) { grid-column: 1 / -1; }
+.page.reports .report-period-tz { display: flex; align-items: center; gap: 8px; font: var(--cw-type-body-small); color: var(--cw-on-surface-variant); }
+
+/* Cards. */
+.page.reports .report-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 12px;
+  min-inline-size: 0;
+  padding: 20px;
+  border-radius: var(--cw-shape-lg-plus);
+  background: var(--cw-surface-container-low);
+}
+.page.reports .report-section-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font: var(--cw-type-title-medium); }
+.page.reports .report-section-title > .cw-icon { align-self: center; color: var(--cw-on-surface-variant); }
+.page.reports .report-section-hint { font: var(--cw-type-body-small); color: var(--cw-on-surface-variant); }
+.page.reports .report-figure { font: var(--cw-type-headline-small); }
+.page.reports .report-split { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); }
+.page.reports .report-focus-presets { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); max-inline-size: 400px; padding: 4px; }
+.page.reports .report-focus-presets > button { padding-inline: 4px; font-variant-numeric: tabular-nums; }
+
+/* Lead: total + bars, breakdown, activity, focus and plan in one column. From 1000px the
+   two groups become independent columns (activity holds no controls, so the focus order
+   matches what is seen in both). */
+.page.reports .report-lead { display: grid; grid-template-columns: minmax(0, 1fr); gap: inherit; min-inline-size: 0; }
+.page.reports .report-col { display: contents; }
+.page.reports .report-hero { order: 1; }
+.page.reports .report-group { order: 2; }
+.page.reports .report-activity { order: 3; }
+.page.reports .report-split { order: 4; }
+@media (width >= 1000px) {
+  .page.reports .report-lead { grid-template-columns: minmax(0, 1.6fr) minmax(340px, 1fr); align-items: start; }
+  .page.reports .report-col { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+}
+
+/* Hero: one reading, one line of context, the bars right under it. */
+.page.reports .report-hero { gap: 4px; }
+.page.reports .report-hero-label { font: var(--cw-type-title-small); color: var(--cw-on-surface-variant); }
+.page.reports .report-hero-total { font-size: 2.5rem; line-height: 3rem; letter-spacing: -0.02em; color: var(--cw-on-surface); }
+.page.reports .report-hero > .chart { margin-block-start: 12px; }
+.page.reports .report-hero > .legend { margin-block-start: 8px; }
+.page.reports .chart-col[data-pick="true"] { cursor: pointer; }
+.page.reports .report-facts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  font: var(--cw-type-body-small);
+  color: var(--cw-on-surface-variant);
+}
+.page.reports .report-facts > li { white-space: nowrap; }
+.page.reports .report-facts > li:not(:last-child)::after { content: "·"; margin-inline: 6px; }
+.page.reports .report-facts .cw-metric { font-weight: 650; color: var(--cw-on-surface); }
+
+/* «Agrupar por»: donut and one-line rows. */
+.page.reports .report-group-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.page.reports .report-group-head > .cw-segments { flex-wrap: nowrap; padding: 4px; }
+.page.reports .report-group-empty { padding-block: 24px; text-align: center; }
+.page.reports .report-group-note { text-align: center; }
+.page.reports .donut { position: relative; inline-size: 200px; max-inline-size: 100%; margin: 4px auto; }
+.page.reports .donut > svg { display: block; inline-size: 100%; block-size: auto; overflow: visible; }
+.page.reports .donut-slice { cursor: pointer; }
+.page.reports .donut-slice[data-gap="true"] { stroke: var(--cw-surface-container-low); stroke-width: 3px; stroke-linejoin: round; }
+.page.reports .donut-center {
+  position: absolute;
+  inset: 22%;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 2px;
+  text-align: center;
+  pointer-events: none;
+}
+.page.reports .donut-pct { font: var(--cw-type-headline-small); }
+.page.reports .donut-name {
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--cw-type-label-medium);
+  color: var(--cw-on-surface-variant);
+}
+
+.page.reports .breakdown { list-style: none; margin: 0 -8px; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.page.reports .breakdown > li { grid-template-columns: minmax(0, 1fr); min-inline-size: 0; }
+.page.reports .breakdown-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   inline-size: 100%;
   min-block-size: 48px;
   padding: 4px 8px;
   color: var(--cw-on-surface);
 }
-.page.reports .breakdown > li.breakdown-row--static {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px;
-  min-block-size: 48px;
-  padding: 4px 8px;
-}
-.page.reports .breakdown-value { text-align: end; white-space: nowrap; }
-.page.reports .breakdown-pct { min-inline-size: 5ch; text-align: end; white-space: nowrap; }
-.page.reports .breakdown-track {
-  display: block;
-  block-size: 6px;
-  margin-inline: 8px;
-  overflow: hidden;
-  border-radius: var(--cw-shape-full);
-  background: var(--cw-surface-container-highest);
-}
-.page.reports .breakdown-track > span { display: block; block-size: 100%; max-inline-size: 100%; border-radius: inherit; }
-.page.reports .breakdown-children { list-style: none; margin: 4px 8px 8px 40px; padding: 0; display: grid; gap: 10px; }
-.page.reports .breakdown-children li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; font: var(--cw-type-body-medium); }
-.page.reports .breakdown-child-name { min-inline-size: 0; overflow-wrap: anywhere; }
-.page.reports .breakdown-track--sm { grid-column: 1 / -1; block-size: 4px; margin-inline: 0; }
+.page.reports .breakdown-row[data-active="true"] { background: var(--cw-surface-container); }
+.page.reports .breakdown-row > * { flex: none; }
+.page.reports .breakdown-row > .cw-icon { color: var(--cw-on-surface-variant); }
+.page.reports .breakdown-key { inline-size: 4px; block-size: 20px; border-radius: var(--cw-shape-full); }
+.page.reports .breakdown-name { flex: 1 1 0; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start; }
+.page.reports :is(.breakdown-value, .breakdown-pct) { font-size: 0.875rem; text-align: end; }
+.page.reports .breakdown-pct { color: var(--cw-on-surface-variant); }
+.page.reports .breakdown-value { min-inline-size: 7ch; }
+.page.reports .breakdown-children { list-style: none; margin: 0 36px 8px 40px; padding: 0; }
+.page.reports .breakdown-children li { display: flex; align-items: center; gap: 12px; min-block-size: 32px; font: var(--cw-type-body-medium); color: var(--cw-on-surface-variant); }
 
-/* Heatmap: contained horizontal scroll, hint only while hours overflow. */
+/* Activity matrix: a column per week, square cells that shrink with the card. */
+.page.reports .activity { display: grid; gap: 12px; }
+.page.reports .activity-readout { font: var(--cw-type-body-medium); color: var(--cw-on-surface-variant); }
+.page.reports .activity-readout .cw-metric { margin-inline-start: 4px; font-weight: 650; color: var(--cw-on-surface); }
+.page.reports .activity-grid {
+  display: grid;
+  grid-template-columns: 28px repeat(var(--weeks), minmax(0, 24px));
+  gap: 3px;
+  align-items: center;
+  justify-content: start;
+}
+.page.reports .activity-grid .heat-cell { min-inline-size: 0; }
+.page.reports .activity-grid .heat-cell[data-shown="true"] { outline: 2px solid var(--cw-on-surface); outline-offset: -1px; }
+.page.reports :is(.activity-month, .activity-day) { font: var(--cw-type-label-small); color: var(--cw-on-surface-variant); white-space: nowrap; }
+.page.reports .activity-month { min-inline-size: 0; overflow: visible; min-block-size: 1rem; }
+
+@media (width >= 600px) {
+  .page.reports .activity-grid { grid-template-columns: 32px repeat(var(--weeks), minmax(0, 1fr)); gap: 4px; }
+  .page.reports .activity-grid .heat-cell { aspect-ratio: auto; block-size: 24px; }
+}
+
+/* Hour heatmap and «Evidencias»: collapsed by default at the bottom. */
+.page.reports details.report-section:not([open]) { gap: 0; }
+.page.reports details.report-section > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 48px;
+  margin: -8px;
+  padding: 4px 8px;
+  border-radius: var(--cw-shape-md);
+  cursor: pointer;
+  list-style: none;
+}
+.page.reports .report-heat > summary::-webkit-details-marker { display: none; }
+.page.reports .report-heat-title { font: var(--cw-type-title-medium); }
+.page.reports .report-heat-chevron { margin-inline-start: auto; transition: transform var(--cw-spatial); }
+.page.reports .report-heat[open] .report-heat-chevron { transform: rotate(180deg); }
+.page.reports details.report-section[open] > summary { margin-block-end: 0; }
 .page.reports .heat-hint { display: flex; align-items: center; gap: 6px; }
 .page.reports .heat-scroll { overscroll-behavior-x: contain; border-radius: var(--cw-shape-md); }
+
+@media (width < 600px) {
+  .page.reports { gap: 8px; }
+  .page.reports :is(.report-body, .report-split) { gap: 12px; }
+  /* Edge to edge; on narrower phones or larger text the row scrolls sideways on its own. */
+  .page.reports > .report-bar {
+    margin-inline: calc(-1 * var(--gutter, 16px));
+    padding-inline: 4px var(--gutter, 16px);
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+  .page.reports > .report-bar::-webkit-scrollbar { display: none; }
+  .page.reports .report-pill { padding-inline: 12px; }
+  .page.reports .report-period-btn { padding-inline: 12px 4px; }
+  .page.reports .report-export-btn { inline-size: 44px; padding: 0; }
+  .page.reports .report-section { padding: 16px; }
+}
 
 /* ================================================================ Catalog */
 
@@ -875,9 +1254,9 @@
   .page.journal :is(.journal-entry, .file-row),
   .page.journal :is(.journal-planned-pill, .journal-upcoming-row),
   .page.goals .goal-hero,
-  .page.reports :is(.report-bar, .report-drawer, .breakdown-track),
+  .page.reports :is(.report-drawer, .report-section, .report-pill),
   .page.catalog .cat-row { border: 1px solid CanvasText; }
-  .page.reports .breakdown-track > span { forced-color-adjust: none; }
+  .page.reports :is(.breakdown-key, .donut-slice) { forced-color-adjust: none; }
   .page.journal :is(.journal-entry[data-kind="planned"], .journal-upcoming-row) { border-style: dashed; border-inline-start-width: 6px; }
 }
 @media (prefers-reduced-motion: reduce) {

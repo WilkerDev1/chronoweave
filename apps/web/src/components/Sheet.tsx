@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { haptic } from '../lib/haptics'
 import { Icon } from './Icon'
 
 interface Props {
@@ -10,10 +11,31 @@ interface Props {
   wide?: boolean
   className?: string
   labelledBy?: string
+  /**
+   * Content draws its own first row (e.g. the Express composer: × · field · Iniciar).
+   * The title stays as the dialog's accessible name but is visually hidden, and the
+   * header's × is omitted.
+   */
+  hideHead?: boolean
 }
 
 /** Fraction of the sheet's height a downward drag must travel to dismiss it. */
 const DISMISS_FRACTION = 0.25
+/** Upward travel (px) that settles a sheet on its expanded detent. */
+const EXPAND_PX = 64
+/** Release speed (px/ms) that counts as a fling regardless of distance. */
+const FLING = 0.8
+
+const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+
+/**
+ * Content may consume a back request (Escape / Android back / backdrop) before the
+ * sheet treats it as a dismissal, e.g. to close an open suggestion list first.
+ * Returns true when something inside cancelled `cw-sheet-back`.
+ */
+function consumedByContent(d: HTMLDialogElement): boolean {
+  return !d.dispatchEvent(new Event('cw-sheet-back', { cancelable: true }))
+}
 
 /** Whether the sheet holds an unsaved draft. Declared state wins over the input heuristic. */
 function isDirty(d: HTMLDialogElement): boolean {
@@ -38,14 +60,24 @@ function dismissable(d: HTMLDialogElement): boolean {
  * A dirty sheet stays open and shows a guard with “Seguir editando” and “Descartar”.
  * The × button and the forms' own Cancelar remain explicit discards.
  * Content may also veto by cancelling the `cw-sheet-dismiss` event; `cw-sheet-discard`
- * fires on the dialog right before a guarded discard closes it.
+ * fires on the dialog right before a guarded discard closes it. Before any of that,
+ * `cw-sheet-back` (cancelable) lets content consume a back request silently, e.g. an
+ * open suggestion list closes first and the sheet stays.
+ *
+ * Content asks to leave with `cw-sheet-request-close` (same guard); `cw-sheet-keep` tells
+ * it that the person chose «Seguir editando».
+ *
+ * The handle drags 1:1: down toward dismissal, up toward an expanded detent (the
+ * sheet's max height). Release settles from the visible position, honouring flings;
+ * reaching a detent plays `haptic.light()`. Reduced motion snaps instantly.
  */
-export function Sheet({ open, onClose, title, children, footer, wide, className, labelledBy }: Props) {
+export function Sheet({ open, onClose, title, children, footer, wide, className, labelledBy, hideHead }: Props) {
   const ref = useRef<HTMLDialogElement>(null)
   const opener = useRef<Element | null>(null)
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
-  const drag = useRef<{ id: number; startY: number; dy: number; height: number } | null>(null)
+  const drag = useRef<{ id: number; startY: number; dy: number; height: number; max: number; lastY: number; lastT: number; v: number } | null>(null)
+  const requestDismissRef = useRef<() => void>(() => undefined)
   const headingId = useId()
   const [guard, setGuard] = useState(false)
 
@@ -55,8 +87,10 @@ export function Sheet({ open, onClose, title, children, footer, wide, className,
     if (open && !d.open) {
       opener.current = document.activeElement
       delete d.dataset.edited
+      delete d.dataset.expanded
       setGuard(false)
       d.style.removeProperty('transform')
+      d.style.removeProperty('min-block-size')
       try {
         d.showModal()
       } catch {
@@ -90,21 +124,34 @@ export function Sheet({ open, onClose, title, children, footer, wide, className,
       if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return
       // Only the innermost sheet that holds focus answers (a picker sheet may be nested in DOM).
       if (!d.open || (e.target as Element | null)?.closest?.('dialog') !== d) return
+      if (consumedByContent(d)) {
+        e.preventDefault()
+        return
+      }
       if (dismissable(d)) return
       e.preventDefault()
       setGuard(true)
     }
     const onCancel = (e: Event) => {
+      if (consumedByContent(d)) {
+        if (e.cancelable) e.preventDefault()
+        return
+      }
       if (dismissable(d)) return
       setGuard(true)
       // An uncancelable request (repeated back gesture) closes regardless; the guard was shown.
       if (e.cancelable) e.preventDefault()
     }
+    // Content that wants to leave (a link to another screen) asks here: a clean sheet
+    // closes, a dirty one shows the guard first.
+    const onRequest = () => requestDismissRef.current()
+    d.addEventListener('cw-sheet-request-close', onRequest)
     d.addEventListener('close', handleClose)
     d.addEventListener('input', markEdited)
     document.addEventListener('keydown', onKey)
     d.addEventListener('cancel', onCancel)
     return () => {
+      d.removeEventListener('cw-sheet-request-close', onRequest)
       d.removeEventListener('close', handleClose)
       d.removeEventListener('input', markEdited)
       document.removeEventListener('keydown', onKey)
@@ -133,9 +180,13 @@ export function Sheet({ open, onClose, title, children, footer, wide, className,
     }
   }, [open])
 
+  /** Settle on the current detent from wherever the finger left it (CSS eases from the visible value). */
   const settle = (d: HTMLDialogElement) => {
+    if (reducedMotion()) d.setAttribute('data-snap', 'instant')
     d.removeAttribute('data-dragging')
     d.style.removeProperty('transform')
+    d.style.removeProperty('min-block-size')
+    if (reducedMotion()) requestAnimationFrame(() => d.removeAttribute('data-snap'))
   }
 
   /** Explicit discard from the guard: let forms drop persisted drafts, then close. */
@@ -151,15 +202,20 @@ export function Sheet({ open, onClose, title, children, footer, wide, className,
   const requestDismiss = () => {
     const d = ref.current
     if (!d) return
+    if (consumedByContent(d)) return
     if (dismissable(d)) d.close()
     else setGuard(true)
   }
+  requestDismissRef.current = requestDismiss
 
   const onHandleDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     const d = ref.current
     if (!d || (e.pointerType === 'mouse' && e.button !== 0)) return
     e.currentTarget.setPointerCapture(e.pointerId)
-    drag.current = { id: e.pointerId, startY: e.clientY, dy: 0, height: d.getBoundingClientRect().height }
+    const height = d.getBoundingClientRect().height
+    // The expanded detent is the sheet's own max-block-size (90 % of the visual viewport).
+    const max = parseFloat(getComputedStyle(d).maxBlockSize) || height
+    drag.current = { id: e.pointerId, startY: e.clientY, dy: 0, height, max, lastY: e.clientY, lastT: e.timeStamp, v: 0 }
     d.setAttribute('data-dragging', 'true')
   }
 
@@ -167,8 +223,20 @@ export function Sheet({ open, onClose, title, children, footer, wide, className,
     const d = ref.current
     const g = drag.current
     if (!d || !g || g.id !== e.pointerId) return
-    g.dy = Math.max(0, e.clientY - g.startY)
-    d.style.transform = `translateY(${g.dy}px)`
+    const dt = e.timeStamp - g.lastT
+    if (dt > 0) g.v = (e.clientY - g.lastY) / dt
+    g.lastY = e.clientY
+    g.lastT = e.timeStamp
+    g.dy = e.clientY - g.startY
+    if (g.dy >= 0) {
+      // 1:1 under the finger toward dismissal.
+      d.style.removeProperty('min-block-size')
+      d.style.transform = `translateY(${g.dy}px)`
+    } else {
+      // Upward: grow 1:1 until the expanded detent, then stop (no overscroll bounce).
+      d.style.removeProperty('transform')
+      d.style.minBlockSize = `${Math.min(g.max, g.height - g.dy)}px`
+    }
   }
 
   const onHandleUp = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -177,10 +245,26 @@ export function Sheet({ open, onClose, title, children, footer, wide, className,
     if (!d || !g || g.id !== e.pointerId) return
     drag.current = null
     if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId)
-    const far = g.dy >= g.height * DISMISS_FRACTION
+    const expanded = d.dataset.expanded === 'true'
+    const flingDown = g.v > FLING && g.dy > 16
+    const flingUp = g.v < -FLING && g.dy < -16
+    // Expanded sheets first fall back to their resting detent.
+    if (expanded && (g.dy >= EXPAND_PX || flingDown)) {
+      delete d.dataset.expanded
+      settle(d)
+      haptic.light()
+      return
+    }
+    const far = g.dy >= g.height * DISMISS_FRACTION || flingDown
     if (far && dismissable(d)) {
       d.removeAttribute('data-dragging')
       d.close()
+      return
+    }
+    if (!expanded && (g.dy <= -EXPAND_PX || flingUp) && g.max > g.height + 8) {
+      d.dataset.expanded = 'true'
+      settle(d)
+      haptic.light()
       return
     }
     settle(d)
@@ -215,18 +299,24 @@ export function Sheet({ open, onClose, title, children, footer, wide, className,
           >
             <span className="sheet-handle-bar" />
           </div>
-          <header className="sheet-head">
-            <h2 id={headingId}>{title}</h2>
-            <button type="button" className="icon-btn" onClick={() => ref.current?.close()} aria-label="Cerrar">
-              <Icon name="close" />
-            </button>
-          </header>
+          {hideHead ? (
+            <h2 id={headingId} className="sr-only">
+              {title}
+            </h2>
+          ) : (
+            <header className="sheet-head">
+              <h2 id={headingId}>{title}</h2>
+              <button type="button" className="icon-btn" onClick={() => ref.current?.close()} aria-label="Cerrar">
+                <Icon name="close" />
+              </button>
+            </header>
+          )}
           {guard && (
             <div className="sheet-guard" role="alert">
               <Icon name="edit_note" size={18} />
               <span className="sheet-guard-text">Tienes cambios sin guardar.</span>
               <span className="sheet-guard-actions">
-                <button type="button" className="text-btn" onClick={() => setGuard(false)}>
+                <button type="button" className="text-btn" onClick={() => (setGuard(false), ref.current?.dispatchEvent(new Event('cw-sheet-keep')))}>
                   Seguir editando
                 </button>
                 <button type="button" className="text-btn text-btn--danger" onClick={discard}>

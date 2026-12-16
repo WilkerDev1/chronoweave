@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { api } from '../../lib/api'
 import { endSessionLocally } from '../../lib/store'
+import { refreshWatch } from '../../lib/watch'
 import { relativeTime } from '../../lib/time'
 import type { AccountSession } from '../../lib/types'
 import { Icon } from '../../components/Icon'
@@ -101,6 +102,7 @@ export function SessionsTab({ offline, version, announce, onForbidden }: Props) 
       setTarget(null)
       announce(`Sesión cerrada en ${sessionName(t)}`)
       focusAfter(index)
+      if (t.device_kind === 'wear') void refreshWatch(true)
     } catch (e) {
       if (!isCurrent(s)) return
       setSheetError(accountFailure(e, 'No se pudo cerrar la sesión.'))
@@ -122,6 +124,7 @@ export function SessionsTab({ offline, version, announce, onForbidden }: Props) 
       announce(n === 1 ? 'Se cerró 1 sesión en otro dispositivo' : `Se cerraron ${n} sesiones en otros dispositivos`)
       requestAnimationFrame(() => summaryRef.current?.focus())
       void reload()
+      void refreshWatch(true)
     } catch (e) {
       if (!isCurrent(s)) return
       setSheetError(accountFailure(e, 'No se pudieron cerrar las otras sesiones.'))
@@ -283,6 +286,7 @@ export function SessionsTab({ offline, version, announce, onForbidden }: Props) 
         onClose={() => {
           setWearOpen(false)
           void reload()
+          void refreshWatch(true)
         }}
       />
     </div>

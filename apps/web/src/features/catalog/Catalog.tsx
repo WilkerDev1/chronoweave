@@ -1,15 +1,20 @@
 import { useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { SWATCH_GLYPHS, SWATCH_LABELS, seriesOrder, swatchHex, swatchKey, swatchVar, type ProjectColor } from '../../lib/colors'
 import { useLookup } from '../../lib/lookup'
+import { haptic } from '../../lib/haptics'
 import { deleteCatalogItem, saveCatalogItem, showSnack, useApp, type CatalogKind } from '../../lib/store'
 import type { Client, Project, QuickActivity, Tag, Task } from '../../lib/types'
 import { AssignPicker, type Assignment } from '../../components/AssignPicker'
 import { EmptyState } from '../../components/EmptyState'
 import { Icon } from '../../components/Icon'
 import { ProjectMark } from '../../components/ProjectMark'
+import { ActivityMark, activityMarkKind } from '../../components/ActivityMark'
+import { EmojiPicker } from '../../components/EmojiPicker'
 import { Sheet } from '../../components/Sheet'
 import { dirtyAttr } from '../../components/dirty'
 import { useCompact } from '../deck/useMedia'
+
+const tagIcon = (t: Client | Tag): string | null => ('icon' in t && t.icon?.trim()) || null
 
 type Tab = 'projects' | 'tasks' | 'clients' | 'tags' | 'quick_activities'
 const TABS: Array<{ id: Tab; label: string; icon: string; add: string }> = [
@@ -257,7 +262,13 @@ function ProjectsTab({ creating, onCreated }: TabProps) {
             return (
               <li key={p.id} className="cat-row" data-archived={p.archived ? 'true' : undefined}>
                 <span className="cat-symbol">
-                  <ProjectMark swatch={swatchKey(p.color)} />
+                  <EmojiPicker
+                    value={p.icon}
+                    color={p.color}
+                    label={`Distintivo de ${p.name}`}
+                    onChange={(icon) => void saveCatalogItem<Project>('projects', p.id, { icon })}
+                    placeholder={<ProjectMark swatch={swatchKey(p.color)} />}
+                  />
                 </span>
                 <span className="cat-main">
                   <span className="cat-name">{p.name}</span>
@@ -308,6 +319,7 @@ function ProjectForm({ editing, onClose, clients }: { editing: Project | 'new' |
   const [name, setName] = useState('')
   const [color, setColor] = useState<ProjectColor>('copper')
   const [clientId, setClientId] = useState('')
+  const [icon, setIcon] = useState<string | null>(null)
   const [pinned, setPinned] = useState(false)
   const [archived, setArchived] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -316,21 +328,23 @@ function ProjectForm({ editing, onClose, clients }: { editing: Project | 'new' |
     setName(p?.name ?? '')
     setColor(p ? swatchKey(p.color) : 'copper')
     setClientId(p?.client_id ?? '')
+    setIcon(p?.icon ?? null)
     setPinned(p?.pinned ?? false)
     setArchived(p?.archived ?? false)
     setConfirmDelete(false)
   }, [editing, p])
 
   const initial = useMemo(
-    () => ({ name: p?.name ?? '', color: p ? swatchKey(p.color) : 'copper', clientId: p?.client_id ?? '', pinned: p?.pinned ?? false, archived: p?.archived ?? false }),
+    () => ({ name: p?.name ?? '', color: p ? swatchKey(p.color) : 'copper', clientId: p?.client_id ?? '', icon: p?.icon ?? null, pinned: p?.pinned ?? false, archived: p?.archived ?? false }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [editing, p],
   )
-  const dirty = dirtyAttr({ name, color, clientId, pinned, archived }, initial)
+  const dirty = dirtyAttr({ name, color, clientId, icon, pinned, archived }, initial)
 
   const save = async () => {
     if (!name.trim()) return
-    await saveCatalogItem<Project>('projects', p?.id ?? null, { name: name.trim(), color: swatchHex(color), client_id: clientId || null, pinned, archived })
+    // Unchanged legacy keys are kept as they are; null removes the mark.
+    await saveCatalogItem<Project>('projects', p?.id ?? null, { name: name.trim(), color: swatchHex(color), client_id: clientId || null, icon, pinned, archived })
     onClose()
   }
 
@@ -366,10 +380,15 @@ function ProjectForm({ editing, onClose, clients }: { editing: Project | 'new' |
       }
     >
       <form className="form-stack" data-dirty={dirty} onSubmit={(e) => (e.preventDefault(), void save())}>
-        <label className="field">
-          <span className="field-label">Nombre</span>
-          <input className="input" value={name} onChange={(e) => setName(e.target.value)} required autoFocus />
-        </label>
+        <div className="field">
+          <label className="field-label" htmlFor="project-form-name">
+            Nombre
+          </label>
+          <div className="name-with-mark">
+            <EmojiPicker value={icon} color={swatchHex(color)} label="Distintivo del proyecto" onChange={setIcon} />
+            <input id="project-form-name" className="input" value={name} onChange={(e) => setName(e.target.value)} required autoFocus />
+          </div>
+        </div>
         <div className="field">
           <span className="field-label">Color</span>
           <SwatchPicker value={color} onChange={setColor} />
@@ -525,7 +544,11 @@ function SimpleTab({ kind, noun, icon, creating, onCreated }: { kind: Extract<Ca
   const items = [...(catalog[kind] as Array<Client | Tag>)].sort((a, b) => a.name.localeCompare(b.name, 'es'))
   const [editing, setEditing] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
+  const [newIcon, setNewIcon] = useState<string | null>(null)
   const isClient = kind === 'clients'
+  useEffect(() => {
+    if (creating) setNewIcon(null)
+  }, [creating])
   return (
     <>
       {items.length === 0 ? (
@@ -535,7 +558,17 @@ function SimpleTab({ kind, noun, icon, creating, onCreated }: { kind: Extract<Ca
           {items.map((it) => (
             <li key={it.id} className="cat-row" data-archived={it.archived ? 'true' : undefined}>
               <span className="cat-symbol">
-                <Icon name={icon} size={20} />
+                {isClient ? (
+                  <Icon name={icon} size={20} />
+                ) : (
+                  <EmojiPicker
+                    value={tagIcon(it)}
+                    color={(it as Tag).color}
+                    label={`Distintivo de ${it.name}`}
+                    onChange={(next) => void saveCatalogItem<Tag>('tags', it.id, { icon: next })}
+                    placeholder={<Icon name={icon} size={20} />}
+                  />
+                )}
               </span>
               {editing === it.id ? (
                 <form
@@ -590,8 +623,15 @@ function SimpleTab({ kind, noun, icon, creating, onCreated }: { kind: Extract<Ca
         title={isClient ? 'Nuevo cliente' : 'Nueva etiqueta'}
         label={isClient ? 'Empresa o persona' : `Nombre de la ${noun}`}
         onClose={onCreated}
-        onSave={(name) => void saveCatalogItem<Client | Tag>(kind, null, { name })}
-      />
+        onSave={(name) => void (isClient ? saveCatalogItem<Client>(kind, null, { name }) : saveCatalogItem<Tag>('tags', null, { name, icon: newIcon }))}
+      >
+        {!isClient && (
+          <div className="field">
+            <span className="field-label">Distintivo (opcional)</span>
+            <EmojiPicker value={newIcon} label="Distintivo de la etiqueta" onChange={setNewIcon} />
+          </div>
+        )}
+      </NameSheet>
     </>
   )
 }
@@ -599,6 +639,20 @@ function SimpleTab({ kind, noun, icon, creating, onCreated }: { kind: Extract<Ca
 // ---------------------------------------------------------------------------
 
 const ICON_CHOICES = ['bolt', 'code', 'edit_note', 'menu_book', 'call', 'groups', 'fitness_center', 'school', 'brush', 'mail', 'coffee', 'self_improvement']
+const ICON_LABELS: Record<string, string> = {
+  bolt: 'Rayo',
+  code: 'Código',
+  edit_note: 'Notas',
+  menu_book: 'Libro',
+  call: 'Llamada',
+  groups: 'Reunión',
+  fitness_center: 'Ejercicio',
+  school: 'Estudio',
+  brush: 'Pincel',
+  mail: 'Correo',
+  coffee: 'Café',
+  self_improvement: 'Meditación',
+}
 
 function QuickTab({ creating, onCreated }: TabProps) {
   const { catalog } = useApp()
@@ -614,7 +668,13 @@ function QuickTab({ creating, onCreated }: TabProps) {
           {list.map((a) => (
             <li key={a.id} className="cat-row" data-archived={a.archived ? 'true' : undefined}>
               <span className="cat-symbol" style={{ color: swatchVar(swatchKey(a.color)) }}>
-                <Icon name={a.icon || 'bolt'} filled />
+                <EmojiPicker
+                  value={a.icon || 'bolt'}
+                  color={a.color}
+                  size={22}
+                  label={`Distintivo de ${a.name}`}
+                  onChange={(next) => void saveCatalogItem<QuickActivity>('quick_activities', a.id, { icon: next })}
+                />
               </span>
               <span className="cat-main">
                 <span className="cat-name">{a.name}</span>
@@ -658,7 +718,7 @@ function QuickForm({ editing, onClose }: { editing: QuickActivity | 'new' | null
   const [description, setDescription] = useState('')
   const [assign, setAssign] = useState<Assignment>({ project_id: null, task_id: null, tag_ids: [] })
   const [color, setColor] = useState<ProjectColor>('copper')
-  const [icon, setIcon] = useState('bolt')
+  const [icon, setIcon] = useState<string | null>('bolt')
   const [wear, setWear] = useState(false)
   const [order, setOrder] = useState(0)
   useEffect(() => {
@@ -679,7 +739,7 @@ function QuickForm({ editing, onClose }: { editing: QuickActivity | 'new' | null
       description: description.trim(),
       ...assign,
       color: swatchHex(color),
-      icon: icon.trim() || null,
+      icon: icon?.trim() || null,
       pinned_to_wear: wear,
       sort_order: order,
     })
@@ -744,11 +804,29 @@ function QuickForm({ editing, onClose }: { editing: QuickActivity | 'new' | null
         </div>
         <div className="field">
           <span className="field-label" id="qa-icon">
-            Icono
+            Distintivo
           </span>
+          <div className="qa-mark-row">
+            <EmojiPicker value={activityMarkKind(icon) === 'emoji' ? icon : null} color={swatchHex(color)} label="Emoji de la actividad" onChange={(v) => setIcon(v ?? 'bolt')} />
+            <span className="qa-mark-preview" aria-hidden="true">
+              <ActivityMark icon={icon} color={swatchHex(color)} size={20} />
+            </span>
+            <span className="muted small">Un emoji o uno de estos iconos</span>
+          </div>
           <div className="icon-choices" role="radiogroup" aria-labelledby="qa-icon">
             {ICON_CHOICES.map((i) => (
-              <button key={i} type="button" role="radio" aria-checked={icon === i} className="icon-choice" onClick={() => setIcon(i)} aria-label={i}>
+              <button
+                key={i}
+                type="button"
+                role="radio"
+                aria-checked={icon === i}
+                className="icon-choice"
+                onClick={() => {
+                  haptic.light()
+                  setIcon(i)
+                }}
+                aria-label={ICON_LABELS[i] ?? i}
+              >
                 <Icon name={i} filled={icon === i} />
               </button>
             ))}

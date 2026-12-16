@@ -51,8 +51,10 @@
 .page.account .account-card-title--flat { margin: 0; }
 .page.account .account-lede { margin-block-end: 12px; max-inline-size: 68ch; font: var(--cw-type-body-medium); }
 .page.account .account-field .input--lg { font: var(--cw-type-body-large); }
-.page.account .account-field .input-with-action { gap: 8px; }
+.page.account .account-field .input-with-action:not(:has(> .input + .icon-btn)) { gap: 8px; }
 .page.account .account-field .input-with-action > .input { flex: 1 1 auto; min-inline-size: 0; }
+/* Password fields share the e-mail field's outer box and width: see .input-with-action in app.css. */
+.page.account .account-field .input-with-action:has(> .input + .icon-btn) > .icon-btn { inline-size: 48px; block-size: auto; }
 .page.account .account-field .input-with-action > .cw-button { flex: none; white-space: nowrap; overflow-wrap: normal; }
 .page.account .account-field .input-with-action > .icon-btn,
 .page.account .account-icon-action { flex: none; inline-size: 48px; block-size: 48px; }

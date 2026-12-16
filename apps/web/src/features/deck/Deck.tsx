@@ -1,23 +1,29 @@
-import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import '../../styles/views.css'
+import '../../styles/express.css'
+import { haptic } from '../../lib/haptics'
+import { storage } from '../../lib/storage'
 import { api } from '../../lib/api'
 import { useLookup, type Lookup } from '../../lib/lookup'
+import { startTimerGuarded } from '../../lib/singleTimer'
 import { createEntry, entriesBetween, loadEntries, pauseTimer, resumeTimer, startTimer, stopTimer, useApp, useNow } from '../../lib/store'
 import { elapsedMs, segmentIntervals, unionMs } from '../../lib/timer'
 import { endOfDay, fmtClock, fmtDuration, fmtTime, fromLocalInput, startOfDay, todayKey, toLocalInput } from '../../lib/time'
-import type { QuickActivity, TimeEntry } from '../../lib/types'
+import type { Goal, GoalProgress, QuickActivity, TimeEntry } from '../../lib/types'
 import { swatchKey, swatchVar } from '../../lib/colors'
 import { AssignPicker, type Assignment } from '../../components/AssignPicker'
 import { openEditor } from '../../components/EntryEditor'
-import { EmptyState } from '../../components/EmptyState'
 import { Icon } from '../../components/Icon'
+import { ActivityMark, markFor } from '../../components/ActivityMark'
 import { ProjectLabel } from '../../components/ProjectMark'
-import { Sheet } from '../../components/Sheet'
 import { dirtyAttr } from '../../components/dirty'
+import { onTablistKey } from '../../components/tabs'
 import { TimeRangeField } from '../../components/dials/TimeRangeField'
 import { validateRange } from '../../components/dials/dialMath'
 import { clearFocusIntention, FOCUS_PRESETS, focusRemaining, setFocusIntention, useFocusIntentions, type FocusIntention } from './focus'
 import { useCompact } from './useMedia'
+import { openActiveTimer, selectTimer } from './ActiveTimerSheet'
+import { PomodoroPanel } from './Pomodoro'
 
 export function focusTimerRow(id: string, delay = 0) {
   const run = () =>
@@ -88,7 +94,101 @@ function useQuickDraft(tz: string): QuickDraft {
 
 // ---------------------------------------------------------------------------
 
-export function Deck({ onManage }: { onManage: () => void }) {
+export type DeckTab = 'list' | 'pomodoro'
+const TABS: readonly DeckTab[] = ['list', 'pomodoro']
+const TAB_LABEL: Record<DeckTab, string> = { list: 'Lista', pomodoro: 'Pomodoro' }
+
+/** The sub-tab shown last (persisted); the shell reads it to place the Express bar. */
+export const storedDeckTab = (): DeckTab => (storage.getUi<string>('deck.tab', 'list') === 'pomodoro' ? 'pomodoro' : 'list')
+
+/**
+ * Timers: «Lista | Pomodoro». On phones the Express bar (App) owns starting; the
+ * list stays light: pinned summary and one compact row per active timer, then
+ * Metas (n/m), Favoritos and Hoy, omitting empty groups. Wider windows keep the
+ * inline quick-start form.
+ */
+export function Deck({ onManage, onGoals, onTab }: { onManage: () => void; onGoals?: () => void; onTab?: (tab: DeckTab) => void }) {
+  const [tab, setTabState] = useState<DeckTab>(storedDeckTab)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const scrolls = useRef<Record<DeckTab, number>>({ list: 0, pomodoro: 0 })
+  const restore = useRef(false)
+  const uid = 'deck-tab'
+
+  // Before paint, so the Express bar never flashes under the Pomodoro tab.
+  useLayoutEffect(() => onTab?.(tab), [tab, onTab])
+
+  const setTab = (next: DeckTab) => {
+    if (next === tab) return
+    // Remember where each tab was scrolled; restore it on return.
+    const main = rootRef.current?.closest<HTMLElement>('.shell-main')
+    if (main) scrolls.current[tab] = main.scrollTop
+    restore.current = true
+    setTabState(next)
+    storage.setUi('deck.tab', next === 'list' ? null : next)
+    haptic.light()
+  }
+
+  // «+N» in the Express bar asks for every active timer: switch back to Lista.
+  useEffect(() => {
+    const onShow = () => setTab('list')
+    // The command palette's «Pomodoro» / «Iniciar Pomodoro».
+    const onPomodoro = () => setTab('pomodoro')
+    window.addEventListener('cw-deck-show-list', onShow)
+    window.addEventListener('cw-deck-show-pomodoro', onPomodoro)
+    return () => {
+      window.removeEventListener('cw-deck-show-list', onShow)
+      window.removeEventListener('cw-deck-show-pomodoro', onPomodoro)
+    }
+  })
+
+  useLayoutEffect(() => {
+    if (!restore.current) return
+    restore.current = false
+    const main = rootRef.current?.closest<HTMLElement>('.shell-main')
+    if (main) main.scrollTop = scrolls.current[tab]
+  }, [tab])
+
+  return (
+    <div ref={rootRef} className="page deck cw-deck" data-tab={tab}>
+      <header className="page-head deck-head">
+        <div>
+          <h1 className="page-title">Temporizadores</h1>
+        </div>
+      </header>
+
+      <div
+        className="cw-deck-tabs"
+        role="tablist"
+        aria-label="Modo de Timers"
+        style={{ ['--tab-index' as string]: TABS.indexOf(tab) }}
+        onKeyDown={(e) => onTablistKey(e, TABS, tab, setTab)}
+      >
+        <span className="cw-deck-tabs__indicator" aria-hidden="true" />
+        {TABS.map((t) => (
+          <button
+            key={t}
+            type="button"
+            role="tab"
+            id={`${uid}-${t}`}
+            aria-selected={tab === t}
+            aria-controls={`${uid}-panel-${t}`}
+            tabIndex={tab === t ? 0 : -1}
+            onClick={() => setTab(t)}
+          >
+            <Icon name={t === 'list' ? 'view_agenda' : 'avg_pace'} size={20} filled={tab === t} />
+            {TAB_LABEL[t]}
+          </button>
+        ))}
+      </div>
+
+      <div role="tabpanel" id={`${uid}-panel-${tab}`} aria-labelledby={`${uid}-${tab}`} className="cw-deck-panel">
+        {tab === 'list' ? <ListTab onManage={onManage} onGoals={onGoals} /> : <PomodoroPanel />}
+      </div>
+    </div>
+  )
+}
+
+function ListTab({ onManage, onGoals }: { onManage: () => void; onGoals?: () => void }) {
   const app = useApp()
   const lk = useLookup(app.catalog)
   const compact = useCompact()
@@ -98,17 +198,11 @@ export function Deck({ onManage }: { onManage: () => void }) {
   const dayFrom = startOfDay(today, tz)
   const dayTo = endOfDay(today, tz)
   const draft = useQuickDraft(tz)
-  const [composerOpen, setComposerOpen] = useState(false)
   const focus = useFocusIntentions()
 
   useEffect(() => {
     void loadEntries(dayFrom, dayTo)
   }, [dayFrom, dayTo, app.dataVersion])
-
-  // The sheet only exists on compact widths; widening the window moves the same draft inline.
-  useEffect(() => {
-    if (!compact) setComposerOpen(false)
-  }, [compact])
 
   // Stable start order.
   const timers = useMemo(() => [...app.timers].sort((a, b) => a.start_time.localeCompare(b.start_time) || a.id.localeCompare(b.id)), [app.timers])
@@ -126,79 +220,124 @@ export function Deck({ onManage }: { onManage: () => void }) {
       .map(([a, b]) => [Math.max(a, dayFrom), Math.min(b, dayTo)] as [number, number]),
   )
   const df = app.settings.duration_format
+  const quick = app.catalog.quick_activities.filter((a) => !a.archived)
+  const empty = timers.length === 0 && todayDone.length === 0
 
   return (
-    <div className="page deck has-fab">
-      <header className="page-head deck-head">
-        <div>
-          <h1 className="page-title">Temporizadores</h1>
-          <p className="page-sub">
-            Hoy llevas <strong className="cw-metric">{fmtDuration(todayTotal, df)}</strong> de tiempo único registrado.
-          </p>
-        </div>
-      </header>
-
+    <>
       {!compact && <QuickStart draft={draft} variant="inline" />}
 
-      <section className="deck-active" aria-labelledby="active-title">
-        <div className="deck-summary" data-multi={timers.length > 1 ? 'true' : undefined}>
-          <h2 id="active-title" className="deck-summary-count">
-            Activos <span className="count-badge cw-metric">{timers.length}</span>
-          </h2>
-          {timers.length > 0 && (
-            <dl className="deck-summary-totals">
-              <div className="deck-total">
-                <dt>Tiempo único</dt>
+      {timers.length > 0 ? (
+        <section className="deck-active cw-deck-active" aria-labelledby="active-title">
+          <div className="cw-deck-pin" data-multi={timers.length > 1 ? 'true' : undefined}>
+            <h2 id="active-title" className="cw-deck-pin__title">
+              Activos <span className="cw-metric">{timers.length}</span>
+            </h2>
+            <dl className="cw-deck-pin__totals">
+              <div>
+                <dt>Único</dt>
                 <dd className="cw-timer">{fmtClock(unique)}</dd>
               </div>
               {timers.length > 1 && (
-                <div className="deck-total deck-total--sum">
+                <div data-kind="sum">
                   <dt>Suma</dt>
                   <dd className="cw-timer">{fmtClock(sum)}</dd>
                 </div>
               )}
             </dl>
+          </div>
+          {compact ? (
+            <ul className="cw-trows" aria-live="off">
+              {timers.map((t) => (
+                <TimerRow key={t.id} t={t} lk={lk} now={now} busy={app.busy} focus={focus[t.id]} />
+              ))}
+            </ul>
+          ) : (
+            <ul className="timer-list" aria-live="off">
+              {timers.map((t) => (
+                <TimerCard key={t.id} t={t} lk={lk} now={now} busy={app.busy} focus={focus[t.id]} />
+              ))}
+            </ul>
           )}
-        </div>
-        {timers.length === 0 ? (
-          <EmptyState
-            icon="timer"
-            title="No hay nada en marcha"
-            body={compact ? 'Pulsa Iniciar o toca una actividad fijada.' : 'Escribe qué vas a hacer y pulsa Iniciar, o toca una actividad fijada.'}
-          />
-        ) : (
-          <ul className="timer-list" aria-live="off">
-            {timers.map((t) => (
-              <TimerCard key={t.id} t={t} lk={lk} now={now} busy={app.busy} focus={focus[t.id]} />
-            ))}
-          </ul>
-        )}
-        <p className="sr-only" aria-live="polite">
-          {running} en marcha, {timers.length - running} en pausa
-        </p>
-      </section>
+          <p className="sr-only" aria-live="polite">
+            {running} en marcha, {timers.length - running} en pausa
+          </p>
+        </section>
+      ) : (
+        empty && (
+          <p className="cw-deck-empty">
+            <span className="cw-deck-empty__go" aria-hidden="true">
+              <Icon name="play_arrow" filled size={20} />
+            </span>
+            {compact ? 'Empieza con ▶ en la barra inferior: cuenta desde el primer toque.' : 'Empieza con Iniciar: cuenta desde el primer toque.'}
+          </p>
+        )
+      )}
 
-      <QuickGrid lk={lk} activities={app.catalog.quick_activities} timers={timers} onManage={onManage} />
+      <GoalsStrip goals={app.goals} progress={app.progress} lk={lk} df={df} onGoals={onGoals} />
 
-      <section aria-labelledby="today-title" className="deck-today">
-        <div className="section-head">
-          <h2 id="today-title" className="section-title">
-            Hoy
-          </h2>
-          <span className="deck-today-total muted">
-            <span className="cw-metric">{fmtDuration(todayTotal, df)}</span> tiempo único
-          </span>
-        </div>
-        {todayDone.length === 0 ? (
-          <p className="muted">Los registros que detengas hoy aparecerán aquí.</p>
-        ) : (
+      {(quick.length > 0 || !compact) && <QuickGrid lk={lk} activities={app.catalog.quick_activities} timers={timers} onManage={onManage} />}
+
+      {(todayDone.length > 0 || !compact) && (
+        <section aria-labelledby="today-title" className="deck-today">
+          <div className="section-head">
+            <h2 id="today-title" className="section-title">
+              Hoy
+            </h2>
+            <span className="deck-today-total muted">
+              <span className="cw-metric">{fmtDuration(todayTotal, df)}</span> tiempo único
+            </span>
+          </div>
+          {todayDone.length === 0 ? (
+            <p className="muted">Los registros que detengas hoy aparecerán aquí.</p>
+          ) : (
+            <TodayGroups entries={todayDone} lk={lk} />
+          )}
+        </section>
+      )}
+    </>
+  )
+}
+
+/** Quick activity → project mark, only when one of them has an icon (rows already carry a color stripe). */
+function EntryMark({ lk, src, size = 18 }: { lk: Lookup; src: { quick_activity_id?: string | null; project_id?: string | null }; size?: number }) {
+  const m = markFor(lk, src)
+  return m.icon ? <ActivityMark icon={m.icon} color={m.color} size={size} className="cw-inline-mark" /> : null
+}
+
+/** Hoy, grouped by project in order of the most recent entry of each group. */
+function TodayGroups({ entries, lk }: { entries: TimeEntry[]; lk: Lookup }) {
+  const app = useApp()
+  const tz = app.settings.timezone
+  const df = app.settings.duration_format
+  const groups = useMemo(() => {
+    const map = new Map<string, TimeEntry[]>()
+    for (const e of entries) {
+      const k = e.project_id ?? ''
+      const list = map.get(k)
+      if (list) list.push(e)
+      else map.set(k, [e])
+    }
+    return [...map.entries()]
+  }, [entries])
+  return (
+    <div className="cw-today-groups">
+      {groups.map(([pid, list]) => (
+        <section key={pid || 'none'} className="cw-today-group" aria-label={lk.projectName(pid || null)}>
+          <h3 className="cw-today-group__head">
+            <ProjectLabel swatch={lk.swatch(pid || null)} name={lk.projectName(pid || null)} />
+            <span className="cw-metric">{fmtDuration(list.reduce((a, e) => a + elapsedMs(e), 0), df)}</span>
+          </h3>
           <ul className="today-rows">
-            {todayDone.map((e) => (
+            {list.map((e) => (
               <li key={e.id} className="today-row">
                 <span className="today-stripe" style={{ background: swatchVar(lk.swatch(e.project_id)) }} aria-hidden="true" />
                 <button type="button" className="today-main" onClick={() => openEditor({ entryId: e.id })}>
-                  <span className="today-title">{e.description || 'Sin descripción'}</span>
-                  <ProjectLabel swatch={lk.swatch(e.project_id)} name={lk.projectName(e.project_id)} task={lk.taskName(e.task_id)} />
+                  <span className="today-title">
+                    <EntryMark lk={lk} src={e} />
+                    {e.description || 'Sin descripción'}
+                  </span>
+                  {lk.taskName(e.task_id) && <span className="muted small">{lk.taskName(e.task_id)}</span>}
                 </button>
                 <span className="today-meta">
                   <span className="today-range">
@@ -213,37 +352,178 @@ export function Deck({ onManage }: { onManage: () => void }) {
                   className="icon-btn today-repeat"
                   aria-label={`Continuar ${e.description || 'registro'}`}
                   title="Continuar"
-                  onClick={async () => {
-                    const id = await startTimer({ description: e.description, project_id: e.project_id, task_id: e.task_id, tag_ids: e.tag_ids })
-                    if (id) focusTimerRow(id)
-                  }}
+                  onClick={() =>
+                    void startTimerGuarded({ description: e.description, project_id: e.project_id, task_id: e.task_id, tag_ids: e.tag_ids, quick_activity_id: e.quick_activity_id ?? null }, (id) => {
+                      selectTimer(id)
+                      focusTimerRow(id)
+                    })
+                  }
                 >
                   <Icon name="replay" />
                 </button>
               </li>
             ))}
           </ul>
-        )}
-      </section>
-
-      {compact && (
-        <>
-          <button type="button" className="cw-fab deck-fab" onClick={() => setComposerOpen(true)} aria-haspopup="dialog">
-            <Icon name="play_arrow" filled size={24} />
-            <span>Iniciar</span>
-          </button>
-          <Sheet
-            open={composerOpen}
-            onClose={() => setComposerOpen(false)}
-            title="Iniciar actividad"
-            className="deck-composer-sheet"
-            footer={<QuickSubmit draft={draft} formId="quickstart-sheet" />}
-          >
-            <QuickStart draft={draft} variant="sheet" formId="quickstart-sheet" onDone={() => setComposerOpen(false)} />
-          </Sheet>
-        </>
-      )}
+        </section>
+      ))}
     </div>
+  )
+}
+
+/** «Metas (cumplidas/vigentes)», collapsible, remembered; hidden without goals. */
+function GoalsStrip({ goals, progress, lk, df, onGoals }: { goals: Goal[]; progress: Record<string, GoalProgress>; lk: Lookup; df: ReturnType<typeof useApp>['settings']['duration_format']; onGoals?: () => void }) {
+  const [open, setOpen] = useState(() => storage.getUi<boolean>('deck.goals.open', false) === true)
+  // The user's calendar day (account time zone), not UTC: late evening in the Americas is
+  // already «tomorrow» in UTC and would hide a goal ending today.
+  const todayLocal = todayKey(useApp().settings.timezone)
+  const live = goals.filter((g) => !g.archived && !g.deleted_at && !(g.end_date && g.end_date.slice(0, 10) < todayLocal))
+  if (!live.length) return null
+  const met = live.filter((g) => {
+    const p = progress[g.id]
+    return p && (p.pacing_status === 'met' || p.progress_ratio >= 1)
+  }).length
+  const toggle = () => {
+    const next = !open
+    setOpen(next)
+    storage.setUi('deck.goals.open', next || null)
+    haptic.light()
+  }
+  const scopeName = (g: Goal) =>
+    g.scope.type === 'project' ? lk.projectName(g.scope.id) : g.scope.type === 'task' ? lk.taskName(g.scope.id) : g.scope.type === 'tag' ? `#${lk.tagName(g.scope.id)}` : 'Todo'
+  return (
+    <section className="cw-goals-strip" aria-labelledby="deck-goals-title">
+      <h2 id="deck-goals-title" className="cw-goals-strip__head">
+        <button type="button" aria-expanded={open} aria-controls="deck-goals-body" onClick={toggle}>
+          <Icon name="flag" size={20} filled={met === live.length} />
+          <span>
+            Metas{' '}
+            <span className="cw-metric">
+              ({met}/{live.length})
+            </span>
+          </span>
+          <span className="sr-only">
+            : {met} cumplidas de {live.length}
+          </span>
+          <Icon name={open ? 'expand_less' : 'expand_more'} size={20} className="cw-goals-strip__chev" />
+        </button>
+      </h2>
+      <div id="deck-goals-body" hidden={!open}>
+        {open && (
+          <>
+            <ul className="cw-goals-strip__list">
+              {live.map((g) => {
+                const p = progress[g.id]
+                const ratio = p ? Math.min(1, Math.max(0, p.progress_ratio)) : 0
+                const done = p ? p.actual_seconds * 1000 : 0
+                const isMet = !!p && (p.pacing_status === 'met' || p.progress_ratio >= 1)
+                return (
+                  <li key={g.id} className="cw-goal-row" data-met={isMet ? 'true' : undefined}>
+                    <span className="cw-goal-row__name">
+                      {g.name || scopeName(g)}
+                      {isMet && <Icon name="check_circle" size={16} filled label="Cumplida" />}
+                    </span>
+                    <span className="cw-goal-row__val cw-metric">
+                      {fmtDuration(done, df)} / {fmtDuration(g.target_seconds * 1000, df)}
+                    </span>
+                    <span
+                      className="cw-goal-row__track"
+                      role="progressbar"
+                      aria-label={`Progreso de ${g.name || scopeName(g)}`}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={Math.round(ratio * 100)}
+                    >
+                      <span style={{ inlineSize: `${ratio * 100}%` }} />
+                    </span>
+                  </li>
+                )
+              })}
+            </ul>
+            {onGoals && (
+              <button type="button" className="text-btn" onClick={onGoals}>
+                <Icon name="arrow_forward" size={18} /> Ver Metas
+              </button>
+            )}
+          </>
+        )}
+      </div>
+    </section>
+  )
+}
+
+/** Compact one-row card: tap opens the quick-edit sheet; Pause/Resume and Stop stay separate. */
+function TimerRow({ t, lk, now, busy, focus }: { t: TimeEntry; lk: Lookup; now: number; busy: Record<string, boolean>; focus?: FocusIntention }) {
+  const isRunning = t.state === 'running'
+  const swatch = lk.swatch(t.project_id)
+  const name = t.description || lk.quick(t.quick_activity_id)?.name || 'Sin descripción'
+  const elapsed = elapsedMs(t, now)
+  const remaining = focus ? focusRemaining(focus, elapsed) : 0
+  return (
+    <li className="cw-trow" data-state={t.state} id={`timer-${t.id}`} tabIndex={-1} aria-label={`${name}, ${isRunning ? 'en marcha' : 'en pausa'}`}>
+      <span className="cw-trow__stripe" style={{ background: swatchVar(swatch) }} aria-hidden="true" />
+      <button type="button" className="cw-trow__main" onClick={() => openActiveTimer(t.id)} aria-haspopup="dialog">
+        <span className="cw-trow__name">
+          <EntryMark lk={lk} src={t} />
+          {name}
+        </span>
+        <span className="cw-trow__meta">
+          {isRunning ? <span className="live-dot" aria-hidden="true" /> : <span className="pause-bars" aria-hidden="true" />}
+          <span className="cw-trow__state">{isRunning ? 'En marcha' : 'En pausa'}</span>
+          <span className="cw-trow__project">· {lk.projectName(t.project_id)}</span>
+          {focus && remaining > 0 && <span className="cw-trow__focus">· enfoque {Math.ceil(remaining / 60_000)} min</span>}
+          {t._pending && <span className="pending-badge">Pendiente</span>}
+        </span>
+      </button>
+      <span className="cw-timer cw-trow__clock">{fmtClock(elapsed)}</span>
+      <span className="cw-trow__actions">
+        {isRunning ? (
+          <button
+            type="button"
+            className="cw-trow__btn"
+            data-state="running"
+            aria-label={`Pausar ${name}`}
+            title="Pausar"
+            disabled={busy[`pause:${t.id}`]}
+            onClick={() => {
+              haptic.light()
+              void pauseTimer(t.id)
+            }}
+          >
+            <Icon name="pause" filled size={22} />
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="cw-trow__btn"
+            data-state="paused"
+            aria-label={`Reanudar ${name}`}
+            title="Reanudar"
+            disabled={busy[`resume:${t.id}`]}
+            onClick={() => {
+              haptic.confirm()
+              void resumeTimer(t.id)
+            }}
+          >
+            <Icon name="resume" filled size={22} />
+          </button>
+        )}
+        <button
+          type="button"
+          className="cw-trow__btn"
+          data-kind="stop"
+          aria-label={`Detener ${name}`}
+          title="Detener"
+          disabled={busy[`stop:${t.id}`]}
+          onClick={() => {
+            haptic.confirm()
+            clearFocusIntention(t.id)
+            void stopTimer(t.id)
+          }}
+        >
+          <Icon name="stop" filled size={22} />
+        </button>
+      </span>
+    </li>
   )
 }
 
@@ -260,8 +540,11 @@ function TimerCard({ t, lk, now, busy, focus }: { t: TimeEntry; lk: Lookup; now:
       <span className="timer-stripe" style={{ background: swatchVar(swatch) }} aria-hidden="true" />
       <div className="timer-body">
         <div className="timer-top">
-          <button type="button" className="timer-main" onClick={() => openEditor({ entryId: t.id })}>
-            <span className="timer-name">{name}</span>
+          <button type="button" className="timer-main" onClick={() => openActiveTimer(t.id)} aria-haspopup="dialog">
+            <span className="timer-name">
+              <EntryMark lk={lk} src={t} size={20} />
+              {name}
+            </span>
             <ProjectLabel swatch={swatch} name={lk.projectName(t.project_id)} task={lk.taskName(t.task_id)} />
           </button>
           <span className="timer-state">
@@ -295,7 +578,10 @@ function TimerCard({ t, lk, now, busy, focus }: { t: TimeEntry; lk: Lookup; now:
                 aria-label={`Pausar ${name}`}
                 title="Pausar"
                 disabled={busy[`pause:${t.id}`]}
-                onClick={() => void pauseTimer(t.id)}
+                onClick={() => {
+                  haptic.light()
+                  void pauseTimer(t.id)
+                }}
               >
                 <Icon name="pause" filled size={24} />
               </button>
@@ -307,9 +593,12 @@ function TimerCard({ t, lk, now, busy, focus }: { t: TimeEntry; lk: Lookup; now:
                 aria-label={`Reanudar ${name}`}
                 title="Reanudar"
                 disabled={busy[`resume:${t.id}`]}
-                onClick={() => void resumeTimer(t.id)}
+                onClick={() => {
+                  haptic.confirm()
+                  void resumeTimer(t.id)
+                }}
               >
-                <Icon name="play_arrow" filled size={24} />
+                <Icon name="resume" filled size={24} />
               </button>
             )}
             <button
@@ -319,6 +608,7 @@ function TimerCard({ t, lk, now, busy, focus }: { t: TimeEntry; lk: Lookup; now:
               title="Detener"
               disabled={busy[`stop:${t.id}`]}
               onClick={() => {
+                haptic.confirm()
                 clearFocusIntention(t.id)
                 void stopTimer(t.id)
               }}
@@ -414,12 +704,15 @@ function QuickStart({ draft, variant, formId = 'quickstart-inline', onDone }: { 
       }
       const created = await createEntry({ kind: manualKind, description: description.trim(), ...assign, start_time: new Date(s).toISOString(), end_time: new Date(e).toISOString() })
       if (!created) return
+      haptic.confirm()
       reset()
       onDone?.()
       return
     }
     const id = await startTimer({ description: description.trim(), ...assign, exclusive })
     if (!id) return
+    haptic.confirm()
+    selectTimer(id)
     if (focusMins > 0) setFocusIntention(id, focusMins)
     reset()
     onDone?.()
@@ -567,21 +860,29 @@ function QuickGrid({ lk, activities, timers, onManage }: { lk: Lookup; activitie
                   data-state={active?.state}
                   title={a.name}
                   aria-label={`${a.name}, ${project}. ${active ? (active.state === 'running' ? 'En marcha: ir al temporizador' : 'En pausa: ir al temporizador') : 'Iniciar'}`}
-                  onClick={async () => {
-                    if (active) return focusTimerRow(active.id)
-                    const id = await startTimer({
-                      quick_activity_id: a.id,
-                      description: a.description || a.name,
-                      project_id: a.project_id,
-                      task_id: a.task_id,
-                      tag_ids: a.tag_ids,
-                    })
-                    if (id) focusTimerRow(id)
+                  onClick={() => {
+                    if (active) {
+                      haptic.light()
+                      return focusTimerRow(active.id)
+                    }
+                    void startTimerGuarded(
+                      {
+                        quick_activity_id: a.id,
+                        description: a.description || a.name,
+                        project_id: a.project_id,
+                        task_id: a.task_id,
+                        tag_ids: a.tag_ids,
+                      },
+                      (id) => {
+                        selectTimer(id)
+                        focusTimerRow(id)
+                      },
+                    )
                   }}
                 >
                   <span className="quick-head">
                     <span className="quick-icon" style={{ color: swatchVar(key) }}>
-                      <Icon name={a.icon || 'bolt'} filled size={22} />
+                      <ActivityMark icon={a.icon || 'bolt'} color={a.color} size={22} />
                     </span>
                     {a.pinned_to_wear && <Icon name="watch" size={16} className="quick-wear" label="Fijada en Wear OS" />}
                   </span>

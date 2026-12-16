@@ -9,6 +9,7 @@ import {
   HOUR,
   monthStartKey,
   startOfDay,
+  weekdayOfKey,
   weekStartKey,
   zonedParts,
 } from './time'
@@ -143,6 +144,12 @@ export interface Report {
   focus: { totalMs: number; sessions: number; avgMs: number; longestMs: number }
   adherence: { plannedMs: number; matchedMs: number; ratio: number | null }
   streak: { current: number; best: number }
+  /** Local days of the range already started (today included, future dates excluded). */
+  elapsedDays: number
+  /** totalLogged / elapsedDays; null when no day of the range has started yet. */
+  dailyAvg: number | null
+  /** Weekdays (0 = Sunday) with at least one elapsed day in the range; other heatmap rows have no data, not zero. */
+  weekdaysCovered: boolean[]
   projects: Breakdown[]
   tags: Array<{ id: string; ms: number }>
   entryCount: number
@@ -258,6 +265,10 @@ export function buildReport(all: TimeEntry[], o: ReportOptions): Report {
     else break
   }
 
+  const elapsedDays = elapsedDayCount(o.fromKey, o.toKey, todayK)
+  const weekdaysCovered = Array<boolean>(7).fill(false)
+  for (let i = 0; i < Math.min(7, elapsedDays); i++) weekdaysCovered[weekdayOfKey(addDays(o.fromKey, i))] = true
+
   const projects: Breakdown[] = [...projMap.entries()]
     .map(([id, tasks]) => ({
       id,
@@ -280,10 +291,32 @@ export function buildReport(all: TimeEntry[], o: ReportOptions): Report {
     },
     adherence: { plannedMs, matchedMs: matched, ratio: plannedMs > 0 ? matched / plannedMs : null },
     streak: { current, best },
+    elapsedDays,
+    dailyAvg: elapsedDays > 0 ? total / elapsedDays : null,
+    weekdaysCovered,
     projects,
     tags: [...tagMap.entries()].map(([id, ms]) => ({ id, ms })).sort((a, b) => b.ms - a.ms),
     entryCount,
   }
+}
+
+/** Days of [fromKey, toKey] up to and including today; 0 when the range lies entirely in the future. */
+export function elapsedDayCount(fromKey: string, toKey: string, today: string): number {
+  if (today < fromKey) return 0
+  return diffDays(fromKey, today < toKey ? today : toKey) + 1
+}
+
+/** Aggregates daily buckets into calendar months (key = first day of the month), preserving project splits. */
+export function monthBuckets(days: DayBucket[]): DayBucket[] {
+  const out = new Map<string, DayBucket>()
+  for (const d of days) {
+    const key = monthStartKey(d.key)
+    const m = out.get(key) ?? { key, total: 0, byProject: new Map<string, number>() }
+    m.total += d.total
+    for (const [pid, v] of d.byProject) m.byProject.set(pid, (m.byProject.get(pid) ?? 0) + v)
+    out.set(key, m)
+  }
+  return [...out.values()]
 }
 
 const csvCell = (v: string | number) => {

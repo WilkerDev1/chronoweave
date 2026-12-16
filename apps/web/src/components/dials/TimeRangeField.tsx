@@ -42,7 +42,11 @@ type Mode = 'visual' | 'manual'
 type Snap = '5' | '15'
 type EndId = 'start' | 'end'
 
-/** Handles closer than this (centre to centre, px) are separated radially. */
+/**
+ * Handles closer than this (centre to centre, px) would overlap: the inactive end
+ * then draws as a slim notch on the track and the Inicio / Fin pills switch ends.
+ * No handle ever moves inward over the numerals (S24 bug: 16:38–17:38 hid «18»).
+ */
 const COLLISION_PX = 48
 /** Longest span a drag may reach, civil minutes. */
 const SPAN_LIMIT = 14 * 1440
@@ -140,6 +144,8 @@ export function TimeRangeField({
     side,
     perTurn,
     step,
+    // Haptic detents in minutes: tick every 5, a firmer pulse on each quarter hour.
+    detents: { minor: 5, major: 15 },
     read,
     onGrab: (id) => setSelected(id as EndId),
     onSettle: () => setTimeout(() => setAnnounce(summaryText()), 0),
@@ -191,11 +197,11 @@ export function TimeRangeField({
   const fullRing = span > 0 && residual === 0
   const sweep = (residual / perTurn) * TAU
   const collide = !active && valid && chordDistance(r, aStart, aEnd) < COLLISION_PX
-  const innerR = r - COLLISION_PX
-  const radiusOf = (id: EndId) => (collide && id !== which ? innerR : r)
-  const pStart = pointAt(c, c, radiusOf('start'), aStart)
-  const pEnd = pointAt(c, c, radiusOf('end'), aEnd)
-  const offsetId: EndId | null = collide ? (which === 'start' ? 'end' : 'start') : null
+  const pStart = pointAt(c, c, r, aStart)
+  const pEnd = pointAt(c, c, r, aEnd)
+  // The end being moved (dragged or selected) owns the track; the other becomes a notch.
+  const lead: EndId = (drag.dragging as EndId | null) ?? which
+  const notchId: EndId | null = collide ? (lead === 'start' ? 'end' : 'start') : null
   const tone = kind === 'planned' ? 'secondary' : 'primary'
   const dur = splitDuration(durMs)
 
@@ -216,9 +222,9 @@ export function TimeRangeField({
         data-end={id}
         data-tone={tone}
         data-selected={which === id ? 'true' : undefined}
-        data-offset={offsetId === id ? 'true' : undefined}
+        data-notch={notchId === id ? 'true' : undefined}
         data-dragging={drag.dragging === id ? 'true' : undefined}
-        style={{ left: p.x, top: p.y }}
+        style={{ left: p.x, top: p.y, ['--notch-angle' as string]: `${id === 'start' ? aStart : aEnd}rad` }}
         aria-label={name}
         aria-valuemin={Math.round(model.min)}
         aria-valuemax={Math.round(model.max)}
@@ -295,25 +301,8 @@ export function TimeRangeField({
                 majorEvery={5}
                 anchorEvery={15}
                 labels={cycle === '12h' ? H12 : H24}
-                // The offset handle (44 px) sits on the numeral ring: hide what it would cover.
-                occlude={offsetId ? { ...(offsetId === 'start' ? pStart : pEnd), radius: 22 + 12 } : null}
               />
               <SweepArc c={c} r={r} from={aStart} sweep={sweep} fullTurns={laps} fullRing={fullRing} tone={tone} dashed={kind === 'planned'} />
-              {offsetId && (
-                <g className="cw-dial__leader-group">
-                  {(() => {
-                    const a = offsetId === 'start' ? aStart : aEnd
-                    const real = pointAt(c, c, r, a)
-                    const moved = pointAt(c, c, innerR + 22, a)
-                    return (
-                      <>
-                        <line className="cw-dial__leader" x1={real.x} y1={real.y} x2={moved.x} y2={moved.y} />
-                        <circle className="cw-dial__anchor" data-tone={tone} cx={real.x} cy={real.y} r={4} />
-                      </>
-                    )
-                  })()}
-                </g>
-              )}
               {active && (() => {
                 const p = pointAt(c, c, r, aEnd)
                 return <circle className="cw-dial__now" data-tone={tone} cx={p.x} cy={p.y} r={7} />

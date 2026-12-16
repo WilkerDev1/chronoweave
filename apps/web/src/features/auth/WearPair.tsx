@@ -3,6 +3,10 @@ import { api, auth, errorMessage, isNetworkError, isUnexpectedResponse } from '.
 import type { WearPairCode } from '../../lib/types'
 import { Icon } from '../../components/Icon'
 import { Sheet } from '../../components/Sheet'
+import { WatchStatusCard } from './WatchStatus'
+
+/** `status`: a watch is already linked. `pair`: the six-digit code. `sent`: the code went over Bluetooth. */
+export type WearView = 'status' | 'pair' | 'sent'
 
 /** Six digits grouped 3+3, leading zeros preserved. Never logged. */
 export function formatPairCode(code: string): string {
@@ -23,7 +27,19 @@ function secondsLeft(expiresAt: string | undefined, now: number): number {
   return Number.isFinite(t) ? Math.max(0, Math.floor((t - now) / 1000)) : 0
 }
 
-export function WearPairDialog({ open, onClose, onOpenSettings }: { open: boolean; onClose: () => void; onOpenSettings?: () => void }) {
+interface Props {
+  open: boolean
+  onClose: () => void
+  onOpenSettings?: () => void
+  view?: WearView
+  /** From `status`: link one more watch. */
+  onPairAnother?: () => void
+  /** From `status`: Mi cuenta › Dispositivos. */
+  onManage?: () => void
+}
+
+export function WearPairDialog({ open, onClose, onOpenSettings, view = 'pair', onPairAnother, onManage }: Props) {
+  const pairing = view === 'pair'
   const local = auth.mode !== 'remote'
   const [pair, setPair] = useState<WearPairCode | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -53,7 +69,7 @@ export function WearPairDialog({ open, onClose, onOpenSettings }: { open: boolea
   }, [])
 
   useEffect(() => {
-    if (open && !local) {
+    if (open && pairing && !local) {
       setNow(Date.now())
       void generate()
     } else {
@@ -62,7 +78,7 @@ export function WearPairDialog({ open, onClose, onOpenSettings }: { open: boolea
       setError(null)
       setLoading(false)
     }
-  }, [open, local, generate])
+  }, [open, pairing, local, generate])
 
   const remaining = secondsLeft(pair?.expires_at, now)
   const expired = !!pair && remaining === 0
@@ -119,6 +135,33 @@ export function WearPairDialog({ open, onClose, onOpenSettings }: { open: boolea
             Ahora usas ChronoWeave solo en este dispositivo. El reloj sincroniza a través de un servidor: conéctate a uno desde Ajustes y vuelve aquí para obtener el código.
           </p>
         </div>
+      </Sheet>
+    )
+  }
+
+  if (!pairing) {
+    return (
+      <Sheet
+        open={open}
+        onClose={onClose}
+        title="Reloj Wear OS"
+        footer={
+          <button type="button" className="cw-button" data-tone="tonal" onClick={onClose}>
+            Listo
+          </button>
+        }
+      >
+        {view === 'sent' ? (
+          <div className="pair">
+            <span className="pair-glyph" aria-hidden="true">
+              <Icon name="bluetooth_connected" size={32} />
+            </span>
+            <p className="pair-title">Código enviado al reloj cercano</p>
+            <p className="muted">Termina la vinculación en el reloj.</p>
+          </div>
+        ) : (
+          <WatchStatusCard onPairAnother={onPairAnother} onManage={onManage} />
+        )}
       </Sheet>
     )
   }

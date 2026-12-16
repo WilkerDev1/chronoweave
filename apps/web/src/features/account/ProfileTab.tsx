@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type RefObject } from 'react'
 import { api, downloadBlob, isApiError } from '../../lib/api'
+import { haptic } from '../../lib/haptics'
 import { adoptUser, endSessionLocally, getState } from '../../lib/store'
 import type { AuthProviders, User } from '../../lib/types'
 import { Icon } from '../../components/Icon'
@@ -291,7 +292,10 @@ function PasswordCard({
     else if (tooLong) errs.next = 'Es demasiado larga: usa una contraseña más corta.'
     setErrors(errs)
     setResult(null)
-    if (Object.keys(errs).length) return focusFirstError(formRef.current)
+    if (Object.keys(errs).length) {
+      haptic.error()
+      return focusFirstError(formRef.current)
+    }
     const s = stamp()
     setBusy(true)
     try {
@@ -309,9 +313,11 @@ function PasswordCard({
       const msg = (local ? 'Contraseña actualizada.' : 'Contraseña local creada.') + extra
       setResult(msg)
       announce(msg)
+      haptic.confirm()
       onChanged()
     } catch (e) {
       if (!isCurrent(s)) return
+      haptic.error()
       if (isApiError(e) && (e.field === 'current_password' || e.status === 401 || e.code === 'invalid_password')) {
         setErrors({ current: 'La contraseña actual no es correcta.' })
       } else if (isApiError(e) && e.field === 'new_password') {

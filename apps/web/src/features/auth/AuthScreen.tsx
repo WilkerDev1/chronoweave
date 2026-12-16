@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, auth, errorMessage, isApiError, isNetworkError, isUnexpectedResponse, serverBase } from '../../lib/api'
+import { haptic } from '../../lib/haptics'
 import { storage } from '../../lib/storage'
 import { completeLogin, enterLocalMode } from '../../lib/store'
 import type { AuthProviders } from '../../lib/types'
@@ -100,14 +101,19 @@ export function AuthScreen() {
     if (password.length < (tab === 'register' ? 8 : 1)) errs.password = tab === 'register' ? 'Usa al menos 8 caracteres.' : 'Escribe tu contraseña.'
     if (tab === 'register' && !name.trim()) errs.name = 'Escribe tu nombre.'
     setErrors(errs)
-    if (Object.keys(errs).length) return
+    if (Object.keys(errs).length) {
+      haptic.error()
+      return
+    }
     storage.setServerUrl(server.trim())
     setBusy(true)
     try {
       const session = tab === 'login' ? await api.login(email.trim(), password) : await api.register(email.trim(), password, name.trim())
       if (!session || typeof session !== 'object' || typeof session.access_token !== 'string') throw new Error(PROBE_TEXT.unexpected)
       await completeLogin(session)
+      haptic.confirm()
     } catch (e) {
+      haptic.error()
       if (tab === 'register' && isApiError(e) && (e.code === 'registration_closed' || e.status === 403)) {
         setProviders((p) => (p ? { ...p, registration_open: false } : p))
         setErrors({})
@@ -303,7 +309,8 @@ export function AuthScreen() {
               <label className="field-label" htmlFor="auth-pass">
                 Contraseña
               </label>
-              <div className="input-with-action">
+              {/* One bordered box, same width as the e-mail field: borderless input + 48px reveal inside the right edge. */}
+              <div className="input-with-action input-with-action--reveal">
                 <input
                   id="auth-pass"
                   className="input"
@@ -314,7 +321,14 @@ export function AuthScreen() {
                   aria-invalid={!!errors.password}
                   aria-describedby={errors.password ? 'err-pass' : undefined}
                 />
-                <button type="button" className="icon-btn" onClick={() => setReveal((r) => !r)} aria-pressed={reveal} aria-label={reveal ? 'Ocultar contraseña' : 'Mostrar contraseña'}>
+                <button
+                  type="button"
+                  className="icon-btn input-reveal"
+                  onClick={() => setReveal((r) => !r)}
+                  aria-pressed={reveal}
+                  aria-controls="auth-pass"
+                  aria-label={reveal ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                >
                   <Icon name={reveal ? 'visibility_off' : 'visibility'} />
                 </button>
               </div>

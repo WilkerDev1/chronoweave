@@ -1,25 +1,37 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
-import { auth, serverHost } from './lib/api'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
+import './styles/personalization.css'
+import { api, auth, serverHost } from './lib/api'
+import { isWearBridgeAvailable, listConnectedWatches, pushWearPairConfig } from './lib/wearBridge'
+import { getWatchStatus, refreshWatch, useWatchStatus } from './lib/watch'
 import { useLookup } from './lib/lookup'
-import { flushOutbox, getThemeMode, logout, pauseTimer, refreshAll, refreshMe, resumeTimer, setThemeMode, showSnack, takeGoogleReturn, useApp, useNow } from './lib/store'
+import { flushBeforeSignOut, flushOutbox, getState, getThemeMode, logout, pauseTimer, pendingChanges, refreshAll, refreshMe, resumeTimer, setThemeMode, showSnack, takeGoogleReturn, useApp, useNow } from './lib/store'
+import { storage } from './lib/storage'
+import { applyAppearance, loadCachedAppearance, saveCachedAppearance } from './lib/theme'
 import { elapsedMs } from './lib/timer'
-import { fmtClock, relativeTime } from './lib/time'
+import { haptic } from './lib/haptics'
+import { fmtClock, fmtTime, relativeTime } from './lib/time'
 import { swatchVar } from './lib/colors'
 import { Icon } from './components/Icon'
 import { Sheet } from './components/Sheet'
 import { Snackbar } from './components/Snackbar'
-import { EntryEditorHost } from './components/EntryEditor'
+import { EntryEditorHost, openEditor } from './components/EntryEditor'
+import { CommandPalette, type PaletteCommand } from './components/CommandPalette'
+import { ActivityMark, markFor } from './components/ActivityMark'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { AuthScreen } from './features/auth/AuthScreen'
-import { WearPairDialog } from './features/auth/WearPair'
-import { Deck } from './features/deck/Deck'
+import { WearPairDialog, type WearView } from './features/auth/WearPair'
+import { Deck, storedDeckTab, type DeckTab } from './features/deck/Deck'
+import { ExpressBar } from './features/deck/ExpressBar'
+import { ActiveTimerSheetHost } from './features/deck/ActiveTimerSheet'
+import { PomodoroWatcher } from './features/deck/Pomodoro'
+import { useCompact } from './features/deck/useMedia'
 import { Calendar } from './features/calendar/Calendar'
 import { Journal } from './features/journal/Journal'
 import { Goals } from './features/goals/Goals'
 import { Reports } from './features/reports/Reports'
 import { Catalog } from './features/catalog/Catalog'
 import { SettingsDialog, SYNC_HINT, SYNC_ICON, SYNC_TEXT, THEME_OPTIONS } from './features/settings/Settings'
-import { ACCOUNT_TITLE_ID, AccountPage } from './features/account/AccountPage'
+import { ACCOUNT_TITLE_ID, AccountPage, requestAccountTab } from './features/account/AccountPage'
 import { reportGoogleLinkError } from './features/account/ProfileTab'
 
 type Route = 'deck' | 'calendar' | 'journal' | 'goals' | 'reports' | 'catalog' | 'catalog-quick' | 'account'
@@ -69,6 +81,46 @@ const HASHES: Record<string, Route> = {
 const DEFAULT_ROUTE: Record<string, Route> = { timer: 'deck', reports: 'reports', projects: 'catalog', goals: 'goals', journal: 'journal' }
 
 const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+
+/** Appearance cache key: the signed-in user's id, or `local` for device-only mode. */
+export function appearanceKey(userId?: string | null): string {
+  if (auth.mode === 'local') return 'local'
+  return userId ?? auth.session?.user?.id ?? ''
+}
+
+// Before the first render: this account's last accent and density (no flash of Copper on reload).
+// The mode stays the device's own choice; the server copy reconciles once settings load.
+try {
+  const cached = loadCachedAppearance(appearanceKey())
+  if (cached) applyAppearance({ themeMode: getThemeMode(), accentPreset: cached.accentPreset, customAccentHex: cached.customAccentHex, density: cached.density })
+} catch {
+  /* never block startup on a cosmetic cache */
+}
+
+/**
+ * Keeps `<html>` in step with the account's saved appearance (mode, accent, density), follows
+ * the system scheme when the mode is Sistema, and refreshes the per-account cache.
+ */
+function useAppearanceSync() {
+  const app = useApp()
+  const mode = getThemeMode()
+  const { accent_preset, custom_accent_hex, density } = app.settings
+  const key = appearanceKey(app.user?.id)
+  useEffect(() => {
+    const input = { themeMode: mode, accentPreset: accent_preset ?? null, customAccentHex: custom_accent_hex ?? null, density: density ?? null }
+    const apply = () => applyAppearance(input)
+    apply()
+    saveCachedAppearance(key, { themeMode: mode, accentPreset: accent_preset ?? undefined, customAccentHex: custom_accent_hex ?? null, density: density ?? undefined })
+    let mql: MediaQueryList | null = null
+    try {
+      mql = matchMedia('(prefers-color-scheme: dark)')
+      mql.addEventListener('change', apply)
+    } catch {
+      mql = null
+    }
+    return () => mql?.removeEventListener('change', apply)
+  }, [mode, accent_preset, custom_accent_hex, density, key])
+}
 
 function useRoute(defaultRoute: Route): [Route, (r: Route) => void] {
   const read = () => HASHES[location.hash] ?? defaultRoute
@@ -281,6 +333,10 @@ function useFabYield(main: RefObject<HTMLElement>, route: Route) {
 
 export function App() {
   const app = useApp()
+  // Signed out: back to the default look (each account brings its own on sign-in).
+  useEffect(() => {
+    if (app.phase === 'auth') applyAppearance({ themeMode: getThemeMode() })
+  }, [app.phase])
   if (app.phase === 'boot')
     return (
       <div className="boot" role="status">
@@ -306,9 +362,17 @@ function badgeText(n: number): string {
 
 function Shell() {
   const app = useApp()
+  useAppearanceSync()
   const [route, go] = useRoute(DEFAULT_ROUTE[app.settings.default_page] ?? 'deck')
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [wearOpen, setWearOpen] = useState(false)
+  const [wearView, setWearView] = useState<WearView | null>(null)
+  // Keeps the last view while the sheet closes.
+  const lastWearView = useRef<WearView>('pair')
+  if (wearView) lastWearView.current = wearView
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [signOutAsk, setSignOutAsk] = useState(false)
+  /** Changes that still failed to reach the server when «Salir» was asked (they would be lost). */
+  const [signOutPending, setSignOutPending] = useState(0)
   const mainRef = useRef<HTMLElement>(null)
   const barRef = useRef<HTMLElement>(null)
   const probeRef = useRef<HTMLDivElement>(null)
@@ -319,8 +383,14 @@ function Shell() {
   const overflow = NAV.slice(fit)
   const moreCurrent = overflow.find((n) => n.id === navRoute)
   useFabYield(mainRef, route)
+  const compact = useCompact()
   const active = app.timers.length
-  const dock = route !== 'deck' && active > 0
+  // Phones, Timers and Agenda: one Express bar replaces the FAB and the live dock.
+  const expressRoute = route === 'deck' || route === 'calendar'
+  // Pomodoro has its own primary action: the bar's ▶ would compete with it.
+  const [deckTab, setDeckTab] = useState<DeckTab>(storedDeckTab)
+  const express = compact && expressRoute && !(route === 'deck' && deckTab === 'pomodoro')
+  const dock = !expressRoute && active > 0
   const userId = app.user?.id
   const mustChange = app.user?.must_change_password === true
 
@@ -388,6 +458,176 @@ function Shell() {
     go(id)
   }
 
+  /**
+   * «Salir»: first try to send the changes still queued offline. If some cannot be
+   * synced, or timers are running (they keep counting on the server), ask first.
+   */
+  const signingOut = useRef(false)
+  const requestSignOut = async () => {
+    if (signingOut.current) return
+    signingOut.current = true
+    try {
+      let pending = 0
+      if (pendingChanges() > 0) {
+        showSnack('Sincronizando los cambios pendientes antes de salir…')
+        pending = await flushBeforeSignOut()
+      }
+      setSignOutPending(pending)
+      if (pending > 0 || getState().timers.length > 0) {
+        haptic.warning()
+        setSignOutAsk(true)
+      } else void logout()
+    } finally {
+      signingOut.current = false
+    }
+  }
+  useEffect(() => {
+    const onAsk = () => void requestSignOut()
+    window.addEventListener('cw-request-signout', onAsk)
+    return () => window.removeEventListener('cw-request-signout', onAsk)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Watch status: on entry and whenever the app comes back to the foreground. The store
+  // throttles the requests.
+  useEffect(() => {
+    void refreshWatch()
+    const vis = () => document.visibilityState === 'visible' && void refreshWatch()
+    document.addEventListener('visibilitychange', vis)
+    return () => document.removeEventListener('visibilitychange', vis)
+  }, [userId])
+
+  /** Mi cuenta › Dispositivos, where watch sessions are revoked. */
+  const openDevices = () => {
+    setWearView(null)
+    requestAccountTab('sessions')
+    openAccount()
+  }
+
+  /** Top bar: the status of a linked watch, or the pairing steps when there is none. */
+  const openWear = async () => {
+    // First seconds after start: wait briefly for the answer rather than offering to pair again.
+    if (!getWatchStatus().known) await Promise.race([refreshWatch(), new Promise((r) => setTimeout(r, 1200))])
+    if (auth.mode === 'remote' && getWatchStatus().linked) {
+      haptic.light()
+      setWearView('status')
+    } else await pairWatch()
+  }
+
+  /** «Vincular reloj»: on Android, first try to hand the code to a nearby watch over Bluetooth. */
+  const pairWatch = async () => {
+    const result = await pushWearPairOverBluetooth()
+    if (result === 'reached') {
+      haptic.confirm()
+      // A snackbar would sit behind an open dialog: say it in the watch sheet instead.
+      if (document.querySelector('dialog[open]')) {
+        setWearView('sent')
+        return
+      }
+      // No «show code» action: a new code would invalidate the one the watch just received.
+      showSnack('Código enviado al reloj cercano. Termina la vinculación en el reloj.')
+      return
+    }
+    setWearView('pair')
+  }
+
+  // Ctrl/Cmd+K: command palette. Ignores IME composition and respects the shortcuts setting.
+  const shortcuts = app.settings.keyboard_shortcuts
+  useEffect(() => {
+    if (!shortcuts) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'k') return
+      // Another modal owns the keyboard (editor, sheet, dialog): leave it alone.
+      if (!paletteOpen && document.querySelector('dialog[open]:not(.cw-palette)')) return
+      e.preventDefault()
+      setPaletteOpen((o) => !o)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [shortcuts, paletteOpen])
+
+  /** Retries until the element renders (route changes mount lazily). */
+  const whenReady = (selector: string, fn: (el: HTMLElement) => void) => {
+    let tries = 0
+    const attempt = () => {
+      const el = document.querySelector<HTMLElement>(selector)
+      if (el) fn(el)
+      else if (++tries < 30) requestAnimationFrame(attempt)
+    }
+    requestAnimationFrame(attempt)
+  }
+
+  const showPomodoro = (start: boolean) => {
+    storage.setUi('deck.tab', 'pomodoro')
+    navigate('deck')
+    window.dispatchEvent(new Event('cw-deck-show-pomodoro'))
+    whenReady('.cw-pomo__primary', (el) => {
+      el.focus({ preventScroll: true })
+      if (start && el instanceof HTMLButtonElement && !el.disabled) el.click()
+    })
+  }
+
+  const startNewTimer = () => {
+    navigate('deck')
+    window.dispatchEvent(new Event('cw-deck-show-list'))
+    if (compact) {
+      // The bar mounts only once the Lista tab shows; its listener attaches right after paint.
+      whenReady('.cw-express', () => setTimeout(() => window.dispatchEvent(new Event('cw-express-compose')), 0))
+      return
+    }
+    whenReady('#quickstart-inline .quickstart-desc input', (el) => {
+      el.scrollIntoView({ block: 'nearest' })
+      el.focus()
+    })
+  }
+
+  const themeMode = getThemeMode()
+  const paletteCommands = useMemo<PaletteCommand[]>(() => {
+    const cur = THEME_OPTIONS.find((t) => t.id === themeMode) ?? THEME_OPTIONS[0]
+    const next = THEME_OPTIONS[(THEME_OPTIONS.indexOf(cur) + 1) % THEME_OPTIONS.length]
+    const goTo = (id: string, label: string, icon: string, run: () => void, keywords = ''): PaletteCommand => ({ id: `go-${id}`, group: 'Ir a', label, icon, run, keywords })
+    return [
+      { id: 'act-start', group: 'Acciones', label: 'Iniciar temporizador', icon: 'play_arrow', keywords: 'nuevo empezar timer', run: startNewTimer },
+      { id: 'act-pomodoro', group: 'Acciones', label: 'Iniciar Pomodoro', icon: 'avg_pace', keywords: 'enfoque focus', run: () => showPomodoro(true) },
+      {
+        id: 'act-theme',
+        group: 'Acciones',
+        label: 'Cambiar tema',
+        hint: `${cur.label} → ${next.label}`,
+        icon: next.icon,
+        keywords: 'oscuro claro sistema apariencia',
+        run: () => setThemeMode(next.id),
+      },
+      goTo('deck', 'Timers', 'timer', () => navigate('deck'), 'temporizadores lista'),
+      goTo('pomodoro', 'Pomodoro', 'avg_pace', () => showPomodoro(false), 'enfoque'),
+      goTo('calendar', 'Agenda', 'calendar_month', () => navigate('calendar'), 'calendario'),
+      goTo('journal', 'Bitácora', 'menu_book', () => navigate('journal'), 'diario registros'),
+      goTo('goals', 'Metas', 'flag', () => navigate('goals'), 'objetivos'),
+      goTo('reports', 'Reportes', 'insights', () => navigate('reports'), 'informes'),
+      goTo('catalog', 'Catálogo', 'folder', () => navigate('catalog'), 'proyectos etiquetas tareas clientes'),
+      goTo('settings', 'Ajustes', 'settings', () => setSettingsOpen(true), 'preferencias apariencia'),
+      goTo('account', 'Cuenta', 'manage_accounts', () => openAccount(), 'perfil sesiones dispositivos'),
+    ]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [themeMode, compact, route])
+
+  /** «+N» in the Express bar: Timers › Lista, scrolled to the active timers. */
+  const showAllTimers = () => {
+    if (route !== 'deck') navigate('deck')
+    window.dispatchEvent(new Event('cw-deck-show-list'))
+    let tries = 0
+    const attempt = () => {
+      const el = document.getElementById('active-title')
+      if (el) {
+        el.scrollIntoView({ block: 'start', behavior: reducedMotion() ? 'auto' : 'smooth' })
+        const first = document.querySelector<HTMLElement>('.cw-trow, .timer-card')
+        first?.focus({ preventScroll: true })
+      } else if (++tries < 30) requestAnimationFrame(attempt)
+    }
+    requestAnimationFrame(attempt)
+  }
+
   /** Open Deck and focus the given timer card once it has rendered. */
   const openTimer = (id: string) => {
     navigate('deck')
@@ -448,14 +688,15 @@ function Shell() {
         <TopBar
           title={SHORT_TITLE[navRoute]}
           onSettings={() => setSettingsOpen(true)}
-          onWear={() => setWearOpen(true)}
+          onWear={() => void openWear()}
           onProjects={() => navigate('catalog')}
+          onSignOut={requestSignOut}
           onAccount={openAccount}
           accountCurrent={route === 'account'}
         />
         <main id="main" ref={mainRef} className="shell-main" tabIndex={-1}>
           <ErrorBoundary variant="section" resetKey={route} label="esta sección">
-            {route === 'deck' && <Deck onManage={() => navigate('catalog-quick')} />}
+            {route === 'deck' && <Deck onManage={() => navigate('catalog-quick')} onGoals={() => navigate('goals')} onTab={setDeckTab} />}
             {route === 'calendar' && <Calendar />}
             {route === 'journal' && <Journal />}
             {route === 'goals' && <Goals />}
@@ -465,6 +706,7 @@ function Shell() {
           </ErrorBoundary>
         </main>
         {dock && <LiveDock onOpen={openTimer} />}
+        {express && <ExpressBar onShowAll={showAllTimers} />}
         <nav
           ref={barRef}
           className="cw-bar shell-bar shell-nav"
@@ -525,8 +767,77 @@ function Shell() {
         </nav>
       </Sheet>
       <EntryEditorHost />
-      <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
-      <WearPairDialog open={wearOpen} onClose={() => setWearOpen(false)} onOpenSettings={() => setSettingsOpen(true)} />
+      <ActiveTimerSheetHost />
+      <PomodoroWatcher />
+      <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} onAccount={openAccount} onDevices={openDevices} onPairWatch={() => void pairWatch()} />
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={paletteCommands} />
+      <IdleReminder />
+      <Sheet
+        open={signOutAsk}
+        onClose={() => setSignOutAsk(false)}
+        title={
+          signOutPending > 0
+            ? signOutPending === 1
+              ? '¿Salir con 1 cambio sin sincronizar?'
+              : `¿Salir con ${signOutPending} cambios sin sincronizar?`
+            : app.timers.length === 1
+              ? '¿Salir con un temporizador activo?'
+              : `¿Salir con ${app.timers.length} temporizadores activos?`
+        }
+        footer={
+          <>
+            <button type="button" className="cw-button" data-tone="tonal" onClick={() => setSignOutAsk(false)}>
+              Cancelar
+            </button>
+            <button
+              type="button"
+              className={signOutPending > 0 ? 'cw-button btn-danger' : 'cw-button'}
+              onClick={() => {
+                if (signOutPending > 0) haptic.warning()
+                else haptic.confirm()
+                setSignOutAsk(false)
+                setSignOutPending(0)
+                void logout()
+              }}
+            >
+              <Icon name="logout" size={20} />{' '}
+              {signOutPending > 0
+                ? `Salir y descartar ${signOutPending === 1 ? '1 cambio' : `${signOutPending} cambios`}`
+                : auth.mode === 'local'
+                  ? 'Salir del modo local'
+                  : 'Salir'}
+            </button>
+          </>
+        }
+      >
+        {signOutPending > 0 && (
+          <p role="alert">
+            {signOutPending === 1
+              ? 'Hay 1 cambio hecho sin conexión que todavía no llegó al servidor.'
+              : `Hay ${signOutPending} cambios hechos sin conexión que todavía no llegaron al servidor.`}{' '}
+            Si sales ahora se perderán. Cancela y vuelve a intentarlo cuando tengas conexión.
+          </p>
+        )}
+        {app.timers.length > 0 && (
+          <p>
+            {auth.mode === 'local'
+              ? 'Los temporizadores quedan guardados en este dispositivo y seguirán contando cuando vuelvas al modo local.'
+              : 'Los temporizadores siguen contando en el servidor y en tus otros dispositivos. Aquí dejarás de verlos hasta que vuelvas a entrar.'}
+          </p>
+        )}
+      </Sheet>
+      <WearPairDialog
+        open={wearView !== null}
+        view={wearView ?? lastWearView.current}
+        onClose={() => {
+          setWearView(null)
+          // A watch may have just been linked.
+          if (lastWearView.current !== 'status') void refreshWatch(true)
+        }}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onPairAnother={() => void pairWatch()}
+        onManage={openDevices}
+      />
       <Snackbar />
     </div>
   )
@@ -538,6 +849,7 @@ function TopBar({
   onWear,
   onProjects,
   onAccount,
+  onSignOut,
   accountCurrent,
 }: {
   title: string
@@ -545,9 +857,12 @@ function TopBar({
   onWear: () => void
   onProjects: () => void
   onAccount: () => void
+  onSignOut: () => void
   accountCurrent: boolean
 }) {
   const app = useApp()
+  const watch = useWatchStatus()
+  const wearLabel = watch.linked ? (watch.name ? `Reloj conectado: ${watch.name}` : 'Reloj conectado') : 'Vincular reloj Wear OS'
   return (
     <header className="topbar">
       <div className="topbar-title">
@@ -560,10 +875,13 @@ function TopBar({
       </div>
       <div className="topbar-actions">
         <SyncStatus onSettings={onSettings} />
-        <button type="button" className="icon-btn topbar-wear" onClick={onWear} aria-label="Vincular reloj Wear OS" title="Vincular reloj Wear OS">
-          <Icon name="watch" />
+        <button type="button" className="icon-btn topbar-wear" onClick={onWear} aria-label={wearLabel} title={wearLabel} data-linked={watch.linked ? 'true' : undefined}>
+          <span className="topbar-wear-glyph">
+            <Icon name="watch" filled={watch.linked} />
+            {watch.linked && <span className="watch-dot" aria-hidden="true" />}
+          </span>
         </button>
-        <AccountMenu onSettings={onSettings} onProjects={onProjects} onWear={onWear} onAccount={onAccount} accountCurrent={accountCurrent} />
+        <AccountMenu onSettings={onSettings} onProjects={onProjects} onWear={onWear} onAccount={onAccount} onSignOut={onSignOut} accountCurrent={accountCurrent} />
       </div>
     </header>
   )
@@ -654,15 +972,18 @@ function AccountMenu({
   onProjects,
   onWear,
   onAccount,
+  onSignOut,
   accountCurrent,
 }: {
   onSettings: () => void
   onProjects: () => void
   onWear: () => void
   onAccount: () => void
+  onSignOut: () => void
   accountCurrent: boolean
 }) {
   const { user } = useApp()
+  const watch = useWatchStatus()
   const { open, setOpen, root, trigger } = usePopover()
   const menuRef = useRef<HTMLDivElement>(null)
   const mode = getThemeMode()
@@ -727,7 +1048,7 @@ function AccountMenu({
             <Icon name="folder" size={20} /> Proyectos
           </button>
           <button type="button" role="menuitem" className="menu-item--compact" onClick={pick(onWear)}>
-            <Icon name="watch" size={20} /> Vincular reloj
+            <Icon name="watch" size={20} /> {watch.linked ? 'Reloj conectado' : 'Vincular reloj'}
           </button>
           <button type="button" role="menuitem" onClick={pick(onSettings)}>
             <Icon name="settings" size={20} /> Ajustes
@@ -742,7 +1063,7 @@ function AccountMenu({
             <span className="menu-trailing">{themeOpt.label}</span>
           </button>
           <div className="menu-sep" role="separator" />
-          <button type="button" role="menuitem" onClick={pick(() => void logout())}>
+          <button type="button" role="menuitem" onClick={pick(onSignOut)}>
             <Icon name="logout" size={20} /> {auth.mode === 'local' ? 'Salir del modo local' : 'Salir'}
           </button>
         </div>
@@ -769,13 +1090,18 @@ function LiveDock({ onOpen }: { onOpen: (id: string) => void }) {
   )[0]
   const running = first.state === 'running'
   const name = first.description || lk.projectName(first.project_id)
+  const mark = markFor(lk, first)
   const more = app.timers.length - 1
   return (
     <div className="live-dock" data-state={first.state} role="region" aria-label="Temporizador activo">
       <span className="live-dock-stripe" style={{ background: swatchVar(lk.swatch(first.project_id)) }} aria-hidden="true" />
       <button type="button" className="live-dock-main" onClick={() => onOpen(first.id)} aria-label={`${name}, ${running ? 'en marcha' : 'en pausa'}${more ? `, y ${more} más` : ''}. Abrir en Timers`}>
-        {running ? <span className="live-dot" aria-hidden="true" /> : <span className="pause-bars" aria-hidden="true" />}
-        <span className="live-dock-name">{name}</span>
+        {/* Like the Express bar: an emoji mark replaces the running dot; pause bars always show. */}
+        {running ? !mark.icon && <span className="live-dot" aria-hidden="true" /> : <span className="pause-bars" aria-hidden="true" />}
+        <span className="live-dock-name">
+          {mark.icon && <ActivityMark icon={mark.icon} color={mark.color} size={18} className="cw-inline-mark" />}
+          {name}
+        </span>
         {more > 0 && <span className="live-dock-more cw-metric">+{badgeText(more)}</span>}
         <span className="cw-timer live-dock-clock" aria-hidden="true">
           {fmtClock(elapsedMs(first, now))}
@@ -785,10 +1111,155 @@ function LiveDock({ onOpen }: { onOpen: (id: string) => void }) {
         type="button"
         className="icon-btn live-dock-toggle"
         aria-label={running ? `Pausar ${name}` : `Reanudar ${name}`}
-        onClick={() => void (running ? pauseTimer(first.id) : resumeTimer(first.id))}
+        onClick={() => {
+          if (running) haptic.light()
+          else haptic.confirm()
+          void (running ? pauseTimer(first.id) : resumeTimer(first.id))
+        }}
       >
-        <Icon name={running ? 'pause' : 'play_arrow'} filled />
+        {/* Resume never reuses ▶ (that glyph starts a new timer). */}
+        <Icon name={running ? 'pause' : 'resume'} filled />
       </button>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Wear OS: 1-tap pairing over Bluetooth (Android app only)
+// ---------------------------------------------------------------------------
+
+/**
+ * On the Android app with a nearby watch: creates a pairing code for this account and hands
+ * it (with the server URL) to the watch over Bluetooth. 'reached' when at least one watch got
+ * it; otherwise the caller shows the code as before. Never throws; no code is spent when no
+ * watch is nearby.
+ */
+async function pushWearPairOverBluetooth(): Promise<'reached' | 'none' | 'unsupported'> {
+  if (auth.mode !== 'remote' || !isWearBridgeAvailable()) return 'unsupported'
+  try {
+    const watches = await listConnectedWatches()
+    if (!watches.some((w) => w.is_nearby)) return 'none'
+    const pair = await api.wearPairCreate()
+    if (!pair?.code) return 'none'
+    const ttl = Date.parse(pair.expires_at) - Date.now()
+    const res = await pushWearPairConfig(storage.getServerUrl(), pair.code, Number.isFinite(ttl) && ttl > 0 ? ttl : undefined)
+    return res && res.reached > 0 ? 'reached' : 'none'
+  } catch {
+    return 'none'
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Opt-in idle reminder (Timing): never subtracts time on its own.
+// ---------------------------------------------------------------------------
+
+const IDLE_MS = 10 * 60_000
+
+interface IdleGap {
+  from: number
+  to: number
+  entryId: string
+  name: string
+}
+
+/**
+ * With `idle_reminder_enabled` and a running timer, watches reliable input (pointerdown /
+ * keydown) while this window has focus. A return after more than 10 minutes without input
+ * offers «Conservar» or «Revisar en editor». Time spent with the page hidden or the window
+ * unfocused is never treated as idle: the person may be working elsewhere.
+ */
+function IdleReminder() {
+  const app = useApp()
+  const lk = useLookup(app.catalog)
+  const enabled = app.settings.idle_reminder_enabled === true
+  const running = app.timers.some((t) => t.state === 'running')
+  const [gap, setGap] = useState<IdleGap | null>(null)
+  const lastInput = useRef(Date.now())
+  const unreliable = useRef(false)
+  // Read through a ref: background syncs replace the catalog and must not restart the watch.
+  const lkRef = useRef(lk)
+  lkRef.current = lk
+
+  useEffect(() => {
+    if (!enabled || !running) {
+      setGap(null)
+      return
+    }
+    lastInput.current = Date.now()
+    unreliable.current = typeof document.hasFocus === 'function' ? !document.hasFocus() : false
+    const onInput = () => {
+      const now = Date.now()
+      const from = lastInput.current
+      lastInput.current = now
+      if (unreliable.current) {
+        unreliable.current = false
+        return
+      }
+      if (now - from < IDLE_MS) return
+      const t = getState()
+        .timers.filter((x) => x.state === 'running' && Date.parse(x.start_time) <= from)
+        .sort((a, b) => a.start_time.localeCompare(b.start_time))[0]
+      if (!t) return
+      const l = lkRef.current
+      setGap({ from, to: now, entryId: t.id, name: t.description || l.quick(t.quick_activity_id)?.name || l.projectName(t.project_id) })
+      haptic.warning()
+    }
+    const onHidden = () => {
+      if (document.visibilityState === 'hidden') unreliable.current = true
+    }
+    const onBlur = () => {
+      unreliable.current = true
+    }
+    window.addEventListener('pointerdown', onInput, { capture: true, passive: true })
+    window.addEventListener('keydown', onInput, { capture: true, passive: true })
+    document.addEventListener('visibilitychange', onHidden)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('pointerdown', onInput, { capture: true })
+      window.removeEventListener('keydown', onInput, { capture: true })
+      document.removeEventListener('visibilitychange', onHidden)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [enabled, running])
+
+  if (!gap || !enabled) return null
+  const mins = Math.round((gap.to - gap.from) / 60_000)
+  const tz = app.settings.timezone
+  const tf = app.settings.time_format
+  const entry = app.timers.find((t) => t.id === gap.entryId)
+  const mark = entry ? markFor(lk, entry) : null
+  return (
+    <div className="cw-idle" role="alertdialog" aria-labelledby="cw-idle-title" aria-describedby="cw-idle-body">
+      {mark?.icon && <ActivityMark icon={mark.icon} color={mark.color} size={20} />}
+      <p className="cw-idle__text">
+        <strong id="cw-idle-title">Sin actividad {mins} min</strong>
+        <span id="cw-idle-body">
+          «{gap.name}» siguió contando desde las {fmtTime(gap.from, tz, tf)}. Nada se ha descontado.
+        </span>
+      </p>
+      <span className="cw-idle__actions">
+        <button
+          type="button"
+          className="cw-idle__keep"
+          onClick={() => {
+            haptic.confirm()
+            setGap(null)
+          }}
+        >
+          Conservar
+        </button>
+        <button
+          type="button"
+          className="cw-idle__review"
+          onClick={() => {
+            haptic.confirm()
+            setGap(null)
+            openEditor({ entryId: gap.entryId })
+          }}
+        >
+          Revisar en editor
+        </button>
+      </span>
     </div>
   )
 }

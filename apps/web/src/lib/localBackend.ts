@@ -5,14 +5,36 @@ import { computeGoalProgress, entriesToCsv } from './analytics'
 import type { RequestOptions } from './api'
 import { ApiError } from './errors'
 import { blobStore, uid } from './storage'
-import { entryEnd, localPause, localResume, localStop } from './timer'
+import {
+  DEFAULT_POMODORO_CYCLES,
+  applyTimePatch,
+  entryEnd,
+  localPause,
+  localResume,
+  localStop,
+  pomodoroReset,
+  pomodoroResolveDue,
+  pomodoroSettleIdle,
+  pomodoroSkipBreak,
+  pomodoroStartBreak,
+  pomodoroSyncEntry,
+  splitAtError,
+  splitSegments,
+} from './timer'
 import { endOfDay, startOfDay } from './time'
+import { normalizeIcon } from './icons'
 import {
   DEFAULT_SETTINGS,
   EMPTY_CATALOG,
+  attachmentMime,
+  attachmentName,
+  attachmentSize,
   type AttachmentMeta,
   type Catalog,
   type Goal,
+  type PomodoroSession,
+  type ReportAttachmentItem,
+  type ReportAttachmentsPage,
   type TimeEntry,
   type User,
   type UserSettings,
@@ -26,7 +48,12 @@ interface LocalDb extends Catalog {
   settings: UserSettings
   entries: TimeEntry[]
   goals: Goal[]
+  /** Pomodoro blocks, oldest first; the last one is the current session. */
+  pomodoro: PomodoroSession[]
 }
+
+/** Pomodoro blocks kept on the device (older ones only served idempotent retries). */
+const MAX_POMODORO_HISTORY = 50
 
 function freshDb(): LocalDb {
   const now = new Date().toISOString()
@@ -36,6 +63,7 @@ function freshDb(): LocalDb {
     settings: { ...DEFAULT_SETTINGS },
     entries: [],
     goals: [],
+    pomodoro: [],
   }
 }
 
@@ -49,6 +77,7 @@ function load(): LocalDb {
   } catch {
     db = freshDb()
   }
+  if (!Array.isArray(db.pomodoro)) db.pomodoro = []
   return db
 }
 
@@ -86,8 +115,77 @@ const DEFAULTS: Record<CollectionName, Record<string, unknown>> = {
   clients: { archived: false },
   projects: { color: '#405869', icon: null, pinned: false, archived: false, client_id: null },
   tasks: { completed: false, archived: false },
-  tags: { archived: false, color: null },
+  tags: { archived: false, color: null, icon: null },
   quick_activities: { description: '', tag_ids: [], color: '#943B20', icon: null, sort_order: 0, pinned_to_wear: false, archived: false },
+}
+
+/** Same rule as the server (`normalize_icon`): Material key or one emoji; blank clears. */
+function checkIcon(b: Record<string, unknown>) {
+  if (!('icon' in b)) return
+  const v = normalizeIcon(typeof b.icon === 'string' ? b.icon : null)
+  if (v === undefined) throw new LocalError(422, 'El distintivo debe ser un único emoji o un icono', 'icon')
+  b.icon = v
+}
+
+const NO_PROJECT = '__none__'
+const REPORT_PAGE = 12
+const REPORT_PAGE_MAX = 50
+
+/** `GET /reports/attachments` on the device: same filters, order and cursor as the server. */
+function reportAttachments(d: LocalDb, q: Record<string, unknown>): ReportAttachmentsPage {
+  const tz = d.settings.timezone
+  const isKey = (v: unknown) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)
+  if (!isKey(q.from) || !isKey(q.to)) throw new LocalError(422, 'Indica el rango de fechas', 'from')
+  if (String(q.from) > String(q.to)) throw new LocalError(422, 'El inicio no puede ser posterior al fin', 'from')
+  const from = startOfDay(String(q.from), tz)
+  const to = endOfDay(String(q.to), tz)
+  const list = (v: unknown) =>
+    String(v ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+  const projectIds = list(q.project_ids)
+  const unassigned = projectIds.includes(NO_PROJECT) || q.include_unassigned === true || q.include_unassigned === 'true'
+  const projects = projectIds.filter((p) => p !== NO_PROJECT)
+  const tags = list(q.tag_ids)
+  const limit = Math.min(REPORT_PAGE_MAX, Math.max(1, Number(q.limit) || REPORT_PAGE))
+  let cursor: [number, string] | null = null
+  if (typeof q.cursor === 'string' && q.cursor) {
+    const [ms, aid] = q.cursor.split('_')
+    if (!aid || !Number.isFinite(Number(ms))) throw new LocalError(422, 'Cursor no válido', 'cursor')
+    cursor = [Number(ms), aid]
+  }
+  const items: Array<ReportAttachmentItem & { _start: number }> = []
+  for (const e of d.entries) {
+    if (e.deleted_at || !e.attachments?.length) continue
+    if (!(Date.parse(e.start_time) < to && entryEnd(e) > from)) continue
+    if ((projects.length || unassigned) && !(e.project_id ? projects.includes(e.project_id) : unassigned)) continue
+    if (tags.length && !e.tag_ids?.some((t) => tags.includes(t))) continue
+    for (const a of e.attachments) {
+      if (a.deleted_at) continue
+      items.push({
+        _start: Date.parse(e.start_time),
+        id: a.id,
+        entry_id: e.id,
+        entry_description: e.description,
+        entry_start_at: e.start_time,
+        entry_type: e.kind,
+        project_id: e.project_id ?? null,
+        filename: attachmentName(a),
+        mime_type: attachmentMime(a),
+        size_bytes: attachmentSize(a),
+        created_at: a.created_at ?? e.created_at,
+      })
+    }
+  }
+  items.sort((a, b) => b._start - a._start || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+  const after = cursor ? items.filter((i) => i._start < cursor[0] || (i._start === cursor[0] && i.id < cursor[1])) : items
+  const page = after.slice(0, limit)
+  const last = page[page.length - 1]
+  return {
+    items: page.map(({ _start, ...item }) => item),
+    next_cursor: after.length > limit && last ? `${last._start}_${last.id}` : null,
+  }
 }
 
 function requireName(b: Record<string, unknown>) {
@@ -95,29 +193,202 @@ function requireName(b: Record<string, unknown>) {
   b.name = b.name.trim()
 }
 
-function stopOthers(d: LocalDb, at: string) {
-  d.entries = d.entries.map((e) => (e.state !== 'completed' && !e.deleted_at ? localStop(e, at) : e))
+/** The linked Pomodoro focus block follows every entry change (server `on_entry_committed`). */
+function syncPomodoro(d: LocalDb, e: TimeEntry, nowMs = Date.now()) {
+  d.pomodoro = d.pomodoro.map((s) => (s.phase === 'focus' && s.entry_id === e.id ? pomodoroSyncEntry(s, e, nowMs) : s))
 }
 
+function stopOthers(d: LocalDb, at: string, keep?: string): TimeEntry[] {
+  const stopped: TimeEntry[] = []
+  d.entries = d.entries.map((e) => {
+    if (e.state === 'completed' || e.deleted_at || e.id === keep) return e
+    const next = { ...localStop(e, at), revision: (e.revision ?? 0) + 1 }
+    stopped.push(next)
+    return next
+  })
+  for (const e of stopped) syncPomodoro(d, e)
+  return stopped
+}
+
+/**
+ * Closes due Pomodoro work as the server sweep would: a due focus block stops
+ * its own entry exactly at the due instant (also after the device slept or
+ * the page was closed), a due break returns to idle. Breaks are never logged.
+ */
+function resolveDuePomodoro(d: LocalDb, nowMs = Date.now()): boolean {
+  let changed = false
+  d.pomodoro = d.pomodoro.map((s) => {
+    const entry = s.entry_id ? d.entries.find((x) => x.id === s.entry_id) : undefined
+    const r = pomodoroResolveDue(s, entry, nowMs)
+    if (!r) return s
+    changed = true
+    if (r.entry) {
+      const stopped = { ...r.entry, revision: (r.entry.revision ?? 0) + 1 }
+      d.entries = d.entries.map((x) => (x.id === stopped.id ? stopped : x))
+    }
+    return r.session
+  })
+  if (changed) save()
+  return changed
+}
+
+const latestPomodoro = (d: LocalDb): PomodoroSession | null => d.pomodoro[d.pomodoro.length - 1] ?? null
+
+function replacePomodoro(d: LocalDb, s: PomodoroSession) {
+  d.pomodoro = d.pomodoro.map((x) => (x.id === s.id ? s : x))
+}
+
+const BLOCK_ID = /^[A-Za-z0-9_-]{1,64}$/
+
+function pomodoroSeconds(v: unknown, field: string): number {
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < 1 || v > 86_400)
+    throw new LocalError(422, 'La duración debe ser un número entero positivo de segundos (máximo un día)', field)
+  return v
+}
+
+/**
+ * Start/end edits move only the first segment's start and the last segment's
+ * end (pauses kept, like the server). Local extra: moving a whole multi-segment
+ * block (start and end shifted by the same delta) shifts every segment.
+ */
 function patchTimes(e: TimeEntry, start?: string, end?: string): TimeEntry {
   if (!start && !end) return e
-  const s = start ?? e.start_time
-  if (e.state !== 'completed') {
-    // Active timers may only move their start; keep segments consistent.
-    const segs = [...e.segments]
-    if (segs[0]) segs[0] = { ...segs[0], started_at: s }
-    return { ...e, start_time: s, segments: segs }
+  if (start && end && e.state === 'completed' && e.segments.length > 1) {
+    const delta = Date.parse(start) - Date.parse(e.start_time)
+    if (delta !== 0 && Date.parse(end) - entryEnd(e) === delta) {
+      const shift = (iso: string | null) => (iso ? new Date(Date.parse(iso) + delta).toISOString() : iso)
+      return { ...e, start_time: start, end_time: end, segments: e.segments.map((g) => ({ started_at: shift(g.started_at)!, ended_at: shift(g.ended_at) })) }
+    }
   }
-  const en = end ?? e.end_time ?? s
-  if (Date.parse(en) <= Date.parse(s)) throw new LocalError(422, 'El fin debe ser posterior al inicio', 'end_time')
-  const oldS = Date.parse(e.start_time)
-  const oldE = entryEnd(e)
-  const delta = Date.parse(s) - oldS
-  if (e.segments.length > 1 && Date.parse(en) - oldE === delta) {
-    const shift = (iso: string | null) => (iso ? new Date(Date.parse(iso) + delta).toISOString() : iso)
-    return { ...e, start_time: s, end_time: en, segments: e.segments.map((g) => ({ started_at: shift(g.started_at)!, ended_at: shift(g.ended_at) })) }
+  const next = applyTimePatch(e, { start_time: start, end_time: end })
+  if (!next) {
+    if (end && e.state !== 'completed') throw new LocalError(422, 'Solo los registros detenidos tienen un fin editable', 'end_time')
+    if (start && e.state !== 'completed') throw new LocalError(422, 'Un temporizador activo no puede empezar en el futuro', 'start_time')
+    throw new LocalError(422, end ? 'El fin debe ser posterior al inicio' : 'El inicio debe ser anterior al fin del primer tramo', end ? 'end_time' : 'start_time')
   }
-  return { ...e, start_time: s, end_time: en, segments: [{ started_at: s, ended_at: en }] }
+  return next
+}
+
+interface NewTimerFields {
+  id?: string
+  description?: string
+  project_id?: string | null
+  task_id?: string | null
+  tag_ids?: string[]
+  quick_activity_id?: string | null
+  started_at?: string
+}
+
+/** A running timer (server `start_timer_in`); a past `started_at` backdates it, a future one is clamped to now. */
+function newTimer(d: LocalDb, b: NewTimerFields, at: string): TimeEntry {
+  const start = b.started_at && Date.parse(b.started_at) < Date.parse(at) ? new Date(Date.parse(b.started_at)).toISOString() : at
+  const e: TimeEntry = {
+    id: typeof b.id === 'string' && b.id && !d.entries.some((x) => x.id === b.id) ? b.id : uid(),
+    user_id: d.user.id,
+    description: b.description ?? '',
+    notes: '',
+    project_id: b.project_id ?? null,
+    task_id: b.task_id ?? null,
+    tag_ids: b.tag_ids ?? [],
+    quick_activity_id: b.quick_activity_id ?? null,
+    kind: 'logged',
+    state: 'running',
+    segments: [{ started_at: start, ended_at: null }],
+    start_time: start,
+    end_time: null,
+    revision: 1,
+    deleted_at: null,
+    created_at: at,
+    updated_at: at,
+    attachments: [],
+  }
+  if (b.quick_activity_id && !e.description) {
+    const qa = d.quick_activities.find((x) => x.id === b.quick_activity_id)
+    if (qa) Object.assign(e, { description: qa.description || qa.name, project_id: e.project_id ?? qa.project_id, task_id: e.task_id ?? qa.task_id, tag_ids: e.tag_ids.length ? e.tag_ids : qa.tag_ids })
+  }
+  d.entries.push(e)
+  return e
+}
+
+function pomodoroRoute(d: LocalDb, method: string, action: string | undefined, body: Record<string, unknown> | undefined, at: string): unknown {
+  const nowMs = Date.parse(at)
+  resolveDuePomodoro(d, nowMs)
+  if (method === 'GET' && !action) return { session: latestPomodoro(d) }
+  if (method !== 'POST') throw new LocalError(405, 'Método no admitido')
+  if (action === 'start') {
+    const b = clean<Record<string, unknown>>(body)
+    const blockId = typeof b.block_id === 'string' && b.block_id.trim() ? b.block_id.trim() : uid()
+    const existing = d.pomodoro.find((s) => s.block_id === blockId)
+    if (existing) {
+      const started = d.entries.find((x) => x.id === existing.entry_id)
+      if (!started) throw new LocalError(404, 'Registro no encontrado')
+      return { session: existing, started, stopped: [] }
+    }
+    if (!BLOCK_ID.test(blockId)) throw new LocalError(422, 'Identificador de bloque no válido', 'block_id')
+    const focus = pomodoroSeconds(b.focus_seconds, 'focus_seconds')
+    const short = pomodoroSeconds(b.short_seconds, 'short_seconds')
+    const long = pomodoroSeconds(b.long_seconds, 'long_seconds')
+    const latest = latestPomodoro(d)
+    const rawCycles = b.cycles_per_long_break ?? latest?.cycles_per_long_break ?? DEFAULT_POMODORO_CYCLES
+    if (typeof rawCycles !== 'number' || !Number.isInteger(rawCycles) || rawCycles < 1 || rawCycles > 12)
+      throw new LocalError(422, 'Los bloques por serie deben estar entre 1 y 12', 'cycles_per_long_break')
+    const cycles = rawCycles
+    if (latest?.phase === 'focus') throw new LocalError(409, 'Ya hay un bloque de enfoque en marcha')
+    if (latest && (latest.phase === 'short_break' || latest.phase === 'long_break')) replacePomodoro(d, pomodoroSettleIdle(latest, nowMs))
+    const entryReq = { ...b, ...clean<Record<string, unknown>>(b.entry) } as NewTimerFields & { exclusive?: boolean }
+    const exclusive = entryReq.exclusive === true || !d.settings.allow_multiple_timers
+    const stopped = exclusive ? stopOthers(d, at) : []
+    const started = newTimer(d, entryReq, at)
+    let session: PomodoroSession = {
+      id: uid(),
+      block_id: blockId,
+      cycle_index: Math.min(cycles, Math.max(1, latest?.cycle_index ?? 1)),
+      cycles_per_long_break: cycles,
+      phase: 'focus',
+      entry_id: started.id,
+      focus_seconds: focus,
+      short_seconds: short,
+      long_seconds: long,
+      due_at: null,
+      paused: false,
+      remaining_seconds: focus,
+      version: 0,
+      updated_at: at,
+    }
+    session = pomodoroSyncEntry(session, started, nowMs)
+    if (session.version < 1) session = { ...session, version: 1 }
+    d.pomodoro = [...d.pomodoro, session].slice(-MAX_POMODORO_HISTORY)
+    save()
+    return { session, started, stopped }
+  }
+  const latest = latestPomodoro(d)
+  if (action === 'break') {
+    if (!latest) throw new LocalError(409, 'No hay ninguna sesión Pomodoro')
+    const next = pomodoroStartBreak(latest, nowMs)
+    if (!next) throw new LocalError(409, 'El descanso empieza al completar un bloque de enfoque')
+    replacePomodoro(d, next)
+    save()
+    return { session: next }
+  }
+  if (action === 'skip') {
+    if (!latest) return { session: null }
+    const next = pomodoroSkipBreak(latest, nowMs)
+    if (!next) throw new LocalError(409, 'Hay un bloque de enfoque en marcha: detenlo en su lugar')
+    replacePomodoro(d, next)
+    save()
+    return { session: next }
+  }
+  if (action === 'reset') {
+    if (!latest) return { session: null }
+    const focusEntry = latest.phase === 'focus' ? latest.entry_id : null
+    const next = pomodoroReset(latest, nowMs)
+    replacePomodoro(d, next)
+    // A running focus entry keeps its real time.
+    d.entries = d.entries.map((e) => (e.id === focusEntry && e.state !== 'completed' && !e.deleted_at ? { ...localStop(e, at), revision: (e.revision ?? 0) + 1 } : e))
+    save()
+    return { session: next }
+  }
+  throw new LocalError(404, 'Ruta local no disponible')
 }
 
 async function route(method: string, path: string, opts: RequestOptions): Promise<unknown> {
@@ -136,9 +407,14 @@ async function route(method: string, path: string, opts: RequestOptions): Promis
   const putEntry = (e: TimeEntry) => {
     const next = { ...e, revision: (e.revision ?? 0) + 1, updated_at: at }
     d.entries = d.entries.map((x) => (x.id === e.id ? next : x))
+    syncPomodoro(d, next, Date.parse(at))
     save()
     return next
   }
+
+  if (head === 'pomodoro') return pomodoroRoute(d, method, id, body, at)
+  // Timers and entries never show a focus block running past its end.
+  if (head === 'timers' || head === 'entries') resolveDuePomodoro(d, Date.parse(at))
 
   if (head === 'auth') {
     if (id === 'me') return d.user
@@ -169,6 +445,7 @@ async function route(method: string, path: string, opts: RequestOptions): Promis
     if (method === 'POST' && !id) {
       const b = { ...DEFAULTS[coll], ...clean<Record<string, unknown>>(body) }
       requireName(b)
+      checkIcon(b)
       if (coll === 'tasks' && !b.project_id) throw new LocalError(422, 'La tarea necesita un proyecto', 'project_id')
       const item = { ...b, id: uid(), user_id: d.user.id, revision: 1, updated_at: at, deleted_at: null }
       list.push(item)
@@ -180,6 +457,7 @@ async function route(method: string, path: string, opts: RequestOptions): Promis
     if (method === 'PATCH') {
       const b = clean<Record<string, unknown>>(body)
       if ('name' in b) requireName(b)
+      checkIcon(b)
       list[idx] = { ...list[idx], ...b, id, revision: Number(list[idx].revision ?? 0) + 1, updated_at: at }
       save()
       return list[idx]
@@ -195,33 +473,9 @@ async function route(method: string, path: string, opts: RequestOptions): Promis
   if (head === 'timers') {
     if (method === 'GET') return d.entries.filter((e) => e.state !== 'completed' && !e.deleted_at)
     if (id === 'start') {
-      const b = clean<TimeEntry & { exclusive?: boolean }>(body)
+      const b = clean<NewTimerFields & { exclusive?: boolean }>(body)
       if (b.exclusive || !d.settings.allow_multiple_timers) stopOthers(d, at)
-      const e: TimeEntry = {
-        id: uid(),
-        user_id: d.user.id,
-        description: b.description ?? '',
-        notes: '',
-        project_id: b.project_id ?? null,
-        task_id: b.task_id ?? null,
-        tag_ids: b.tag_ids ?? [],
-        quick_activity_id: b.quick_activity_id ?? null,
-        kind: 'logged',
-        state: 'running',
-        segments: [{ started_at: at, ended_at: null }],
-        start_time: at,
-        end_time: null,
-        revision: 1,
-        deleted_at: null,
-        created_at: at,
-        updated_at: at,
-        attachments: [],
-      }
-      if (b.quick_activity_id && !e.description) {
-        const qa = d.quick_activities.find((x) => x.id === b.quick_activity_id)
-        if (qa) Object.assign(e, { description: qa.description || qa.name, project_id: e.project_id ?? qa.project_id, task_id: e.task_id ?? qa.task_id, tag_ids: e.tag_ids.length ? e.tag_ids : qa.tag_ids })
-      }
-      d.entries.push(e)
+      const e = newTimer(d, b, at)
       save()
       return e
     }
@@ -232,12 +486,18 @@ async function route(method: string, path: string, opts: RequestOptions): Promis
     }
     if (action === 'resume') {
       if (e.state === 'running') throw new LocalError(409, 'El temporizador ya está en marcha')
-      if (!d.settings.allow_multiple_timers) stopOthers(d, at)
+      if (!d.settings.allow_multiple_timers) stopOthers(d, at, id)
       // A completed timer can be reopened (Undo after Stop): the gap becomes a pause.
       const cur = findEntry(id)
       return putEntry(localResume({ ...cur, state: 'paused', end_time: null }, at))
     }
-    if (action === 'stop') return putEntry(localStop(e, at))
+    if (action === 'stop') {
+      // A focus block closed at its due time (resolved above) stays as it is.
+      if (e.state === 'completed') return e
+      // `{ at }` stops at that instant, clamped like the server.
+      const b = clean<{ at?: unknown }>(body)
+      return putEntry(localStop(e, at, typeof b.at === 'string' ? b.at : undefined))
+    }
   }
 
   if (head === 'entries') {
@@ -278,6 +538,33 @@ async function route(method: string, path: string, opts: RequestOptions): Promis
       const e = findEntry(id)
       return putEntry({ ...e, deleted_at: null })
     }
+    if (action === 'split' && method === 'POST') {
+      const e = findEntry(id)
+      if (e.deleted_at) throw new LocalError(404, 'Registro no encontrado')
+      const splitAt = String(clean<{ split_at?: unknown }>(body).split_at ?? '')
+      const err = splitAtError(e, splitAt)
+      if (err) throw new LocalError(422, err, e.state === 'completed' ? 'split_at' : 'state')
+      const parts = splitSegments(e, splitAt)
+      if (!parts) throw new LocalError(422, 'No se pudo dividir el registro', 'split_at')
+      const lastEnd = (segs: typeof parts.before) => segs[segs.length - 1].ended_at ?? null
+      const first = putEntry({ ...e, segments: parts.before, start_time: parts.before[0].started_at, end_time: lastEnd(parts.before) })
+      const second: TimeEntry = {
+        ...e,
+        id: uid(),
+        notes: '',
+        attachments: [],
+        segments: parts.after,
+        start_time: parts.after[0].started_at,
+        end_time: lastEnd(parts.after),
+        revision: 1,
+        deleted_at: null,
+        created_at: at,
+        updated_at: at,
+      }
+      d.entries.push(second)
+      save()
+      return { first, second }
+    }
     if (action === 'attachments' && method === 'POST') {
       const e = findEntry(id)
       const file = opts.form?.get('file')
@@ -307,7 +594,8 @@ async function route(method: string, path: string, opts: RequestOptions): Promis
       return putEntry(next)
     }
     if (method === 'DELETE') {
-      putEntry({ ...e, deleted_at: at })
+      // Time in the trash never counts: an active timer stops when deleted.
+      putEntry({ ...localStop(e, at), deleted_at: at })
       return undefined
     }
   }
@@ -365,6 +653,8 @@ async function route(method: string, path: string, opts: RequestOptions): Promis
       return undefined
     }
   }
+
+  if (head === 'reports' && id === 'attachments' && method === 'GET') return reportAttachments(d, q)
 
   if (head === 'reports' && id === 'export.csv') {
     const tz = String(q.tz || d.settings.timezone)

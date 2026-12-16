@@ -21,6 +21,16 @@ type ProvidersState = { status: 'loading' } | { status: 'ok'; value: AuthProvide
 
 export const ACCOUNT_TITLE_ID = 'account-title'
 
+/** Tab requested before the page mounted («Gestionar en Dispositivos»); consumed once. */
+let requestedTab: Tab | null = null
+const TAB_EVENT = 'cw-account-tab'
+
+/** Opens `tab` on the account page, whether it is already on screen or about to mount. */
+export function requestAccountTab(tab: Tab) {
+  requestedTab = tab
+  window.dispatchEvent(new Event(TAB_EVENT))
+}
+
 interface Props {
   /** Opens Ajustes at the sync-server connection (local-only mode). */
   onConnectServer: () => void
@@ -60,8 +70,19 @@ function RemoteAccount() {
   const app = useApp()
   const user = app.user
   const isAdmin = user?.is_admin === true
-  const [tab, setTab] = useState<Tab>('profile')
-  const [focusTab, setFocusTab] = useState<Tab>('profile')
+  const [tab, setTab] = useState<Tab>(() => requestedTab ?? 'profile')
+  const [focusTab, setFocusTab] = useState<Tab>(tab)
+  useEffect(() => {
+    const take = () => {
+      if (!requestedTab) return
+      setTab(requestedTab)
+      setFocusTab(requestedTab)
+      requestedTab = null
+    }
+    take()
+    window.addEventListener(TAB_EVENT, take)
+    return () => window.removeEventListener(TAB_EVENT, take)
+  }, [])
   const [providers, setProviders] = useState<ProvidersState>({ status: 'loading' })
   const [meState, setMeState] = useState<'loading' | 'ok' | 'offline' | 'error'>('loading')
   const [meError, setMeError] = useState<string | null>(null)

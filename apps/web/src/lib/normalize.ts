@@ -3,7 +3,7 @@
 // `cw.cache.v1` snapshot in localStorage. Rendering code may assume the
 // invariants below; anything that cannot satisfy them is dropped, never
 // rendered, so a malformed record can no longer white-screen the app.
-import type { AttachmentMeta, Catalog, Goal, GoalProgress, TimeEntry, TimerSegment, User } from './types'
+import type { AttachmentMeta, Catalog, Goal, GoalProgress, PomodoroPhase, PomodoroSession, TimeEntry, TimerSegment, User } from './types'
 import { EMPTY_CATALOG } from './types'
 
 type Rec = Record<string, unknown>
@@ -112,6 +112,57 @@ export function normalizeStartResponse(raw: unknown): { started: TimeEntry | nul
     return { started: normalizeEntry(raw.started), stopped: normalizeEntries(raw.stopped) }
   }
   return { started: normalizeEntry(raw), stopped: [] }
+}
+
+// ---------------------------------------------------------------------------
+// Pomodoro
+// ---------------------------------------------------------------------------
+
+const POMODORO_PHASES: readonly PomodoroPhase[] = ['idle', 'focus', 'short_break', 'long_break']
+const int = (v: unknown, fallback: number): number => {
+  const n = num(v)
+  return n === undefined ? fallback : Math.trunc(n)
+}
+
+/** A Pomodoro session (`tracker-core::models::PomodoroSession`), or `null`. */
+export function normalizePomodoro(raw: unknown): PomodoroSession | null {
+  if (!isRec(raw) || typeof raw.id !== 'string' || !raw.id) return null
+  const phase = POMODORO_PHASES.find((p) => p === raw.phase)
+  if (!phase) return null
+  const focus = int(raw.focus_seconds, 0)
+  if (focus <= 0) return null
+  const cycles = Math.max(1, int(raw.cycles_per_long_break, 4))
+  return {
+    id: raw.id,
+    block_id: str(raw.block_id),
+    cycle_index: Math.min(cycles, Math.max(1, int(raw.cycle_index, 1))),
+    cycles_per_long_break: cycles,
+    phase,
+    entry_id: optStr(raw.entry_id),
+    focus_seconds: focus,
+    short_seconds: Math.max(1, int(raw.short_seconds, 300)),
+    long_seconds: Math.max(1, int(raw.long_seconds, 1200)),
+    due_at: isIso(raw.due_at) ? raw.due_at : null,
+    paused: raw.paused === true,
+    remaining_seconds: Math.max(0, int(raw.remaining_seconds, focus)),
+    version: int(raw.version, 0),
+    updated_at: isIso(raw.updated_at) ? raw.updated_at : new Date(0).toISOString(),
+  }
+}
+
+/** `GET /pomodoro` and transitions answer `{ session }`; accept a bare session too. */
+export function normalizePomodoroState(raw: unknown): PomodoroSession | null {
+  if (isRec(raw) && 'session' in raw) return normalizePomodoro(raw.session)
+  return normalizePomodoro(raw)
+}
+
+/** `POST /pomodoro/start` → `{ session, started, stopped }`, or `null` when malformed. */
+export function normalizeStartPomodoro(raw: unknown): { session: PomodoroSession; started: TimeEntry; stopped: TimeEntry[] } | null {
+  if (!isRec(raw)) return null
+  const session = normalizePomodoro(raw.session)
+  const started = normalizeEntry(raw.started)
+  if (!session || !started) return null
+  return { session, started, stopped: normalizeEntries(raw.stopped) }
 }
 
 // ---------------------------------------------------------------------------

@@ -1,14 +1,17 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { calendarBlock } from '../../styles/tokens'
+import { haptic } from '../../lib/haptics'
 import { useResolvedTheme } from '../../lib/colors'
 import type { Lookup } from '../../lib/lookup'
 import { updateEntry } from '../../lib/store'
 import { entryEnd } from '../../lib/timer'
-import { addDays, dayKey, fmtLongDay, fmtTime, fmtWeekdayShort, minutesInDay, MINUTE, parseKey, wallToUtc, zonedParts } from '../../lib/time'
+import { addDays, dayKey, fmtLongDay, fmtTime, fmtWeekdayShort, minutesInDay, MINUTE, parseKey, wallToUtc } from '../../lib/time'
 import type { TimeEntry, TimeFormat } from '../../lib/types'
 import { openEditor } from '../../components/EntryEditor'
 import { Icon } from '../../components/Icon'
+import { buildDayAxis } from './dayAxis'
 import { layoutColumns, snap, SNAP_MIN } from './layout'
+import { fitSlot, resizeSlot, type Busy, type Slot } from './slot'
 
 /** Smallest tappable block (px). Shorter entries render as a pill that shows their true length. */
 /** Below this true height a block cannot hold a label or a comfortable target; its agenda row takes over. */
@@ -17,6 +20,19 @@ const MIN_BLOCK_PX = 24
 const MICRO_VISUAL_PX = 3
 
 type DragMode = 'move' | 'start' | 'end'
+
+/** A selected empty slot, in axis minutes of its day, waiting for a second tap. */
+interface DraftSlot extends Slot {
+  day: string
+  lane: string
+}
+
+/** «45 min», «1 h», «1 h 30 min». */
+const fmtSpan = (min: number) => {
+  const h = Math.floor(min / 60)
+  const m = Math.round(min % 60)
+  return h ? (m ? `${h} h ${m} min` : `${h} h`) : `${m} min`
+}
 
 interface Gesture {
   id: string
@@ -44,6 +60,8 @@ interface Props {
   now: number
   today: string
   plannedProjectColor: boolean
+  /** Day selected in the agenda: where the keyboard slot cursor starts. */
+  selectedDay: string
   /** Compact window: 48px hour gutter and only a few readable columns in view, scrolling within the range. */
   compact?: boolean
 }
@@ -53,28 +71,43 @@ const DAY_MIN = 96
 const SPLIT_LANE_MIN = 72
 
 const MIN_DUR = SNAP_MIN * MINUTE
+/** A tap that travels further than this (px) or scrolls the grid is a scroll, never a creation. */
+const TAP_SLOP = 8
+/** Holding a block this long without moving signals that it is grabbed. */
+const HOLD_MS = 450
+/** Default length of a slot created from empty space (shortened to fit a free gap). */
+const TAP_DRAFT_MIN = 60
+/** Where the keyboard cursor starts on days other than today. */
+const CURSOR_HOUR = 9
+
+/** Rounds an instant to the quarter hour (every current UTC offset is a multiple of it). */
+const snapInstant = (t: number) => Math.round(t / (SNAP_MIN * MINUTE)) * SNAP_MIN * MINUTE
 
 function preview(g: Gesture, tz: string): [number, number] {
   const startKey = dayKey(g.startMs, tz)
   const startWall = minutesInDay(g.startMs, startKey, tz)
   const key = addDays(startKey, g.dayDelta)
+  // Changing day keeps the wall-clock time; moving along the axis adds elapsed minutes, so
+  // 23 h and 25 h days behave like the grid that is drawn.
   if (g.mode === 'start') {
-    const ns = Math.min(wallToUtc(key, snap(startWall + g.edgeMin), tz), g.endMs - MIN_DUR)
+    const ns = Math.min(snapInstant(g.startMs + g.edgeMin * MINUTE), g.endMs - MIN_DUR)
     return [ns, g.endMs]
   }
-  const ns = g.moveMin || g.dayDelta ? wallToUtc(key, snap(startWall + g.moveMin), tz) : g.startMs
+  const base = g.dayDelta ? wallToUtc(key, startWall, tz) : g.startMs
+  const ns = g.moveMin || g.dayDelta ? snapInstant(base + g.moveMin * MINUTE) : g.startMs
   const dur = g.endMs - g.startMs
   if (g.mode === 'end' || g.edgeMin) {
-    const endWall = minutesInDay(g.endMs, startKey, tz)
-    const ne = g.edgeMin ? wallToUtc(key, snap(endWall + g.moveMin + g.edgeMin), tz) : ns + dur
+    const ne = g.edgeMin ? snapInstant(ns + dur + g.edgeMin * MINUTE) : ns + dur
     return [ns, Math.max(ne, ns + MIN_DUR)]
   }
   return [ns, ns + dur]
 }
 
-export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, now, today, plannedProjectColor, compact = false }: Props) {
+export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, now, today, plannedProjectColor, selectedDay, compact = false }: Props) {
   const theme = useResolvedTheme()
   const pxPerMin = pxPerHour / 60
+  // Hours come from the real length of the visible days (23 h / 25 h on clock changes).
+  const axis = useMemo(() => buildDayAxis(days, tz), [days, tz])
   const scrollRef = useRef<HTMLDivElement>(null)
   const daysRef = useRef<HTMLDivElement>(null)
   const [gesture, setGesture] = useState<Gesture | null>(null)
@@ -82,7 +115,14 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
   gestureRef.current = gesture
   const [announce, setAnnounce] = useState('')
   const [viewW, setViewW] = useState(0)
-  const gutterW = compact ? 48 : 56
+  const gutterW = 48
+  const holdTimer = useRef<number | null>(null)
+  const slotPress = useRef<{ x: number; y: number; top: number; left: number; id: number; scroll: boolean } | null>(null)
+  const clearHold = () => {
+    if (holdTimer.current !== null) window.clearTimeout(holdTimer.current)
+    holdTimer.current = null
+  }
+  useEffect(() => clearHold, [])
 
   // Track the scroller width so columns can size themselves to readable widths.
   useLayoutEffect(() => {
@@ -99,7 +139,7 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
   const dayFloor = split ? SPLIT_LANE_MIN * 2 : DAY_MIN
   const avail = Math.max(0, viewW - gutterW)
   // Compact: three days in Week, one or two days in Split; expanded: the whole range.
-  const visible = compact ? (split ? Math.max(1, Math.min(2, Math.floor(avail / dayFloor))) : Math.min(3, days.length)) : days.length
+  const visible = compact ? Math.min(days.length, split ? Math.max(1, Math.min(2, Math.floor(avail / dayFloor))) : 3) : days.length
   const colMin = Math.max(dayFloor, avail ? Math.floor(avail / visible) : dayFloor)
   const laneW = colMin / (split ? 2 : 1)
 
@@ -112,14 +152,19 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [days[0], days.length, split, colMin > 0 && viewW > 0])
 
-  // Scroll to working hours / now on first render and zoom change.
+  // First open (and zoom change): today puts «now» in the upper third; other ranges open at 07:00.
+  // Changing the date afterwards keeps the visible hour.
   useLayoutEffect(() => {
     const el = scrollRef.current
     if (!el) return
-    const p = zonedParts(Date.now(), tz)
-    const hour = days.includes(today) ? Math.max(0, p.h - 2) : 7
-    // Keep the first visible hour label clear of the sticky day header.
-    el.scrollTop = Math.max(0, hour * pxPerHour - 20)
+    const head = el.querySelector<HTMLElement>('.cal-head-row')?.offsetHeight ?? 0
+    if (days.includes(today)) {
+      const nowPx = axis.pos(Date.now(), today) * (pxPerHour / 60)
+      el.scrollTop = Math.max(0, nowPx - (el.clientHeight - head) / 3)
+    } else {
+      // Keep the first visible hour label clear of the sticky day header.
+      el.scrollTop = Math.max(0, axis.rowOf(7) * pxPerHour - 20)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pxPerHour])
 
@@ -143,7 +188,12 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
     setGesture(null)
     if (s === g.startMs && e === g.endMs) return
     setAnnounce(`Movido a ${describe(s, e)}`)
-    await updateEntry(g.id, { start_time: new Date(s).toISOString(), end_time: new Date(e).toISOString() })
+    try {
+      await updateEntry(g.id, { start_time: new Date(s).toISOString(), end_time: new Date(e).toISOString() })
+      haptic.confirm()
+    } catch {
+      haptic.error()
+    }
   }
 
   const lanes = split ? (['planned', 'logged'] as const) : (['all'] as const)
@@ -156,23 +206,29 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
       let en = entryEnd(e, now)
       if (gesture && gesture.id === e.id) [s, en] = preview(gesture, tz)
       for (const d of days) {
-        const top = minutesInDay(s, d, tz)
-        const bottom = minutesInDay(en, d, tz)
-        if (bottom <= 0 || top >= 1440) continue
+        const top = axis.pos(s, d)
+        const bottom = axis.pos(en, d)
+        if (bottom <= 0 || top >= axis.total) continue
         const lane = split ? e.kind : 'all'
         const k = `${d}|${lane}`
         const list = out.get(k) ?? []
-        list.push({ e, top: Math.max(0, top), bottom: Math.min(1440, bottom), s, en })
+        list.push({ e, top: Math.max(0, top), bottom: Math.min(axis.total, bottom), s, en })
         out.set(k, list)
       }
     }
     return out
-  }, [entries, days, split, tz, now, gesture])
+  }, [entries, days, split, tz, now, gesture, axis])
 
   const onPointerDown = (ev: PointerEvent<HTMLElement>, e: TimeEntry, mode: DragMode, dayIdx: number) => {
     if (ev.button !== 0 || e.state !== 'completed' || e.id.startsWith('tmp-')) return
     ev.stopPropagation()
+    slotPress.current = null
     ;(ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId)
+    clearHold()
+    holdTimer.current = window.setTimeout(() => {
+      holdTimer.current = null
+      if (gestureRef.current?.id === e.id && !gestureRef.current.moved) haptic.warning()
+    }, HOLD_MS)
     setGesture({
       id: e.id,
       mode,
@@ -201,6 +257,7 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
       dayDelta = idx - g.originDay
     }
     const moved = g.moved || Math.abs(ev.clientY - g.originY) > 4 || Math.abs(ev.clientX - g.originX) > 4
+    if (moved) clearHold()
     const delta = snap(dy)
     setGesture({
       ...g,
@@ -213,6 +270,7 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
 
   const onPointerUp = (_ev: PointerEvent<HTMLElement>, e: TimeEntry) => {
     const g = gestureRef.current
+    clearHold()
     if (!g || g.keyboard) return
     if (!g.moved) {
       setGesture(null)
@@ -274,15 +332,265 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
     }
   }
 
+  // Empty space. A genuine tap (little travel, no scroll) drops a draft slot there: 15-min
+  // snapped, 60 min or the free gap it falls in. Its edges resize in quarter hours; tapping it
+  // again opens the editor. A long press, Shift-click or double-click opens the editor at once.
+  // A press that ends a scroll (finger travel or scroller movement) never creates anything.
+  const [draft, setDraft] = useState<DraftSlot | null>(null)
+  const draftRef = useRef<DraftSlot | null>(null)
+  draftRef.current = draft
+  const longFired = useRef(false)
+  const draftResize = useRef<{ edge: 'start' | 'end'; originY: number; slot: Slot; moved: boolean } | null>(null)
+  useEffect(() => setDraft(null), [days, split])
+
+  const busyIn = (day: string, lane: string): Busy[] => (pieces.get(`${day}|${lane}`) ?? []).map((p) => ({ start: p.top, end: p.bottom }))
+  const slotAt = (day: string, lane: string, min: number): Slot => fitSlot(min, busyIn(day, lane), axis.total)
+  const laneMinute = (el: HTMLElement, clientY: number) => (clientY - el.getBoundingClientRect().top) / pxPerMin
+  const pressWasScroll = (x: number, y: number) => {
+    const press = slotPress.current
+    if (!press) return false
+    if (press.scroll) return true
+    const el = scrollRef.current
+    const travelled = Math.abs(x - press.x) > TAP_SLOP || Math.abs(y - press.y) > TAP_SLOP
+    const scrolled = !!el && (Math.abs(el.scrollTop - press.top) > TAP_SLOP || Math.abs(el.scrollLeft - press.left) > TAP_SLOP)
+    return travelled || scrolled
+  }
+  const openSlot = (day: string, lane: string, slot: Slot) => {
+    setDraft(null)
+    openEditor({ draft: { start: axis.at(day, slot.start), end: axis.at(day, slot.end), kind: lane === 'planned' ? 'planned' : 'logged' } })
+  }
+  const describeSlot = (day: string, slot: Slot) => `${describe(axis.at(day, slot.start), axis.at(day, slot.end))}, ${fmtSpan(slot.end - slot.start)}`
+
+  const onSlotPointerDown = (ev: PointerEvent<HTMLDivElement>, day: string, lane: string) => {
+    clearHold()
+    longFired.current = false
+    if (ev.target !== ev.currentTarget || ev.button !== 0) {
+      slotPress.current = null
+      return
+    }
+    const el = scrollRef.current
+    slotPress.current = { x: ev.clientX, y: ev.clientY, top: el?.scrollTop ?? 0, left: el?.scrollLeft ?? 0, id: ev.pointerId, scroll: false }
+    const min = laneMinute(ev.currentTarget, ev.clientY)
+    const { clientX, clientY } = ev
+    holdTimer.current = window.setTimeout(() => {
+      holdTimer.current = null
+      const press = slotPress.current
+      if (!press || pressWasScroll(clientX, clientY)) return
+      longFired.current = true
+      slotPress.current = null
+      haptic.medium()
+      openSlot(day, lane, slotAt(day, lane, min))
+    }, HOLD_MS)
+  }
+  const onSlotPointerMove = (ev: PointerEvent<HTMLDivElement>) => {
+    const press = slotPress.current
+    if (!press || press.scroll || ev.pointerId !== press.id) return
+    if (pressWasScroll(ev.clientX, ev.clientY)) {
+      // From here on this press is a scroll: no hold, no tap.
+      press.scroll = true
+      clearHold()
+    }
+  }
+  const onSlotPointerEnd = (ev: PointerEvent<HTMLDivElement>) => {
+    const press = slotPress.current
+    if (press && ev.pointerId === press.id) clearHold()
+  }
   const createAt = (ev: React.MouseEvent<HTMLDivElement>, day: string, lane: string) => {
     if (ev.target !== ev.currentTarget) return
-    const rect = ev.currentTarget.getBoundingClientRect()
-    const min = Math.max(0, Math.min(1440 - 60, Math.floor((ev.clientY - rect.top) / pxPerMin / SNAP_MIN) * SNAP_MIN))
-    const start = wallToUtc(day, min, tz)
-    openEditor({ draft: { start, end: start + 60 * MINUTE, kind: lane === 'planned' ? 'planned' : 'logged' } })
+    if (longFired.current) {
+      longFired.current = false
+      return
+    }
+    const press = slotPress.current
+    if (press && pressWasScroll(ev.clientX, ev.clientY)) {
+      slotPress.current = null
+      return
+    }
+    slotPress.current = null
+    const slot = slotAt(day, lane, laneMinute(ev.currentTarget, ev.clientY))
+    if (ev.shiftKey || ev.detail >= 2) {
+      haptic.light()
+      openSlot(day, lane, slot)
+      return
+    }
+    haptic.tick()
+    setDraft({ day, lane, ...slot })
+    setAnnounce(`Hueco elegido: ${describeSlot(day, slot)}. Tócalo de nuevo para registrar.`)
+  }
+  /** Keyboard cursor: Enter opens the editor at once, fitted like a tap. */
+  const createSlot = (day: string, start: number, lane: string) => {
+    haptic.light()
+    openSlot(day, lane, slotAt(day, lane, axis.pos(start, day)))
   }
 
-  const nowMin = days.includes(today) ? minutesInDay(now, today, tz) : -1
+  // Draft edges: quarter-hour steps with a tick on each one, within the day, 15 min minimum.
+  const onDraftHandleDown = (ev: PointerEvent<HTMLElement>, edge: 'start' | 'end') => {
+    const d = draftRef.current
+    if (!d || ev.button !== 0) return
+    ev.stopPropagation()
+    ev.preventDefault()
+    clearHold()
+    ;(ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId)
+    draftResize.current = { edge, originY: ev.clientY, slot: { start: d.start, end: d.end }, moved: false }
+  }
+  const onDraftHandleMove = (ev: PointerEvent<HTMLElement>) => {
+    const r = draftResize.current
+    const d = draftRef.current
+    if (!r || !d) return
+    const dy = ev.clientY - r.originY
+    if (Math.abs(dy) > 2) r.moved = true
+    const from = r.edge === 'start' ? r.slot.start : r.slot.end
+    const next = resizeSlot({ start: d.start, end: d.end }, r.edge, from + dy / pxPerMin, axis.total)
+    if (next.start !== d.start || next.end !== d.end) {
+      haptic.tick()
+      setDraft({ ...d, ...next })
+    }
+  }
+  const onDraftHandleUp = (ev: PointerEvent<HTMLElement>) => {
+    const r = draftResize.current
+    draftResize.current = null
+    if (!r) return
+    ev.stopPropagation()
+    const d = draftRef.current
+    if (!d) return
+    if (r.moved) setAnnounce(`Hueco ajustado: ${describeSlot(d.day, d)}`)
+    else if (ev.type === 'pointerup') {
+      // A plain tap on a grip is a tap on the draft: open the editor.
+      haptic.light()
+      openSlot(d.day, d.lane, d)
+    }
+  }
+  const onDraftKey = (ev: KeyboardEvent<HTMLButtonElement>) => {
+    const d = draftRef.current
+    if (!d) return
+    let next: Slot | null = null
+    if (ev.key === 'Escape') {
+      ev.preventDefault()
+      setDraft(null)
+      setAnnounce('Hueco descartado')
+      return
+    }
+    if (ev.key === 'ArrowUp' || ev.key === 'ArrowDown') {
+      const step = ev.key === 'ArrowUp' ? -SNAP_MIN : SNAP_MIN
+      if (ev.shiftKey) next = resizeSlot(d, 'end', d.end + step, axis.total)
+      else {
+        const len = d.end - d.start
+        const start = Math.max(0, Math.min(axis.total - len, d.start + step))
+        next = { start, end: start + len }
+      }
+    }
+    if (!next) return
+    ev.preventDefault()
+    haptic.tick()
+    setDraft({ ...d, ...next })
+    setAnnounce(describeSlot(d.day, next))
+  }
+
+  // Escape anywhere dismisses the draft.
+  useEffect(() => {
+    if (!draft) return
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape' && !gestureRef.current) {
+        setDraft(null)
+        setAnnounce('Hueco descartado')
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [draft])
+
+  // Keyboard equivalent of the tap: one tab stop in the grid, on the selected day. Arrows
+  // walk the quarter hours and the days (or lanes), Enter creates there.
+  const [cursor, setCursor] = useState<{ day: string; lane: number; at: number } | null>(null)
+  const cursorRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => setCursor(null), [selectedDay, days, split])
+  const slotStart = (day: string) => (day === today ? Math.floor(Date.now() / (SNAP_MIN * MINUTE)) * SNAP_MIN * MINUTE : wallToUtc(day, CURSOR_HOUR * 60, tz))
+  const home = days.includes(selectedDay) ? selectedDay : days[0]
+  const slot = cursor && days.includes(cursor.day) ? cursor : { day: home, lane: split ? 1 : 0, at: slotStart(home) }
+  const slotDay = days.indexOf(slot.day)
+  const slotLabel = `${slot.lane === 0 && split ? 'Planificar' : 'Crear registro'}: ${describe(slot.at, slot.at + TAP_DRAFT_MIN * MINUTE)}`
+  const onCursorKey = (ev: KeyboardEvent<HTMLButtonElement>) => {
+    const last = axis.total - SNAP_MIN
+    const step = ev.shiftKey ? 60 : SNAP_MIN
+    const here = axis.pos(slot.at, slot.day)
+    let at = slot.at
+    let col = slotDay * lanes.length + slot.lane
+    if (ev.key === 'ArrowDown') at = here + step > last ? axis.at(slot.day, last) : Math.max(slot.at, axis.at(slot.day, here + step))
+    else if (ev.key === 'ArrowUp') {
+      // Minutes a day skips resolve forward: keep going up until the instant really moves.
+      for (let p = here - step; at >= slot.at && p > -step; p -= SNAP_MIN) at = axis.at(slot.day, Math.max(0, p))
+    } else if (ev.key === 'Home') at = axis.at(slot.day, 0)
+    else if (ev.key === 'End') at = axis.at(slot.day, last)
+    else if (ev.key === 'ArrowLeft') col = Math.max(0, col - 1)
+    else if (ev.key === 'ArrowRight') col = Math.min(days.length * lanes.length - 1, col + 1)
+    else return
+    ev.preventDefault()
+    const day = days[Math.floor(col / lanes.length)]
+    if (day !== slot.day) at = axis.at(day, axis.pos(at, slot.day))
+    const next = { day, lane: col % lanes.length, at }
+    setCursor(next)
+    setAnnounce(describe(next.at, next.at + TAP_DRAFT_MIN * MINUTE) + (split ? (next.lane === 0 ? ', plan' : ', real') : ''))
+    requestAnimationFrame(() => cursorRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
+  }
+
+  const renderDraft = (dr: DraftSlot) => {
+    const s = axis.at(dr.day, dr.start)
+    const e = axis.at(dr.day, dr.end)
+    const h = (dr.end - dr.start) * pxPerMin
+    const range = `${fmtTime(s, tz, timeFormat)} – ${fmtTime(e, tz, timeFormat)}`
+    const span = fmtSpan(dr.end - dr.start)
+    const handle = (edge: 'start' | 'end') => (
+      <span
+        className={`cal-draft-grip cal-draft-grip--${edge === 'start' ? 'top' : 'bottom'}`}
+        aria-hidden="true"
+        onPointerDown={(ev) => onDraftHandleDown(ev, edge)}
+        onPointerMove={onDraftHandleMove}
+        onPointerUp={onDraftHandleUp}
+        onPointerCancel={onDraftHandleUp}
+        onClick={(ev) => ev.stopPropagation()}
+      >
+        <span className="cal-draft-dot" />
+      </span>
+    )
+    return (
+      <div className="cal-draft" data-narrow={laneW < 104 ? 'true' : undefined} data-short={h < 44 ? 'true' : undefined} data-tight={h < 28 ? 'true' : undefined} style={{ top: dr.start * pxPerMin, height: h }}
+        onClick={(ev) => {
+          // The body button and the 2px border alike: the second tap opens the editor.
+          ev.stopPropagation()
+          haptic.light()
+          openSlot(dr.day, dr.lane, dr)
+        }}
+      >
+        <button
+          type="button"
+          className="cal-draft-body"
+          aria-label={`${dr.lane === 'planned' ? 'Planificar' : 'Registrar'} ${describeSlot(dr.day, dr)}. Flechas mueven el hueco, Mayús+flechas cambian el fin, Escape lo descarta.`}
+          onKeyDown={onDraftKey}
+        >
+          <span className="cal-draft-range cw-metric">
+            {range} · {span}
+          </span>
+          <span className="cal-draft-hint">Toca para registrar</span>
+        </button>
+        <button
+          type="button"
+          className="cal-draft-close"
+          aria-label="Descartar hueco"
+          onClick={(ev) => {
+            ev.stopPropagation()
+            setDraft(null)
+            setAnnounce('Hueco descartado')
+          }}
+        >
+          <Icon name="close" size={16} />
+        </button>
+        {handle('start')}
+        {handle('end')}
+      </div>
+    )
+  }
+
+  const nowMin = days.includes(today) ? axis.pos(now, today) : -1
   // Blocks too narrow or too short to name themselves get an adjacent 48px agenda row.
   const compactRows: Array<{ e: TimeEntry; s: number; en: number; day: string }> = []
 
@@ -294,36 +602,53 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
       style={{ ['--days' as string]: days.length, ['--col-min' as string]: `${colMin}px`, ['--gutter-w' as string]: `${gutterW}px` }}
     >
       <div className="cal-scroll" ref={scrollRef}>
-        <div className="cal-head-row">
-          <div className="cal-gutter-head" aria-hidden="true" />
-          {days.map((d) => (
-            <div key={d} className="cal-day-head" data-today={d === today ? 'true' : undefined}>
-              <span className="cal-wd">{fmtWeekdayShort(d)}</span>
-              <span className="cal-dn">{parseKey(d).d}</span>
-              {split && (
-                <span className="cal-lane-heads">
-                  <span>
-                    <Icon name="event" size={16} /> Plan
+        {(days.length > 1 || split) && (
+          <div className="cal-head-row" data-single-split={days.length === 1 && split ? 'true' : undefined}>
+            <div className="cal-gutter-head" aria-hidden="true" />
+            {days.map((d) => (
+              <div key={d} className="cal-day-head" data-today={d === today ? 'true' : undefined}>
+                {days.length > 1 && (
+                  <>
+                    <span className="cal-wd">{fmtWeekdayShort(d)}</span>
+                    <span className="cal-dn">{parseKey(d).d}</span>
+                  </>
+                )}
+                {split && (
+                  <span className="cal-lane-heads">
+                    <span>
+                      <Icon name="event" size={16} /> Plan
+                    </span>
+                    <span>
+                      <Icon name="check" size={16} /> Real
+                    </span>
                   </span>
-                  <span>
-                    <Icon name="check" size={16} /> Real
-                  </span>
-                </span>
-              )}
-            </div>
-          ))}
-        </div>
-        <div className="cal-body" style={{ height: 24 * pxPerHour }}>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="cal-body" style={{ height: axis.rows.length * pxPerHour }}>
           <div className="cal-gutter" aria-hidden="true">
-            {Array.from({ length: 24 }, (_, h) => (
-              <span key={h} className="cal-hour" style={{ top: h * pxPerHour }}>
-                {h === 0 ? '' : timeFormat === '12h' ? `${h % 12 || 12} ${h < 12 ? 'a. m.' : 'p. m.'}` : `${String(h).padStart(2, '0')}:00`}
+            {axis.rows.map(({ hour: h, occ }, i) => (
+              <span key={i} className="cal-hour" style={{ top: i * pxPerHour }}>
+                {i === 0 ? '' : occ ? `${timeFormat === '12h' ? h % 12 || 12 : String(h).padStart(2, '0')} bis` : timeFormat === '12h' ? `${h % 12 || 12} ${h < 12 ? 'a. m.' : 'p. m.'}` : `${String(h).padStart(2, '0')}:00`}
               </span>
             ))}
           </div>
-          <div className="cal-days" ref={daysRef} style={{ backgroundSize: `100% ${pxPerHour}px` }}>
+          <div className="cal-days" ref={daysRef}>
             {days.map((d, dayIdx) => (
               <div key={d} className="cal-day" data-today={d === today ? 'true' : undefined} aria-label={fmtLongDay(d)} role="group">
+                {/* Hour rules live inside every day, above its own background and beneath the blocks. */}
+                <div className="cal-day-lines" aria-hidden="true">
+                  {axis.rows.map((_, i) => (
+                    <span key={i} className="cal-day-line" style={{ top: i * pxPerHour }} />
+                  ))}
+                  {axis.missing(d).map((i) => (
+                    <span key={`x${i}`} className="cal-day-skip" style={{ top: i * pxPerHour, height: pxPerHour }}>
+                      Cambio de hora
+                    </span>
+                  ))}
+                </div>
                 {lanes.map((lane) => {
                   const list = pieces.get(`${d}|${lane}`) ?? []
                   // Columns follow true instants: a short block no longer widens its group or
@@ -331,7 +656,27 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
                   // and its adjacent 48 px agenda row carries the accessible interaction.
                   const placement = layoutColumns(list.map((p) => ({ id: p.e.id, start: p.top, end: p.bottom })))
                   return (
-                    <div key={lane} className="cal-lane" data-lane={lane} onClick={(ev) => createAt(ev, d, lane)}>
+                    <div
+                      key={lane}
+                      className="cal-lane"
+                      data-lane={lane}
+                      onPointerDown={(ev) => onSlotPointerDown(ev, d, lane)}
+                      onPointerMove={onSlotPointerMove}
+                      onPointerUp={onSlotPointerEnd}
+                      onPointerCancel={(ev) => {
+                        // The browser took the touch for scrolling.
+                        const press = slotPress.current
+                        if (press && ev.pointerId === press.id) {
+                          clearHold()
+                          press.scroll = true
+                        }
+                      }}
+                      onContextMenu={(ev) => {
+                        // A long press on empty space belongs to the slot, never to the browser menu.
+                        if (ev.target === ev.currentTarget && (holdTimer.current !== null || longFired.current)) ev.preventDefault()
+                      }}
+                      onClick={(ev) => createAt(ev, d, lane)}
+                    >
                       {list.map(({ e, top, bottom, s, en }) => {
                         const pl = placement.get(e.id) ?? { col: 0, cols: 1 }
                         const swatch = lk.swatch(e.project_id)
@@ -373,7 +718,10 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
                             onPointerDown={(ev) => onPointerDown(ev, e, 'move', dayIdx)}
                             onPointerMove={onPointerMove}
                             onPointerUp={(ev) => onPointerUp(ev, e)}
-                            onPointerCancel={() => setGesture(null)}
+                            onPointerCancel={() => {
+                              clearHold()
+                              setGesture(null)
+                            }}
                             onClick={(ev) => {
                               ev.stopPropagation()
                               if (active) openEditor({ entryId: e.id })
@@ -423,15 +771,43 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
                           </div>
                         )
                       })}
+                      {draft && draft.day === d && draft.lane === lane && renderDraft(draft)}
                     </div>
                   )
                 })}
-                {d === today && nowMin >= 0 && nowMin <= 1440 && <span className="cal-now" style={{ top: nowMin * pxPerMin }} aria-hidden="true" />}
+                {d === slot.day && (
+                  <button
+                    ref={cursorRef}
+                    type="button"
+                    className="cal-cursor"
+                    aria-label={slotLabel}
+                    aria-describedby="cal-cursor-help"
+                    style={{
+                      top: Math.max(0, axis.pos(slot.at, d)) * pxPerMin,
+                      height: Math.min(TAP_DRAFT_MIN, axis.total - axis.pos(slot.at, d)) * pxPerMin,
+                      insetInlineStart: `${(slot.lane / lanes.length) * 100}%`,
+                      inlineSize: `${100 / lanes.length}%`,
+                    }}
+                    onKeyDown={onCursorKey}
+                    onClick={() => createSlot(slot.day, slot.at, lanes[slot.lane])}
+                  >
+                    <Icon name="add" size={16} />
+                    <span className="cal-cursor-time">{fmtTime(slot.at, tz, timeFormat)}</span>
+                  </button>
+                )}
+                {d === today && nowMin >= 0 && nowMin <= axis.total && (
+                  <span className="cal-now" style={{ top: nowMin * pxPerMin }} aria-hidden="true">
+                    <span className="cal-now-label cw-metric">{fmtTime(now, tz, timeFormat)}</span>
+                  </span>
+                )}
               </div>
             ))}
           </div>
         </div>
       </div>
+      <p className="sr-only" id="cal-cursor-help">
+        Flechas arriba y abajo cambian la hora, izquierda y derecha cambian de día{split ? ' o de carril' : ''}, Intro crea el registro.
+      </p>
       <p className="sr-only" aria-live="assertive">
         {announce}
       </p>
@@ -442,7 +818,7 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
   return (
     <>
       {grid}
-      {compactRows.length > 0 && (
+      {!compact && compactRows.length > 0 && (
         <section className="cal-compact" aria-labelledby="cal-compact-title">
           <h3 id="cal-compact-title" className="cal-compact-title">
             Bloques breves o estrechos

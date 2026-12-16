@@ -71,7 +71,12 @@ export function zonedToUtc(y: number, m: number, d: number, h: number, mi: numbe
   const off1 = tzOffset(guess - tzOffset(guess, tz), tz)
   let t = guess - off1
   const off2 = tzOffset(t, tz)
-  if (off2 !== off1) t = guess - off2
+  if (off2 !== off1) {
+    const alt = guess - off2
+    // Neither offset maps back to the requested wall time: it was skipped, so go forward
+    // (east of Greenwich the last guess would otherwise land an hour early).
+    t = tzOffset(alt, tz) === off2 ? alt : Math.max(t, alt)
+  }
   return t
 }
 

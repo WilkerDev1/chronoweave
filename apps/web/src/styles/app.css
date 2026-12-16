@@ -127,6 +127,12 @@ code { font-family: var(--cw-font-mono); font-size: .9em; background: var(--cw-s
   .topbar-actions { gap: 4px; }
 }
 @media (width < 360px) { .topbar .topbar-wear { display: none; } }
+/* A linked watch: Mineral Sage dot on the glyph (name in the button label). */
+.topbar-wear-glyph { position: relative; display: inline-grid; place-items: center; }
+.watch-dot {
+  position: absolute; inset-block-start: -2px; inset-inline-end: -4px; box-sizing: content-box; inline-size: 7px; block-size: 7px;
+  border-radius: var(--cw-shape-full); border: 2px solid var(--cw-surface); background: var(--cw-secondary);
+}
 
 .icon-btn {
   display: inline-grid; place-items: center; flex: none;
@@ -398,6 +404,25 @@ body:has(dialog[open]) :is(.cw-fab, .live-dock) { visibility: hidden; }
 .cw-segments--sm > button { min-block-size: 44px; padding-inline: 12px; }
 @media (width < 600px) { .calendar .cw-segments .seg-label, .catalog .cw-segments .seg-label { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip: rect(0 0 0 0); } }
 
+/* ---------------------------------------------------------------- Motion (M3 Expressive)
+   Press: only the ink scales to .97 (spatial-fast, 200 ms); hit box and focus ring stay put.
+   Selection ink (segments, chips, tabs) eases with effect tokens; nothing loops. */
+:is(.icon-btn, .text-btn, .pick-row, .goal-row, .breakdown-row, .cal-strip-day, .journal-upcoming-row, .entry-row-main) {
+  transition: transform var(--cw-spatial-fast), background-color var(--cw-effect-fast), color var(--cw-effect-fast),
+    border-color var(--cw-effect-fast), border-radius var(--cw-spatial);
+}
+:is(.icon-btn, .text-btn, .pick-row, .goal-row, .breakdown-row, .cal-strip-day, .journal-upcoming-row, .entry-row-main):active:not(:disabled, [aria-disabled="true"]) {
+  transform: scale(.97);
+}
+.cw-segments > button { transition: transform var(--cw-spatial-fast), background-color var(--cw-effect), color var(--cw-effect), border-color var(--cw-effect), border-radius var(--cw-spatial); }
+details > summary { transition: background-color var(--cw-effect-fast); }
+@media (prefers-reduced-motion: reduce) {
+  :is(.icon-btn, .text-btn, .pick-row, .goal-row, .breakdown-row, .cal-strip-day, .journal-upcoming-row, .entry-row-main, .cw-segments > button, details > summary, .cal-block, .input-with-action) {
+    transition: none !important;
+  }
+  :is(.icon-btn, .text-btn, .pick-row, .goal-row, .breakdown-row, .cal-strip-day, .journal-upcoming-row, .entry-row-main):active { transform: none !important; }
+}
+
 /* ---------------------------------------------------------------- Forms */
 .field { display: grid; gap: 6px; min-inline-size: 0; }
 .field-label { font: var(--cw-type-label-large); color: var(--cw-on-surface-variant); }
@@ -422,6 +447,33 @@ select.input { cursor: pointer; }
 .inline-add { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; flex: 1 1 auto; }
 .inline-add .input { flex: 1 1 200px; inline-size: auto; }
 .input-with-action { display: flex; gap: 4px; align-items: center; }
+/* Reveal variant (input + 48px icon button): ONE bordered box with the same outer border and
+   full width as a plain .input. The inner input is borderless and flexible; the eye sits inside
+   the right edge, so revealing never shifts layout. Focus ring on the wrapper via :focus-within. */
+.input-with-action:has(> .input + .icon-btn) {
+  position: relative; gap: 0; align-items: center; inline-size: 100%; min-inline-size: 0;
+  border: 1px solid var(--cw-outline); border-radius: var(--cw-shape-md);
+  background: var(--cw-surface-container-lowest);
+  transition: border-color var(--cw-effect-fast), box-shadow var(--cw-effect-fast);
+}
+.input-with-action:has(> .input + .icon-btn) > .input {
+  flex: 1 1 auto; inline-size: auto; min-inline-size: 0; align-self: stretch;
+  border: 0; border-radius: inherit; background: transparent; padding-inline-end: 4px;
+}
+.input-with-action:has(> .input + .icon-btn) > .input:focus-visible { outline: none; box-shadow: none; }
+/* Inner heights subtract the wrapper's 2px of border so the box matches a plain .input exactly (48 / 56px). */
+.input-with-action:has(> .input + .icon-btn) > .input { min-block-size: 46px; }
+.input-with-action:has(> .input + .icon-btn) > .input--lg { min-block-size: 54px; }
+.input-with-action:has(> .input + .icon-btn) > .icon-btn {
+  flex: none; align-self: stretch; inline-size: 48px; block-size: auto; min-block-size: 44px;
+  border-radius: calc(var(--cw-shape-md) - 1px);
+}
+.input-with-action:has(> .input + .icon-btn):focus-within:has(> .input:focus) {
+  outline: 3px solid var(--cw-focus); outline-offset: 2px; box-shadow: 0 0 0 2px var(--cw-surface);
+}
+.input-with-action:has(> .input[aria-invalid="true"] + .icon-btn) { border-color: var(--cw-error); box-shadow: inset 0 0 0 1px var(--cw-error); }
+.input-with-action:has(> .input:disabled + .icon-btn) { background: var(--cw-surface-container); }
+.input-with-action > .input[aria-invalid="true"]:has(+ .icon-btn) { border-width: 0; }
 /* Icon column + one text span; inline <code> flows inside the text and may wrap anywhere. */
 .hint {
   display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 8px; align-items: start; min-inline-size: 0;
@@ -725,14 +777,14 @@ select.input { cursor: pointer; }
 .cal-lane-heads span { display: inline-flex; gap: 2px; align-items: center; justify-content: center; }
 .cal-gutter { position: sticky; inset-inline-start: 0; z-index: 3; background: var(--cw-surface-container-low); border-inline-end: 1px solid var(--cw-outline-variant); }
 .cal-hour { position: absolute; inset-inline-end: 6px; transform: translateY(-50%); font: var(--cw-type-label-small); color: var(--cw-on-surface-variant); white-space: nowrap; }
-.cal-days {
-  position: relative; display: grid; grid-template-columns: repeat(var(--days), minmax(var(--col-min), 1fr));
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='2' height='100'%3E%3Crect width='2' height='1' fill='%238a7b70' fill-opacity='0.32'/%3E%3C/svg%3E");
-  background-repeat: repeat;
-}
+.cal-days { position: relative; display: grid; grid-template-columns: repeat(var(--days), minmax(var(--col-min), 1fr)); }
 .cal-day { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); border-inline-start: 1px solid var(--cw-outline-variant); }
 .cal-day[data-today="true"] { background: var(--cw-surface-container); }
-.cal-lane { position: relative; cursor: copy; }
+/* 1px hour rules drawn inside each day: above the day's own (today) background, beneath every block. */
+.cal-day-lines { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
+.cal-day-line { position: absolute; inset-inline: 0; block-size: 0; border-block-start: 1px solid var(--cw-outline-variant); }
+.cal-day[data-today="true"] .cal-day-line { border-block-start-color: color-mix(in srgb, var(--cw-outline) 55%, var(--cw-surface-container)); }
+.cal-lane { position: relative; z-index: 1; cursor: copy; -webkit-tap-highlight-color: transparent; }
 .cal-lane[data-lane="planned"] { border-inline-end: 1px dashed var(--cw-outline-variant); }
 .cal-block {
   position: absolute; z-index: 1; overflow: hidden; padding: 4px 6px; display: flex; flex-direction: column; gap: 2px;
@@ -758,8 +810,12 @@ select.input { cursor: pointer; }
 .cal-block:hover .cal-handle::after {
   content: ""; position: absolute; inset-inline: 35%; inset-block-start: 3px; block-size: 2px; border-radius: 2px; background: currentColor;
 }
-.cal-now { position: absolute; inset-inline: 0; block-size: 2px; background: var(--cw-primary); z-index: 2; pointer-events: none; }
-.cal-now::before { content: ""; position: absolute; inset-inline-start: -5px; inset-block-start: -4px; inline-size: 10px; block-size: 10px; border-radius: var(--cw-shape-full); background: var(--cw-primary); }
+.cal-now { position: absolute; inset-inline: 0; block-size: 2px; margin-block-start: -1px; background: var(--cw-primary); z-index: 3; pointer-events: none; }
+.cal-now::before { content: ""; position: absolute; inset-inline-start: -5px; inset-block-start: -4px; inline-size: 10px; block-size: 10px; border-radius: var(--cw-shape-full); background: var(--cw-primary); box-shadow: 0 0 0 2px var(--cw-surface); }
+.cal-now-label {
+  position: absolute; inset-inline-start: 8px; inset-block-end: 4px; padding: 0 6px; border-radius: var(--cw-shape-xs);
+  background: var(--cw-primary); color: var(--cw-on-primary); font: var(--cw-type-label-small); font-variant-numeric: tabular-nums; white-space: nowrap;
+}
 
 .agenda { display: grid; gap: 24px; }
 .agenda-day-title { font: var(--cw-type-title-medium); margin-block-end: 8px; }
@@ -884,10 +940,9 @@ select.input { cursor: pointer; }
 .heat-day { font: var(--cw-type-label-medium); color: var(--cw-on-surface-variant); position: sticky; inset-inline-start: 0; background: var(--cw-surface-container-low); }
 .heat-cell { display: inline-block; inline-size: 100%; min-inline-size: 14px; aspect-ratio: 1; border-radius: var(--cw-shape-xs); }
 .heat-legend .heat-cell { inline-size: 14px; }
-.heat-cell[data-level="0"] {
-  background: var(--cw-surface-container-lowest);
-  outline: 1px dashed var(--cw-outline-variant); outline-offset: -1px;
-}
+/* Measured zero: a quiet filled cell. Missing (range never reached that weekday): outlined, empty. */
+.heat-cell[data-level="0"] { background: var(--cw-surface-container-highest); }
+.heat-cell[data-missing="true"] { background: transparent; outline: 1px dashed var(--cw-outline); outline-offset: -1px; }
 .heat-cell[data-level="1"] { background: color-mix(in srgb, var(--cw-primary) 18%, var(--cw-surface-container-lowest)); }
 .heat-cell[data-level="2"] { background: color-mix(in srgb, var(--cw-primary) 38%, var(--cw-surface-container-lowest)); }
 .heat-cell[data-level="3"] { background: color-mix(in srgb, var(--cw-primary) 58%, var(--cw-surface-container-lowest)); }
@@ -994,36 +1049,24 @@ select.input { cursor: pointer; }
 }
 .pair-title { font: var(--cw-type-title-large); }
 
-/* ---------------------------------------------------------------- Settings
-   Phones: stacked groups. Wide sheet: section index beside the groups. */
-.settings { display: grid; gap: 8px; min-inline-size: 0; }
-.settings-index { display: none; }
-.settings-groups { display: grid; gap: 8px; min-inline-size: 0; }
-.settings-section {
-  display: grid; gap: 12px; min-inline-size: 0; padding-block: 12px 20px;
-  border-block-end: 1px solid var(--cw-outline-variant); scroll-margin-block-start: 8px;
+/* Already linked: shared by the watch dialog and Ajustes › Reloj Wear OS. */
+.watch-status { display: grid; gap: 12px; min-inline-size: 0; }
+.watch-status__head { display: flex; align-items: center; gap: 16px; min-inline-size: 0; }
+.watch-status__glyph {
+  flex: none; position: relative; display: grid; place-items: center; inline-size: 48px; block-size: 48px;
+  border-radius: var(--cw-shape-lg); background: var(--cw-secondary-container); color: var(--cw-on-secondary-container);
 }
-.settings-section:last-child { border: 0; }
-.settings-section > h3:focus { outline: none; }
-.settings-section > h3:focus-visible { outline: 3px solid var(--cw-focus); outline-offset: 2px; }
-@media (width >= 720px) {
-  .settings { grid-template-columns: 176px minmax(0, 1fr); gap: 24px; align-items: start; }
-  .settings-index { display: block; position: sticky; inset-block-start: 0; }
-  .settings-index ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
-  .settings-index a {
-    display: flex; align-items: center; gap: 12px; min-block-size: 44px; padding: 0 12px;
-    border-radius: var(--cw-shape-full); color: var(--cw-on-surface-variant); text-decoration: none; font: var(--cw-type-label-large);
-  }
-  .settings-index a:hover { background: var(--cw-surface-container-highest); color: var(--cw-on-surface); }
-}
-.sync-state {
-  display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 10px; align-items: start;
-  padding: 12px 14px; border-radius: var(--cw-shape-md); background: var(--cw-surface-container); font: var(--cw-type-body-medium);
-}
-.sync-state[data-status="synced"] { background: var(--cw-secondary-container); color: var(--cw-on-secondary-container); }
-.sync-state[data-status="offline"], .sync-state[data-status="conflict"] { background: var(--cw-tertiary-container); color: var(--cw-on-tertiary-container); }
-.sync-state[data-status="error"] { background: var(--cw-error-container); color: var(--cw-on-error-container); }
-.sync-state .muted { color: inherit; }
+.watch-status__glyph .watch-dot { inset-block-start: 8px; inset-inline-end: 8px; border-color: var(--cw-secondary-container); }
+.watch-status__copy { display: grid; gap: 2px; min-inline-size: 0; }
+.watch-status__title { font: var(--cw-type-title-medium); overflow-wrap: anywhere; }
+.watch-status__sync { justify-self: stretch; }
+.watch-status__result { color: var(--cw-on-surface-variant); }
+.watch-status__result:empty { display: none; }
+.watch-status__result[data-tone="error"] { color: var(--cw-error); }
+.watch-status__links { display: flex; flex-wrap: wrap; gap: 0 4px; margin: -4px -12px -8px; }
+.watch-status__links .text-btn { min-block-size: 48px; }
+
+/* ---------------------------------------------------------------- Key-value list */
 .kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; font: var(--cw-type-body-medium); }
 .kv dt { color: var(--cw-on-surface-variant); }
 .kv dd { margin: 0; overflow-wrap: anywhere; }

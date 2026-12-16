@@ -1,6 +1,6 @@
 // Safe persistence. Every read/write is wrapped: private windows, blocked site
 // data and quota errors must never break the app (local work stays visible).
-import type { AuthSession, Catalog, Goal, GoalProgress, ThemeMode, TimeEntry, User, UserSettings } from './types'
+import type { AuthSession, Catalog, Goal, GoalProgress, PomodoroSession, ThemeMode, TimeEntry, User, UserSettings } from './types'
 
 const KEYS = {
   serverUrl: 'cw.serverUrl',
@@ -8,6 +8,7 @@ const KEYS = {
   mode: 'cw.mode',
   cache: 'cw.cache.v1',
   outbox: 'cw.outbox.v1',
+  idMap: 'cw.outbox.idmap.v1',
   theme: 'cw.theme',
   lastSync: 'cw.lastSync',
   drafts: 'cw.drafts.v1',
@@ -15,6 +16,13 @@ const KEYS = {
 } as const
 
 export type BackendMode = 'remote' | 'local'
+
+/**
+ * Sync server used when nothing else is known (the app shells before sign-in).
+ * A URL the user typed (stored in `cw.serverUrl`) always wins, so existing
+ * setups such as a Tailscale `*.ts.net` address keep working untouched.
+ */
+export const DEFAULT_SERVER_URL = 'https://chrono.ishiroart.com'
 
 export interface StoredSession extends AuthSession {
   user?: User
@@ -28,6 +36,10 @@ export interface CachedState {
   settings: UserSettings | null
   goals: Goal[]
   progress: GoalProgress[]
+  /** Last known Pomodoro session (absent in caches written by older builds). */
+  pomodoro?: PomodoroSession | null
+  /** `false` once the server answered that it has no Pomodoro routes. */
+  pomodoroSupported?: boolean
 }
 
 export interface OutboxOp {
@@ -91,6 +103,14 @@ export const storage = {
   setOutbox(ops: OutboxOp[]) {
     write(KEYS.outbox, ops.length ? ops : null)
   },
+  /** `tmp-*` → server id of every queued create that already reached the server. */
+  getIdMap(): Record<string, string> {
+    const m = read<Record<string, string> | null>(KEYS.idMap, null)
+    return m && typeof m === 'object' && !Array.isArray(m) ? m : {}
+  },
+  setIdMap(map: Record<string, string>) {
+    write(KEYS.idMap, Object.keys(map).length ? map : null)
+  },
   getTheme(): ThemeMode {
     const t = read<string>(KEYS.theme, 'system')
     return t === 'light' || t === 'dark' ? t : 'system'
@@ -141,6 +161,7 @@ export const storage = {
     write(KEYS.session, null)
     write(KEYS.cache, null)
     write(KEYS.outbox, null)
+    write(KEYS.idMap, null)
     write(KEYS.lastSync, null)
     write(KEYS.mode, null)
   },

@@ -1,13 +1,23 @@
 // Typed client for the ChronoWeave Rust Axum server (`/api/v1/*`).
 //
 // Two transports share one surface:
-//  * remote — REST + SSE against `serverUrl` (same-origin "" by default, a
-//    self-hosted sync server such as http://10.0.0.88:4311, or the URL the
-//    Tauri shell reports through its IPC bridge);
+//  * remote — REST + SSE against `serverUrl` (same-origin "" in a browser, a
+//    self-hosted sync server such as http://10.0.0.88:4311, the URL the Tauri
+//    shell reports through its IPC bridge, or `DEFAULT_SERVER_URL`
+//    https://chrono.ishiroart.com inside the shell);
 //  * local  — a device-only backend persisted in localStorage/IndexedDB.
 import { localBackend } from './localBackend'
-import { normalizeAttachment, normalizeAttachments, normalizeEntries, normalizeEntry, normalizeStartResponse } from './normalize'
-import { storage, type BackendMode, type StoredSession } from './storage'
+import {
+  normalizeAttachment,
+  normalizeAttachments,
+  normalizeEntries,
+  normalizeEntry,
+  normalizePomodoroState,
+  normalizeStartPomodoro,
+  normalizeStartResponse,
+} from './normalize'
+import { DEFAULT_SERVER_URL, storage, type BackendMode, type StoredSession } from './storage'
+import { clearWearCredentials, syncWearCredentials } from './wearBridge'
 import type {
   AccountSession,
   AdminOverview,
@@ -29,8 +39,14 @@ import type {
   GoalInput,
   GoalProgress,
   PatchEntryInput,
+  PomodoroSession,
   Project,
   QuickActivity,
+  ReportAttachmentItem,
+  ReportAttachmentsPage,
+  ReportAttachmentsQuery,
+  SplitEntryResult,
+  StartPomodoroResponse,
   StartTimerInput,
   Tag,
   Task,
@@ -51,6 +67,8 @@ export interface RequestOptions {
   raw?: boolean
   auth?: boolean
   onProgress?: (fraction: number) => void
+  /** Cancels the request (e.g. stale results after a filter change); rejects with an `AbortError`. */
+  signal?: AbortSignal
 }
 
 export type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
@@ -89,11 +107,16 @@ export async function detectTauriServer(): Promise<string | null> {
   return null
 }
 
+/**
+ * Server the app talks to: the address the user chose, else the one the app
+ * shell reports, else (inside the shell) `DEFAULT_SERVER_URL`. A browser served
+ * by the server itself uses its own origin.
+ */
 export function serverBase(): string {
   const stored = storage.getServerUrl()
   if (stored) return stored
   if (tauriBase) return tauriBase
-  if (isTauri()) return 'http://127.0.0.1:4311'
+  if (isTauri()) return DEFAULT_SERVER_URL
   return ''
 }
 
@@ -156,8 +179,14 @@ export const auth = {
     storage.setMode(m)
   },
   setSession(s: StoredSession | null) {
+    const had = session !== null
     session = s
     storage.setSession(s)
+    // Login, register, Google return and every token refresh land here: hand the
+    // token to the phone's Wear bridge so watch taps reach the server over
+    // Bluetooth. Sign-out (and a disabled account) clears it.
+    if (s?.access_token && mode === 'remote') syncWearCredentials(serverBase(), s.access_token)
+    else if (!s && had) clearWearCredentials()
   },
   onLost(cb: (reason: AuthLostReason) => void) {
     onAuthLostCb = cb
@@ -166,6 +195,11 @@ export const auth = {
   onPasswordChangeRequired(cb: () => void) {
     onPasswordChangeCb = cb
   },
+}
+
+/** Re-sends the restored session to the Wear bridge (startup, after the server URL is known). */
+export function resyncWearCredentials(): void {
+  if (mode === 'remote' && session?.access_token) syncWearCredentials(serverBase(), session.access_token)
 }
 
 let refreshing: Promise<boolean> | null = null
@@ -359,8 +393,10 @@ async function remoteRequest<T>(method: Method, path: string, opts: RequestOptio
   }
   let res: Response
   try {
-    res = await fetch(url, { method, headers, body })
-  } catch {
+    res = await fetch(url, { method, headers, body, signal: opts.signal })
+  } catch (e) {
+    // A cancelled request is not a connectivity problem: let callers ignore it.
+    if (opts.signal?.aborted) throw e
     throw new NetworkError()
   }
   if (res.status === 401 && authed && !retried) {
@@ -395,9 +431,17 @@ async function remoteRequest<T>(method: Method, path: string, opts: RequestOptio
 }
 
 export async function request<T>(method: Method, path: string, opts: RequestOptions = {}): Promise<T> {
-  if (mode === 'local') return localBackend.request<T>(method, path, opts)
+  if (mode === 'local') {
+    const res = await localBackend.request<T>(method, path, opts)
+    if (opts.signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError')
+    return res
+  }
   return remoteRequest<T>(method, path, opts)
 }
+
+/** `true` for the rejection of a request cancelled through `RequestOptions.signal`. */
+export const isAbortError = (e: unknown): boolean => e instanceof DOMException && e.name === 'AbortError'
+
 
 // Tolerant list unwrapping: endpoints may return `[...]` or `{ items|entries|... }`.
 export function asList<T>(data: unknown, ...keys: string[]): T[] {
@@ -615,6 +659,29 @@ function normalizeAdminUser(raw: unknown): AdminUserSummary | null {
   }
 }
 
+function normalizeReportAttachments(raw: unknown): ReportAttachmentsPage {
+  if (!raw || typeof raw !== 'object' || !Array.isArray((raw as { items?: unknown }).items)) throw unexpectedResponse()
+  const r = raw as { items: unknown[]; next_cursor?: unknown }
+  const str = (v: unknown) => (typeof v === 'string' ? v : '')
+  const items = r.items
+    .filter((i): i is Record<string, unknown> => !!i && typeof i === 'object' && typeof (i as { id?: unknown }).id === 'string')
+    .map(
+      (i): ReportAttachmentItem => ({
+        id: i.id as string,
+        entry_id: str(i.entry_id),
+        entry_description: str(i.entry_description),
+        entry_start_at: str(i.entry_start_at),
+        entry_type: i.entry_type === 'planned' ? 'planned' : 'logged',
+        project_id: typeof i.project_id === 'string' ? i.project_id : null,
+        filename: str(i.filename) || 'archivo',
+        mime_type: str(i.mime_type) || 'application/octet-stream',
+        size_bytes: num(i.size_bytes) ?? 0,
+        created_at: str(i.created_at),
+      }),
+    )
+  return { items, next_cursor: typeof r.next_cursor === 'string' && r.next_cursor ? r.next_cursor : null }
+}
+
 function userOrThrow(raw: unknown): User {
   const u = unwrap<unknown>(raw, 'user')
   if (!u || typeof u !== 'object' || typeof (u as User).id !== 'string') throw unexpectedResponse()
@@ -739,7 +806,22 @@ export const api = {
   },
   pauseTimer: async (id: string) => entryOrThrow(await request<unknown>('POST', `/timers/${id}/pause`)),
   resumeTimer: async (id: string) => entryOrThrow(await request<unknown>('POST', `/timers/${id}/resume`)),
-  stopTimer: async (id: string) => entryOrThrow(await request<unknown>('POST', `/timers/${id}/stop`)),
+  /** `at` (ISO UTC) stops at that instant; the server clamps it to [open segment start, now]. */
+  stopTimer: async (id: string, at?: string) =>
+    entryOrThrow(await request<unknown>('POST', `/timers/${id}/stop`, at ? { body: { at } } : {})),
+
+  // Pomodoro ----------------------------------------------------------------
+  /** Current session (due work resolved first). Older servers answer 404. */
+  pomodoro: async (): Promise<PomodoroSession | null> => normalizePomodoroState(await request<unknown>('GET', '/pomodoro')),
+  /** Body: `{ block_id, focus_seconds, short_seconds, long_seconds, entry }`. 409 = another block runs. */
+  startPomodoro: async (body: unknown): Promise<StartPomodoroResponse> => {
+    const res = normalizeStartPomodoro(await request<unknown>('POST', '/pomodoro/start', { body }))
+    if (!res) throw new ApiError(502, 'Respuesta del servidor con formato inesperado')
+    return res
+  },
+  pomodoroBreak: async () => normalizePomodoroState(await request<unknown>('POST', '/pomodoro/break')),
+  pomodoroSkip: async () => normalizePomodoroState(await request<unknown>('POST', '/pomodoro/skip')),
+  pomodoroReset: async () => normalizePomodoroState(await request<unknown>('POST', '/pomodoro/reset')),
 
   // Entries ----------------------------------------------------------------
   entries: async (from: string, to: string) =>
@@ -749,6 +831,15 @@ export const api = {
   patchEntry: async (id: string, b: PatchEntryInput) => entryOrThrow(await request<unknown>('PATCH', `/entries/${id}`, { body: b })),
   deleteEntry: (id: string) => request<void>('DELETE', `/entries/${id}`),
   restoreEntry: async (id: string) => entryOrThrow(await request<unknown>('POST', `/entries/${id}/restore`)),
+  /** «Dividir aquí»: `split_at` strictly inside a completed entry. Resolves both halves. */
+  splitEntry: async (id: string, splitAt: string): Promise<SplitEntryResult> => {
+    const d = await request<unknown>('POST', `/entries/${id}/split`, { body: { split_at: splitAt } })
+    const r = (d && typeof d === 'object' ? d : {}) as Record<string, unknown>
+    const first = normalizeEntry(r.first)
+    const second = normalizeEntry(r.second)
+    if (!first || !second) throw unexpectedResponse()
+    return { first, second }
+  },
   trash: async () => normalizeEntries(asList<unknown>(await request<unknown>('GET', '/trash'), 'entries')),
   descriptions: async (q: string) => {
     const data = await request<unknown>('GET', '/descriptions', { query: { q } })
@@ -783,6 +874,29 @@ export const api = {
       query: { from: r.from, to: r.to, deep_work_threshold_seconds: r.deepWorkMins ? r.deepWorkMins * 60 : undefined },
     }),
   exportCsv: (r: ReportRange) => request<Blob>('GET', '/reports/export.csv', { query: { from: r.from, to: r.to }, raw: true }),
+  /**
+   * «Evidencias»: one page (12 by default, max 50) of files of the entries
+   * the filtered report shows. Pass `next_cursor` back as `cursor` for «Ver más».
+   */
+  reportAttachments: async (q: ReportAttachmentsQuery, opts: { signal?: AbortSignal } = {}): Promise<ReportAttachmentsPage> => {
+    const d = await request<unknown>('GET', '/reports/attachments', {
+      signal: opts.signal,
+      query: {
+        from: q.from,
+        to: q.to,
+        project_ids: q.project_ids?.length ? q.project_ids.join(',') : undefined,
+        tag_ids: q.tag_ids?.length ? q.tag_ids.join(',') : undefined,
+        include_unassigned: q.include_unassigned || undefined,
+        cursor: q.cursor || undefined,
+        limit: q.limit,
+      },
+    })
+    return normalizeReportAttachments(d)
+  },
+
+  // Wear OS --------------------------------------------------------------------
+  /** Raw `GET /wear/snapshot` (the JSON the phone bridge forwards to the watch). */
+  wearSnapshot: () => request<unknown>('GET', '/wear/snapshot'),
 
   // Settings & backup ------------------------------------------------------------
   settings: async () => unwrap<UserSettings>(await request<unknown>('GET', '/settings'), 'settings'),
@@ -797,7 +911,12 @@ export const api = {
 
 export type LiveStatus = 'connecting' | 'open' | 'closed'
 
-export function openEvents(onEvent: (type: string) => void, onStatus: (s: LiveStatus) => void): () => void {
+/**
+ * Live invalidation. The Rust server emits named `change` events whose data is a
+ * `ChangeNotice` (`{ entity_type, entity_id, revision, client_id, … }`), plus
+ * `ready` / `resync`; `onEvent` receives the event name and the parsed data.
+ */
+export function openEvents(onEvent: (type: string, data?: unknown) => void, onStatus: (s: LiveStatus) => void): () => void {
   if (mode !== 'remote' || typeof EventSource === 'undefined') return () => {}
   let es: EventSource | null = null
   let closed = false
@@ -813,8 +932,8 @@ export function openEvents(onEvent: (type: string) => void, onStatus: (s: LiveSt
       onStatus('open')
     }
     es.onmessage = (ev) => onEvent(parseType(ev.data) ?? 'message')
-    for (const t of ['invalidate', 'entries', 'timers', 'catalog', 'goals', 'settings', 'sync']) {
-      es.addEventListener(t, () => onEvent(t))
+    for (const t of ['invalidate', 'entries', 'timers', 'catalog', 'goals', 'settings', 'sync', 'change', 'resync']) {
+      es.addEventListener(t, (ev) => onEvent(t, parseData((ev as MessageEvent).data)))
     }
     es.onerror = () => {
       es?.close()
@@ -837,6 +956,15 @@ export function openEvents(onEvent: (type: string) => void, onStatus: (s: LiveSt
     closed = true
     clearTimeout(timer)
     es?.close()
+  }
+}
+
+function parseData(data: unknown): unknown {
+  if (typeof data !== 'string' || !data) return undefined
+  try {
+    return JSON.parse(data)
+  } catch {
+    return undefined
   }
 }
 

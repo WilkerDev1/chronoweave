@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from 'react'
 import { api, errorMessage, type ProjectJournal } from '../../lib/api'
+import { haptic } from '../../lib/haptics'
 import { useLookup } from '../../lib/lookup'
 import { renderMarkdown } from '../../lib/markdown'
 import { storage } from '../../lib/storage'
+import { startTimerGuarded } from '../../lib/singleTimer'
 import { entriesBetween, loadEntries, rememberEntry, useApp, useNow } from '../../lib/store'
 import { elapsedMs } from '../../lib/timer'
 import { addDays, dayKey, endOfDay, fmtBytes, fmtDayMonth, fmtDuration, fmtLongDay, fmtTime, fmtWeekdayShort, parseKey, startOfDay, todayKey } from '../../lib/time'
-import { attachmentExt, attachmentMime, attachmentName, attachmentSize, type AttachmentMeta, type TimeEntry } from '../../lib/types'
-import { swatchVar } from '../../lib/colors'
+import { attachmentExt, attachmentMime, attachmentName, attachmentSize, type AttachmentMeta, type Tag, type TimeEntry } from '../../lib/types'
+import { swatchVar, type ProjectColor } from '../../lib/colors'
+import { ActivityMark, markFor } from '../../components/ActivityMark'
 import { openEditor } from '../../components/EntryEditor'
 import { EmptyState } from '../../components/EmptyState'
 import { Icon } from '../../components/Icon'
@@ -19,6 +22,8 @@ import { AttachmentStrip, AttachmentViewer, fileIcon, useBlobUrl } from './Attac
 const UPCOMING_DAYS = 14
 /** Upcoming blocks shown before the group collapses behind «Ver N más». */
 const UPCOMING_PREVIEW = 2
+/** Notes longer than this (or with more than two lines) start collapsed to a two-line excerpt. */
+const NOTE_PREVIEW_CHARS = 160
 
 /**
  * Planned blocks share the timeline with logged work but never count as done.
@@ -44,8 +49,8 @@ export function Journal() {
   const [journal, setJournal] = useState<ProjectJournal | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [pickerOpen, setPickerOpen] = useState(false)
   const [filtersOpen, setFiltersOpen] = useState(false)
+  const [openNotes, setOpenNotes] = useState<ReadonlySet<string>>(() => new Set())
 
   const selectProject = (id: string | null) => {
     setProjectId(id)
@@ -58,6 +63,24 @@ export function Journal() {
     setShowPlannedState(v)
     storage.setUi('journal.planned', v)
   }
+
+  const clearFilters = (withSearch: boolean) => {
+    selectProject(null)
+    setTagId('')
+    setTaskId('')
+    setWithFiles(false)
+    setShowPlanned(true)
+    if (withSearch) setQ('')
+    haptic.light()
+  }
+
+  const toggleNote = (id: string) =>
+    setOpenNotes((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
 
   const now = useNow(60_000)
   const from = startOfDay(addDays(today, -span + 1), tz)
@@ -131,7 +154,25 @@ export function Journal() {
   const project = lk.project(projectId)
   const projects = lk.projects.filter((p) => !p.archived)
   const tasks = projectId ? lk.tasksOf(projectId) : []
-  const activeFilters = (tagId ? 1 : 0) + (taskId ? 1 : 0) + (withFiles ? 1 : 0) + (showPlanned ? 0 : 1)
+  const activeFilters = (projectId ? 1 : 0) + (tagId ? 1 : 0) + (taskId ? 1 : 0) + (withFiles ? 1 : 0) + (showPlanned ? 0 : 1)
+  const filtering = activeFilters > 0 || term.length > 0
+  // Only active filters are shown, each removable in one tap.
+  const chips: Array<{ key: string; label: string; icon?: string; swatch?: ProjectColor; mark?: { icon: string; color: string | null }; clear: () => void }> = []
+  if (project)
+    chips.push({
+      key: 'project',
+      label: project.name,
+      swatch: lk.swatch(project.id),
+      mark: project.icon?.trim() ? { icon: project.icon.trim(), color: project.color } : undefined,
+      clear: () => selectProject(null),
+    })
+  if (taskId) chips.push({ key: 'task', label: `Tarea · ${lk.taskName(taskId)}`, icon: 'task_alt', clear: () => setTaskId('') })
+  if (tagId) {
+    const tm = tagMark(tagId)
+    chips.push({ key: 'tag', label: lk.tagName(tagId), icon: 'sell', mark: tm ?? undefined, clear: () => setTagId('') })
+  }
+  if (withFiles) chips.push({ key: 'files', label: 'Con adjuntos', icon: 'attach_file', clear: () => setWithFiles(false) })
+  if (!showPlanned) chips.push({ key: 'planned', label: 'Sin planificados', icon: 'event_busy', clear: () => setShowPlanned(true) })
   const kindOf = new Map((journal?.entries ?? []).map((e) => [e.id, e.kind]))
   const files = (journal?.attachments ?? []).filter((a) => showPlanned || !a.entry_id || kindOf.get(a.entry_id) !== 'planned')
   const fileCount = files.length
@@ -155,21 +196,58 @@ export function Journal() {
       </header>
 
       <div className="journal-controls">
-        <div className="journal-scope">
-          <button type="button" className="journal-project-btn" aria-haspopup="dialog" onClick={() => setPickerOpen(true)}>
-            <span className="journal-project-label">Proyecto</span>
-            <span className="journal-project-value">
-              {project ? <ProjectMark swatch={lk.swatch(project.id)} /> : <Icon name="select_all" size={20} />}
-              <span className="journal-project-name">{project ? project.name : 'Todo'}</span>
-              <Icon name="expand_more" size={20} />
-            </span>
-          </button>
+        <div className="journal-search" data-files={tab === 'files' ? 'true' : undefined}>
           {tab === 'entries' && (
-            <p className="journal-count" aria-live="polite">
-              <span className="cw-metric">{filtered.length}</span> {filtered.length === 1 ? 'resultado' : 'resultados'}
-            </p>
+            <label className="field filter-search">
+              <span className="sr-only">Buscar en la bitácora</span>
+              <Icon name="search" size={20} />
+              <input className="input" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar en bitácora…" />
+            </label>
           )}
+          <button type="button" className="cw-button journal-filters-btn" data-tone="tonal" aria-haspopup="dialog" onClick={() => setFiltersOpen(true)}>
+            <Icon name="filter_list" size={20} />
+            Filtros
+            {activeFilters > 0 && (
+              <span className="count-badge cw-metric">
+                {activeFilters}
+                <span className="sr-only"> activos</span>
+              </span>
+            )}
+          </button>
         </div>
+
+        {chips.length > 0 && (
+          <ul className="journal-active" aria-label="Filtros activos">
+            {chips.map((c) => (
+              <li key={c.key}>
+                <button
+                  type="button"
+                  className="cw-chip journal-active-chip"
+                  aria-label={`Quitar filtro: ${c.label}`}
+                  onClick={() => {
+                    c.clear()
+                    haptic.light()
+                  }}
+                >
+                  {c.mark ? (
+                    <ActivityMark icon={c.mark.icon} color={c.mark.color} size={18} />
+                  ) : c.swatch ? (
+                    <ProjectMark swatch={c.swatch} size="sm" />
+                  ) : (
+                    c.icon && <Icon name={c.icon} size={18} />
+                  )}
+                  <span className="journal-active-label">{c.label}</span>
+                  <Icon name="close" size={18} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {tab === 'entries' && (
+          <p className="sr-only" aria-live="polite">
+            {filtered.length} {filtered.length === 1 ? 'resultado' : 'resultados'}
+          </p>
+        )}
 
         {projectId && (
           <div className="cw-segments journal-tabs" role="tablist" aria-label="Contenido del proyecto" onKeyDown={onTabsKey}>
@@ -200,20 +278,6 @@ export function Journal() {
           </div>
         )}
 
-        {tab === 'entries' && (
-          <div className="journal-search">
-            <label className="field filter-search">
-              <span className="sr-only">Buscar en la bitácora</span>
-              <Icon name="search" size={20} />
-              <input className="input" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar en bitácora…" />
-            </label>
-            <button type="button" className="cw-button journal-filters-btn" data-tone="tonal" aria-haspopup="dialog" onClick={() => setFiltersOpen(true)}>
-              <Icon name="filter_list" size={20} />
-              Filtros
-              {activeFilters > 0 && <span className="count-badge cw-metric">{activeFilters}</span>}
-            </button>
-          </div>
-        )}
       </div>
 
       <div id="journal-panel" role={projectId ? 'tabpanel' : undefined} aria-labelledby={projectId ? `journal-tab-${tab}` : undefined} className="journal-panel">
@@ -258,9 +322,31 @@ export function Journal() {
             )}
 
             {!loading && groups.length === 0 ? (
-              upcoming.length === 0 && (
-                <EmptyState icon="menu_book" title="Nada que mostrar" body="Ajusta los filtros o registra tiempo con notas para construir tu bitácora." />
-              )
+              upcoming.length === 0 &&
+              !error &&
+              (filtering ? (
+                <EmptyState
+                  icon="search_off"
+                  title="Sin coincidencias"
+                  body="Ningún registro coincide con la búsqueda o los filtros."
+                  action={
+                    <button type="button" className="cw-button" data-tone="tonal" onClick={() => clearFilters(true)}>
+                      <Icon name="filter_alt_off" size={20} /> Limpiar filtros
+                    </button>
+                  }
+                />
+              ) : (
+                <EmptyState
+                  icon="menu_book"
+                  title={`Nada en los últimos ${span} días`}
+                  body="Lo que registres, con sus notas y adjuntos, aparecerá aquí agrupado por día."
+                  action={
+                    <button type="button" className="cw-button" data-tone="tonal" onClick={() => (setSpan((v) => v + 30), haptic.light())}>
+                      <Icon name="history" size={20} /> Buscar días anteriores
+                    </button>
+                  }
+                />
+              ))
             ) : (
               <div className="journal-days">
                 {groups.map(([k, list]) => {
@@ -279,7 +365,7 @@ export function Journal() {
                 })}
               </div>
             )}
-            {!projectId && (
+            {!projectId && groups.length > 0 && (
               <button type="button" className="cw-button journal-more" data-tone="tonal" onClick={() => setSpan((s) => s + 30)}>
                 <Icon name="history" size={20} /> Cargar 30 días más
               </button>
@@ -287,40 +373,6 @@ export function Journal() {
           </>
         )}
       </div>
-
-      <Sheet open={pickerOpen} onClose={() => setPickerOpen(false)} title="Proyecto de la bitácora">
-        <div className="pick-list journal-pick" role="group" aria-label="Proyectos">
-          <button
-            type="button"
-            className="pick-row"
-            aria-pressed={!projectId}
-            onClick={() => {
-              selectProject(null)
-              setPickerOpen(false)
-            }}
-          >
-            <Icon name="select_all" size={20} />
-            Todo
-            {!projectId && <Icon name="check" size={20} className="pick-check" />}
-          </button>
-          {projects.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              className="pick-row"
-              aria-pressed={projectId === p.id}
-              onClick={() => {
-                selectProject(p.id)
-                setPickerOpen(false)
-              }}
-            >
-              <ProjectMark swatch={lk.swatch(p.id)} />
-              <span className="journal-pick-name">{p.name}</span>
-              {projectId === p.id && <Icon name="check" size={20} className="pick-check" />}
-            </button>
-          ))}
-        </div>
-      </Sheet>
 
       <Sheet
         open={filtersOpen}
@@ -332,12 +384,7 @@ export function Journal() {
               type="button"
               className="cw-button btn-outline"
               disabled={!activeFilters}
-              onClick={() => {
-                setTagId('')
-                setTaskId('')
-                setWithFiles(false)
-                setShowPlanned(true)
-              }}
+              onClick={() => clearFilters(false)}
             >
               Limpiar
             </button>
@@ -350,8 +397,26 @@ export function Journal() {
       >
         <div className="form-stack">
           <label className="field">
+            <span className="field-label">Proyecto</span>
+            <select
+              className="input"
+              value={projectId ?? ''}
+              onChange={(e) => {
+                selectProject(e.target.value || null)
+                haptic.light()
+              }}
+            >
+              <option value="">Todos los proyectos</option>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
             <span className="field-label">Etiqueta</span>
-            <select className="input" value={tagId} onChange={(e) => setTagId(e.target.value)}>
+            <select className="input" value={tagId} onChange={(e) => (setTagId(e.target.value), haptic.light())}>
               <option value="">Todas las etiquetas</option>
               {app.catalog.tags.map((t) => (
                 <option key={t.id} value={t.id}>
@@ -363,7 +428,7 @@ export function Journal() {
           {projectId ? (
             <label className="field">
               <span className="field-label">Tarea</span>
-              <select className="input" value={taskId} onChange={(e) => setTaskId(e.target.value)} disabled={!tasks.length}>
+              <select className="input" value={taskId} onChange={(e) => (setTaskId(e.target.value), haptic.light())} disabled={!tasks.length}>
                 <option value="">{tasks.length ? 'Todas las tareas' : 'Este proyecto no tiene tareas'}</option>
                 {tasks.map((t) => (
                   <option key={t.id} value={t.id}>
@@ -373,14 +438,14 @@ export function Journal() {
               </select>
             </label>
           ) : (
-            <p className="muted small">Elige un proyecto para filtrar por tarea.</p>
+            <p className="muted small">Elige un proyecto para filtrar también por tarea.</p>
           )}
           <label className="switch journal-switch">
-            <input type="checkbox" role="switch" checked={withFiles} onChange={(e) => setWithFiles(e.target.checked)} />
+            <input type="checkbox" role="switch" checked={withFiles} onChange={(e) => (setWithFiles(e.target.checked), haptic.light())} />
             <Icon name="attach_file" size={20} /> Solo con adjuntos
           </label>
           <label className="switch journal-switch">
-            <input type="checkbox" role="switch" checked={showPlanned} onChange={(e) => setShowPlanned(e.target.checked)} />
+            <input type="checkbox" role="switch" checked={showPlanned} onChange={(e) => (setShowPlanned(e.target.checked), haptic.light())} />
             <Icon name="event" size={20} /> Mostrar bloques planificados
           </label>
           <p className="muted small">El tiempo planificado nunca suma a tus totales, objetivos ni informes.</p>
@@ -388,6 +453,24 @@ export function Journal() {
       </Sheet>
     </div>
   )
+
+  /** Emoji / symbol of a tag, when the catalog carries one. */
+  function tagMark(id: string): { icon: string; color: string | null } | null {
+    const t = lk.tag(id) as (Tag & { icon?: string | null }) | undefined
+    const icon = t?.icon?.trim()
+    return icon ? { icon, color: t?.color ?? null } : null
+  }
+
+  /** «Continuar»: a new live timer with the same description and assignments (no notes, no files). */
+  function continueEntry(e: TimeEntry) {
+    void startTimerGuarded({
+      description: e.description,
+      project_id: e.project_id ?? null,
+      task_id: e.task_id ?? null,
+      tag_ids: [...e.tag_ids],
+      quick_activity_id: e.quick_activity_id ?? null,
+    })
+  }
 
   function openEntry(e: TimeEntry) {
     rememberEntry(e)
@@ -437,6 +520,10 @@ export function Journal() {
     const notesHtml = e.notes ? renderMarkdown(e.notes) : ''
     const title = e.description || 'Sin descripción'
     const planned = e.kind === 'planned'
+    const long = e.notes.length > NOTE_PREVIEW_CHARS || e.notes.trim().split('\n').length > 2
+    const expanded = openNotes.has(e.id)
+    const mark = markFor(lk, e)
+    const canContinue = !planned && e.state === 'completed'
     return (
       <li key={e.id} className="journal-entry" data-kind={e.kind} style={{ ['--ink' as string]: swatchVar(lk.swatch(e.project_id)) }}>
         <div className="journal-entry-meta">
@@ -445,15 +532,35 @@ export function Journal() {
               <Icon name="event" size={16} /> Planificado
             </span>
           )}
-          <span className="journal-entry-when">
-            <time>{fmtTime(Date.parse(e.start_time), tz, app.settings.time_format)}</time>–
-            <time>{e.end_time ? fmtTime(Date.parse(e.end_time), tz, app.settings.time_format) : 'ahora'}</time>
-          </span>
+          {e.state === 'paused' ? (
+            <span className="journal-entry-when">
+              <time>{fmtTime(Date.parse(e.start_time), tz, app.settings.time_format)}</time>
+              <span className="state-pill journal-state" data-state="paused">
+                <Icon name="pause" size={16} /> En pausa
+              </span>
+            </span>
+          ) : (
+            <span className="journal-entry-when">
+              <time>{fmtTime(Date.parse(e.start_time), tz, app.settings.time_format)}</time>–
+              <time>{e.end_time ? fmtTime(Date.parse(e.end_time), tz, app.settings.time_format) : 'ahora'}</time>
+            </span>
+          )}
           <span className="cw-metric journal-entry-dur">
             {fmtDuration(elapsedMs(e), app.settings.duration_format)}
             {planned && <span className="sr-only"> planificado, no registrado</span>}
           </span>
           {edited && <span className="tag-pill">Editado</span>}
+          {canContinue && (
+            <button
+              type="button"
+              className="text-btn journal-continue"
+              aria-label={`Continuar ${title}: nuevo temporizador con la misma descripción y asignaciones`}
+              onClick={() => continueEntry(e)}
+            >
+              <Icon name="play_arrow" size={20} />
+              <span className="journal-continue-label">Continuar</span>
+            </button>
+          )}
           <button
             type="button"
             className="text-btn journal-edit"
@@ -464,19 +571,39 @@ export function Journal() {
             <span className="journal-edit-label">Editar notas</span>
           </button>
         </div>
-        <h3 className="journal-entry-title">{title}</h3>
+        <h3 className="journal-entry-title">
+          {mark.icon && <ActivityMark icon={mark.icon} color={mark.color} size={18} className="journal-entry-mark" />}
+          {title}
+        </h3>
         <ProjectLabel swatch={lk.swatch(e.project_id)} name={lk.projectName(e.project_id)} task={lk.taskName(e.task_id)} />
         {e.tag_ids.length > 0 && (
           <div className="chip-row chip-row--tight">
-            {e.tag_ids.map((t) => (
-              <span key={t} className="tag-pill">
-                <Icon name="sell" size={14} /> {lk.tagName(t)}
-              </span>
-            ))}
+            {e.tag_ids.map((t) => {
+              const tm = tagMark(t)
+              return (
+                <span key={t} className="tag-pill">
+                  {tm ? <ActivityMark icon={tm.icon} color={tm.color} size={14} /> : <Icon name="sell" size={14} />} {lk.tagName(t)}
+                </span>
+              )
+            })}
           </div>
         )}
-        {notesHtml && <div className="markdown" dangerouslySetInnerHTML={{ __html: notesHtml }} />}
-        {e.attachments?.length > 0 && <AttachmentStrip entry={e} editable={false} />}
+        {notesHtml && (
+          <div className="journal-notes" data-clamped={long && !expanded ? 'true' : undefined}>
+            <div className="markdown" id={`notes-${e.id}`} dangerouslySetInnerHTML={{ __html: notesHtml }} />
+            {long && (
+              <button type="button" className="text-btn journal-notes-toggle" aria-expanded={expanded} aria-controls={`notes-${e.id}`} onClick={() => toggleNote(e.id)}>
+                <Icon name={expanded ? 'expand_less' : 'expand_more'} size={20} />
+                {expanded ? 'Ver menos' : 'Ver nota completa'}
+              </button>
+            )}
+          </div>
+        )}
+        {e.attachments?.length > 0 && (
+          <div className="journal-att">
+            <AttachmentStrip entry={e} editable={false} />
+          </div>
+        )}
       </li>
     )
   }

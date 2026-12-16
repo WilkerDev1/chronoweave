@@ -141,14 +141,7 @@
   /* The ring is the only drag surface: the centre and the page keep scrolling. */
   touch-action: none;
 }
-.cw-dial__leader {
-  stroke: var(--cw-outline);
-  stroke-width: 2;
-  stroke-dasharray: 2 3;
-}
-.cw-dial__anchor[data-tone="primary"],
 .cw-dial__now[data-tone="primary"] { fill: var(--cw-primary); }
-.cw-dial__anchor[data-tone="secondary"],
 .cw-dial__now[data-tone="secondary"] { fill: var(--cw-secondary); }
 .cw-dial__now {
   stroke: var(--cw-surface-container-low);
@@ -267,6 +260,24 @@
   border-color: var(--cw-error);
 }
 
+/* Colliding ends (e.g. 16:38–17:38): the inactive end stays ON the track as a slim
+   radial notch; the numerals are never covered nor hidden. Switch ends with the
+   48 px Inicio / Fin pills (or by focusing the notch, which selects it). */
+.cw-dial__handle[data-notch="true"] {
+  z-index: 0;
+  inline-size: 8px;
+  block-size: 26px;
+  border-width: 2px;
+  border-radius: var(--cw-shape-full);
+  box-shadow: none;
+  background: var(--cw-primary);
+  color: transparent;
+  pointer-events: none;
+  transform: translate(-50%, -50%) rotate(var(--notch-angle, 0rad));
+}
+.cw-dial__handle[data-notch="true"][data-tone="secondary"] { background: var(--cw-secondary); }
+.cw-dial__handle[data-notch="true"] > * { visibility: hidden; }
+
 .cw-dial__caption {
   display: flex;
   flex-wrap: wrap;
@@ -382,13 +393,12 @@
 @media (forced-colors: active) {
   .cw-dial__stage { border: 1px solid CanvasText; }
   .cw-dial__track { stroke: Canvas; }
-  .cw-dial__tick,
-  .cw-dial__leader { stroke: CanvasText; }
+  .cw-dial__tick { stroke: CanvasText; }
   .cw-dial__numeral { fill: CanvasText; }
   .cw-dial__arc { stroke: Highlight !important; }
   .cw-dial__lap { stroke: GrayText !important; }
-  .cw-dial__anchor,
   .cw-dial__now { fill: Highlight !important; stroke: Canvas; }
+  .cw-dial__handle[data-notch="true"] { background: CanvasText !important; border-color: Canvas; }
   .cw-dial__handle {
     forced-color-adjust: none;
     background: Canvas !important;

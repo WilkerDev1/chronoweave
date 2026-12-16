@@ -142,6 +142,8 @@ export interface Tag extends Synced {
   user_id?: Uuid
   name: string
   color?: string | null
+  /** Material icon key (`bolt`) or a single emoji (`👩🏽‍💻`). PATCH: omit = keep, `null` = remove. */
+  icon?: string | null
   archived: boolean
 }
 
@@ -229,6 +231,61 @@ export interface StartTimerInput extends EntryFields {
   exclusive?: boolean
 }
 
+// Pomodoro ---------------------------------------------------------------------
+// Mirrors `tracker-core::models::PomodoroSession`. State model:
+//  * `focus`: the linked `entry_id` is a normal timer. `due_at` = start of the
+//    open segment + (focus − worked); null and `paused: true` while the entry is
+//    paused. Remaining time is always derived from the entry's segments
+//    (`pomodoroRemainingMs` in timer.ts), never from a ticking counter.
+//  * focus completed (server closes the entry exactly at `due_at`): `cycle_index`
+//    advances once (wrapping to 1 after `cycles_per_long_break`) and the session
+//    is `idle` with `remaining_seconds === 0` = **break ready**
+//    (`pomodoroBreakReady`). The break offered is long when `cycle_index === 1`.
+//  * early stop / discard of the entry: `idle`, `remaining_seconds = focus_seconds`,
+//    cycle unchanged (no break offered).
+//  * `short_break` / `long_break`: run until `due_at`, then `idle` with
+//    `remaining_seconds = focus_seconds`. Breaks are never logged as time.
+
+export type PomodoroPhase = 'idle' | 'focus' | 'short_break' | 'long_break'
+
+export interface PomodoroSession {
+  id: string
+  block_id: string
+  cycle_index: number // 1..cycles_per_long_break
+  cycles_per_long_break: number // default 4
+  phase: PomodoroPhase
+  entry_id: string | null
+  focus_seconds: number
+  short_seconds: number
+  long_seconds: number
+  due_at: string | null // ISO UTC when current running focus/break completes
+  paused: boolean
+  remaining_seconds: number
+  version: number
+  updated_at: string
+}
+
+export interface StartPomodoroInput {
+  block_id?: string
+  focus_seconds: number
+  short_seconds: number
+  long_seconds: number
+  /** Blocks before the long break (1–12); the current session's, else 4, when omitted. */
+  cycles_per_long_break?: number
+  description?: string
+  project_id?: string | null
+  task_id?: string | null
+  tag_ids?: string[]
+  exclusive?: boolean
+}
+
+/** `POST /pomodoro/start` → `{ session, started, stopped }`. */
+export interface StartPomodoroResponse {
+  session: PomodoroSession
+  started: TimeEntry
+  stopped: TimeEntry[]
+}
+
 export interface CreateEntryInput extends EntryFields {
   kind: EntryKind
   start_time: Iso
@@ -285,6 +342,8 @@ export type TimeFormat = '12h' | '24h'
 export type DateFormat = 'MM/dd/yyyy' | 'dd/MM/yyyy' | 'yyyy-MM-dd'
 export type DurationFormat = 'classic' | 'clock' | 'decimal'
 export type ThemeMode = 'system' | 'light' | 'dark'
+export type AccentPreset = 'copper_ember' | 'mineral_sage' | 'warm_ochre' | 'deep_baltic' | 'espresso_clay' | 'custom'
+export type Density = 'comfortable' | 'compact'
 
 export interface UserSettings {
   workspace_name: string
@@ -302,6 +361,14 @@ export interface UserSettings {
   planned_project_color: boolean
   keyboard_shortcuts: boolean
   long_timer_hours: number
+  /** Accent palette (`copper_ember` when absent/null: older servers and JSON). */
+  accent_preset?: AccentPreset | null
+  /** `#RRGGBB` seed, used when `accent_preset === 'custom'`. */
+  custom_accent_hex?: string | null
+  /** `comfortable` when absent/null. */
+  density?: Density | null
+  /** Offer to review the interval after 10 idle minutes (off when absent/null). */
+  idle_reminder_enabled?: boolean | null
 }
 
 export interface WearPairCode {
@@ -329,6 +396,55 @@ export const DEFAULT_SETTINGS: UserSettings = {
   planned_project_color: true,
   keyboard_shortcuts: true,
   long_timer_hours: 8,
+  accent_preset: 'copper_ember',
+  custom_accent_hex: null,
+  density: 'comfortable',
+  idle_reminder_enabled: false,
+}
+
+// ---------------------------------------------------------------------------
+// Report evidence (`GET /reports/attachments`) and entry split
+// ---------------------------------------------------------------------------
+
+/** Filters of «Evidencias»: the same as the Reports screen. */
+export interface ReportAttachmentsQuery {
+  /** Inclusive local dates (`yyyy-MM-dd`) in the user's timezone. */
+  from: string
+  to: string
+  /** Project ids; `'__none__'` (`NO_PROJECT`) selects «Sin proyecto» like `include_unassigned`. */
+  project_ids?: string[]
+  /** Any of these tags. */
+  tag_ids?: string[]
+  include_unassigned?: boolean
+  /** `next_cursor` of the previous page. */
+  cursor?: string | null
+  /** Default 12, max 50. */
+  limit?: number
+}
+
+export interface ReportAttachmentItem {
+  /** Attachment id (download through `api.attachmentBlob(id)`). */
+  id: Uuid
+  entry_id: Uuid
+  entry_description: string
+  entry_start_at: Iso
+  entry_type: EntryKind
+  project_id: Uuid | null
+  filename: string
+  mime_type: string
+  size_bytes: number
+  created_at: Iso
+}
+
+export interface ReportAttachmentsPage {
+  items: ReportAttachmentItem[]
+  next_cursor: string | null
+}
+
+/** `POST /entries/:id/split`: the shortened original (notes, files) and the new entry. */
+export interface SplitEntryResult {
+  first: TimeEntry
+  second: TimeEntry
 }
 
 export const EMPTY_CATALOG: Catalog = { clients: [], projects: [], tasks: [], tags: [], quick_activities: [] }

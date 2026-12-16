@@ -31,3 +31,6 @@ apps/desktop/src-tauri/gen/android/.gradle/
 apps/desktop/src-tauri/gen/android/buildSrc/.gradle/
 apps/desktop/src-tauri/gen/android/buildSrc/build/
 apps/desktop/src-tauri/gen/android/.kotlin/
+tests/e2e/*-shots/
+tests/e2e/e2e-hardware-sync/
+supabase/.temp/

@@ -4,22 +4,87 @@
 //  * SSE live invalidation for cross-device sync;
 //  * cached snapshot so local work stays visible after any failure.
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { api, auth, detectTauriServer, errorMessage, isApiError, isNetworkError, openEvents, request, type LiveStatus, type Method } from './api'
+import {
+  ApiError,
+  api,
+  auth,
+  detectTauriServer,
+  errorMessage,
+  isApiError,
+  isNetworkError,
+  isUnexpectedResponse,
+  openEvents,
+  request,
+  resyncWearCredentials,
+  serverBase,
+  type LiveStatus,
+  type Method,
+} from './api'
 import {
   normalizeAttachment,
   normalizeCatalog,
   normalizeEntries,
   normalizeEntry,
   normalizeGoals,
+  normalizePomodoro,
+  normalizePomodoroState,
   normalizeProgress,
   normalizeSettings,
+  normalizeStartPomodoro,
   normalizeStartResponse,
   normalizeUser,
 } from './normalize'
-import { storage, uid, type OutboxOp, type StoredSession } from './storage'
-import { entryEnd, isActive, localPause, localResume, localStop } from './timer'
+import { storage, uid, type StoredSession } from './storage'
+import {
+  WAITING_ON_CREATE,
+  createdId,
+  enqueueOp,
+  flushQueue,
+  isQueuedCreate,
+  isRetryableError,
+  opTmpRefs,
+  opTouches,
+  pathIds,
+  readIdMap,
+  readOutbox,
+  recordIdMapping,
+  remapString,
+  remapValue,
+  resolveId,
+  type DropReason,
+  type NewOutboxOp,
+  type OutboxOp,
+} from './outbox'
+import { clearAttachmentCache } from './attachmentCache'
+import {
+  ONGOING_EVENT,
+  buildTimerNotificationState,
+  drainTimerNotificationActions,
+  hasNativeNotifications,
+  isOngoingNotificationEnabled,
+  listenTimerNotificationActions,
+  requestNotificationPermission,
+  syncTimerNotification,
+  type TimerNotificationAction,
+} from './notifications'
+import {
+  DEFAULT_POMODORO_CYCLES,
+  applyTimePatch,
+  elapsedMs,
+  entryEnd,
+  isActive,
+  localPause,
+  localResume,
+  localStop,
+  pomodoroReset,
+  pomodoroSettleIdle,
+  pomodoroSkipBreak,
+  pomodoroStartBreak,
+  pomodoroSyncEntry,
+  splitAtError,
+  stopAtError,
+} from './timer'
 import { fmtDuration } from './time'
-import { elapsedMs } from './timer'
 import {
   DEFAULT_SETTINGS,
   EMPTY_CATALOG,
@@ -30,6 +95,9 @@ import {
   type GoalInput,
   type GoalProgress,
   type PatchEntryInput,
+  type PomodoroSession,
+  type SplitEntryResult,
+  type StartPomodoroInput,
   type StartTimerInput,
   type ThemeMode,
   type TimeEntry,
@@ -37,6 +105,8 @@ import {
   type UserSettings,
 } from './types'
 import { localBackend } from './localBackend'
+import { applyAppearance, loadCachedAppearance, saveCachedAppearance, type AppearanceInput, type CachedAppearance } from './theme'
+import { isWearBridgeAvailable, pushWearPairConfig, pushWearSnapshot } from './wearBridge'
 
 export type SyncStatus = 'synced' | 'syncing' | 'offline' | 'error' | 'conflict' | 'local'
 
@@ -69,6 +139,10 @@ export interface AppState {
   dataVersion: number
   snack: Snack | null
   busy: Record<string, boolean>
+  /** Current guided Pomodoro session of the account (server-authoritative; see types.ts). */
+  pomodoro: PomodoroSession | null
+  /** `false` when the server has no `/pomodoro` routes (older build): show the limit before starting. */
+  pomodoroSupported: boolean
 }
 
 /**
@@ -97,6 +171,8 @@ function hydrateCache() {
     settings: normalizeSettings<UserSettings>(c.settings),
     goals: normalizeGoals(c.goals),
     progress: normalizeProgress(c.progress),
+    pomodoro: normalizePomodoro(c.pomodoro),
+    pomodoroSupported: c.pomodoroSupported !== false,
   }
 }
 
@@ -111,18 +187,26 @@ let state: AppState = {
   settings: { ...DEFAULT_SETTINGS, ...cached.settings },
   goals: cached.goals,
   progress: Object.fromEntries(cached.progress.map((p) => [p.goal_id, p])),
-  sync: { status: 'syncing', pending: storage.getOutbox().length, lastSyncAt: storage.getLastSync(), live: 'closed' },
+  sync: { status: 'syncing', pending: readOutbox().length, lastSyncAt: storage.getLastSync(), live: 'closed' },
   dataVersion: 0,
   snack: null,
   busy: {},
+  pomodoro: cached.pomodoro,
+  pomodoroSupported: cached.pomodoroSupported,
 }
 
 const listeners = new Set<() => void>()
 let persistTimer: ReturnType<typeof setTimeout> | undefined
+/** Fires when the running focus block or break is due (see `schedulePomodoroWake`). */
+let pomodoroWake: ReturnType<typeof setTimeout> | undefined
 
 function set(patch: Partial<AppState> | ((s: AppState) => Partial<AppState>)) {
   const p = typeof patch === 'function' ? patch(state) : patch
+  const prev = state
   state = { ...state, ...p }
+  if (state.pomodoro !== prev.pomodoro) schedulePomodoroWake(state.pomodoro)
+  if (state.settings !== prev.settings) onSettingsChanged()
+  if (state.timers !== prev.timers || state.phase !== prev.phase || state.catalog !== prev.catalog) scheduleTimerNotificationSync()
   listeners.forEach((l) => l())
   clearTimeout(persistTimer)
   persistTimer = setTimeout(persist, 400)
@@ -142,6 +226,8 @@ function persist() {
     settings: state.settings,
     goals: state.goals,
     progress: Object.values(state.progress),
+    pomodoro: state.pomodoro,
+    pomodoroSupported: state.pomodoroSupported,
   })
 }
 
@@ -193,13 +279,51 @@ export function dismissSnack(id?: number) {
 // ---------------------------------------------------------------------------
 
 let mql: MediaQueryList | null = null
+// The light/dark mode stays a per-device choice (`storage.getTheme`); accent and
+// density follow the account (server settings, cached per account).
 let themeMode: ThemeMode = storage.getTheme()
+/** Per-account cached look, used until the account's settings arrive. */
+let pendingLook: CachedAppearance | null = null
+
+/** Cache key of the signed-in account (`local` for device-only mode). */
+function appearanceKey(): string {
+  if (auth.mode === 'local') return 'local'
+  return auth.session?.user?.id ?? state.user?.id ?? ''
+}
+
+function currentLook(): AppearanceInput {
+  if (pendingLook) return { ...pendingLook, themeMode }
+  const s = state.settings
+  return { themeMode, accentPreset: s.accent_preset, customAccentHex: s.custom_accent_hex, density: s.density }
+}
 
 function paintTheme() {
-  const dark = themeMode === 'dark' || (themeMode === 'system' && !!mql?.matches)
-  document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light')
-  const meta = document.querySelectorAll('meta[name="theme-color"]')
-  meta.forEach((m) => m.setAttribute('content', dark ? '#171411' : '#FFF8F2'))
+  try {
+    applyAppearance(currentLook())
+  } catch {
+    /* never block rendering on the theme */
+  }
+}
+
+/** Loads the cached look of the current account (before the first render or right after sign-in). */
+function adoptCachedLook() {
+  pendingLook = loadCachedAppearance(appearanceKey())
+  paintTheme()
+}
+
+/** Settings changed (server copy, optimistic save): repaint and remember the look for this account. */
+function onSettingsChanged() {
+  pendingLook = null
+  paintTheme()
+  const key = appearanceKey()
+  if (!key || state.phase !== 'ready') return
+  const s = state.settings
+  saveCachedAppearance(key, {
+    themeMode,
+    accentPreset: s.accent_preset ?? undefined,
+    customAccentHex: s.custom_accent_hex ?? null,
+    density: s.density ?? undefined,
+  })
 }
 
 export function initTheme() {
@@ -209,7 +333,7 @@ export function initTheme() {
   } catch {
     mql = null
   }
-  paintTheme()
+  adoptCachedLook()
 }
 
 export function getThemeMode() {
@@ -246,7 +370,11 @@ function upsertEntry(raw: unknown, replaceId?: string): TimeEntry | null {
       timers = [...timers]
       timers.splice(idx < 0 ? timers.length : idx, 0, e)
     }
-    return { entries, timers }
+    // The linked focus block follows its entry (pause, resume, early stop, discard).
+    let pomodoro = s.pomodoro
+    if (pomodoro && replaceId && pomodoro.entry_id === replaceId) pomodoro = { ...pomodoro, entry_id: e.id }
+    if (pomodoro && pomodoro.entry_id === e.id) pomodoro = pomodoroSyncEntry(pomodoro, e)
+    return { entries, timers, pomodoro }
   })
   return e
 }
@@ -255,9 +383,13 @@ function removeEntryLocal(id: string) {
   set((s) => {
     const entries = { ...s.entries }
     delete entries[id]
-    return { entries, timers: s.timers.filter((t) => t.id !== id) }
+    // Discarding the focus entry cancels the block (no cycle counted).
+    const pomodoro = s.pomodoro?.phase === 'focus' && s.pomodoro.entry_id === id ? pomodoroSettleIdle(s.pomodoro) : s.pomodoro
+    return { entries, timers: s.timers.filter((t) => t.id !== id), pomodoro }
   })
 }
+
+const linkedToPomodoro = (id: string) => state.pomodoro?.entry_id === id
 
 export function findEntry(id: string): TimeEntry | undefined {
   return state.entries[id] ?? state.timers.find((t) => t.id === id)
@@ -304,8 +436,16 @@ export function refreshAll(): Promise<void> {
       } catch (e) {
         if (isNetworkError(e)) throw e
       }
-      // Keep optimistic, not-yet-acknowledged timers visible.
-      const pendingTimers = state.timers.filter((t) => t._pending)
+      // Keep optimistic, not-yet-acknowledged timers visible, but only while something
+      // still backs them: a queued (or in-flight) start for a `tmp-*` timer, or a queued
+      // op on a server timer. A timer the server already stopped or removed is not
+      // brought back as a ghost.
+      const queued = readOutbox()
+      const pendingTimers = state.timers.filter((t) => {
+        if (!t._pending) return false
+        if (t.id.startsWith('tmp-')) return inFlightCreates.has(t.id) || isQueuedCreate(t.id, queued)
+        return queued.some((op) => opTouches(op, t.id))
+      })
       set((s) => {
         const entries = { ...s.entries }
         for (const t of timers) entries[t.id] = t
@@ -320,6 +460,8 @@ export function refreshAll(): Promise<void> {
         }
       })
       if (settingsMerged.theme_mode !== themeMode && !local) setThemeMode(settingsMerged.theme_mode, false)
+      await refreshPomodoro()
+      scheduleWearPush()
       const at = new Date().toISOString()
       storage.setLastSync(at)
       setSync(
@@ -364,58 +506,136 @@ export async function loadEntries(from: number, to: number): Promise<void> {
 }
 
 // Outbox ----------------------------------------------------------------------
+//
+// The queue itself lives in ./outbox (durable, re-read on every change, ids kept
+// remapped on disk). Here: what the app shows while it drains.
 
-function enqueue(op: Omit<OutboxOp, 'id' | 'createdAt' | 'attempts'>) {
-  const ops = [...storage.getOutbox(), { ...op, id: uid(), createdAt: new Date().toISOString(), attempts: 0 }]
-  storage.setOutbox(ops)
-  setSync({ pending: ops.length, status: 'offline' })
+/** `tmp-*` ids whose create request is on its way right now (outside the queue). */
+const inFlightCreates = new Set<string>()
+
+function enqueue(op: NewOutboxOp, why: 'offline' | 'waiting') {
+  enqueueOp(op)
+  const pending = readOutbox().length
+  setSync(why === 'offline' ? { pending, status: 'offline' } : { pending, status: state.sync.status === 'offline' ? 'offline' : 'syncing' })
 }
 
-let flushing = false
-export async function flushOutbox(): Promise<void> {
-  if (flushing || auth.mode !== 'remote') return
-  let ops = storage.getOutbox()
-  if (!ops.length) {
+/** The local copy of a record created offline takes its server id (queued ops were remapped on disk). */
+function adoptServerId(tmpId: string, realId: string) {
+  const e = findEntry(tmpId)
+  if (e) upsertEntry({ ...e, id: realId }, tmpId)
+  set((s) => {
+    let changed = false
+    const catalog = { ...s.catalog }
+    for (const kind of Object.keys(PATHS) as CatalogKind[]) {
+      const list = s.catalog[kind] as Array<{ id: string }>
+      if (!list.some((x) => x.id === tmpId)) continue
+      changed = true
+      ;(catalog as Record<string, unknown>)[kind] = list.map((x) => (x.id === tmpId ? { ...x, id: realId } : x))
+    }
+    return changed ? { catalog } : {}
+  })
+}
+
+function reportDrop(op: OutboxOp, reason: DropReason, e?: unknown) {
+  console.warn(`[cw] Outbox: se descartó «${op.label}» (${reason})`, op.method, op.path, e ?? '')
+  if (reason === 'stale') return
+  const msg =
+    reason === 'orphan'
+      ? `No se pudo sincronizar «${op.label}»: el registro que modificaba no llegó a crearse en el servidor.`
+      : `No se pudo sincronizar «${op.label}»: ${errorMessage(e)}`
+  showSnack(msg, { tone: 'error' })
+  setSync({ status: 'conflict', message: msg })
+}
+
+const POMODORO_TRANSITION = /^\/pomodoro\/(?:break|skip|reset)$/
+
+let flushing: Promise<void> | null = null
+let flushAgain = false
+
+/**
+ * Sends the queued changes in order. Concurrent callers share the run in flight
+ * (and a call made during it schedules one more pass), so awaiting it means the
+ * queue was tried at least once after the call.
+ */
+export function flushOutbox(): Promise<void> {
+  if (auth.mode !== 'remote') return Promise.resolve()
+  if (flushing) {
+    flushAgain = true
+    return flushing
+  }
+  flushing = (async () => {
+    try {
+      do {
+        flushAgain = false
+        await flushPass()
+      } while (flushAgain && auth.mode === 'remote' && readOutbox().length > 0)
+    } finally {
+      flushing = null
+    }
+  })()
+  return flushing
+}
+
+async function flushPass(): Promise<void> {
+  if (!readOutbox().length) {
     if (state.sync.status === 'offline') await refreshAll()
     return
   }
-  flushing = true
   setSync({ status: 'syncing' })
-  const idMap: Record<string, string> = {}
-  const remap = (s: string) => Object.entries(idMap).reduce((acc, [tmp, real]) => acc.split(tmp).join(real), s)
-  try {
-    while (ops.length) {
-      const op = ops[0]
-      try {
-        const path = remap(op.path)
-        const body = op.body === undefined ? undefined : JSON.parse(remap(JSON.stringify(op.body)))
-        const res = await request<{ id?: string; started?: { id?: string } } | undefined>(op.method as Method, path, { body })
-        // `POST /timers/start` answers `{ started, stopped }`; everything else the record itself.
-        const realId = res?.started?.id ?? res?.id
-        if (op.tempId && realId) idMap[op.tempId] = realId
-      } catch (e) {
-        if (isNetworkError(e)) {
-          setSync({ status: 'offline', message: errorMessage(e) })
-          return
-        }
-        // Rejected by the server: drop it so the queue can't wedge, tell the user.
-        showSnack(`No se pudo sincronizar «${op.label}»: ${errorMessage(e)}`, { tone: 'error' })
-        setSync({ status: 'conflict', message: errorMessage(e) })
-      }
-      ops = ops.slice(1)
-      storage.setOutbox(ops)
-      setSync({ pending: ops.length })
-    }
-    // Drop optimistic temp records; the refetch below brings the real ones.
-    set((s) => {
-      const entries = Object.fromEntries(Object.entries(s.entries).filter(([id]) => !id.startsWith('tmp-')))
-      return { entries, timers: s.timers.filter((t) => !t.id.startsWith('tmp-')) }
-    })
-  } finally {
-    flushing = false
+  // Med 5: a Pomodoro break/skip/reset replayed late must not act on a newer block.
+  let pomodoroReplayed = false
+  const res = await flushQueue({
+    send: (op) => request<unknown>(op.method as Method, op.path, { body: op.body }),
+    inFlight: (t) => inFlightCreates.has(t),
+    guard: async (op) => {
+      if (!POMODORO_TRANSITION.test(op.path)) return true
+      const b = (op.body ?? {}) as { at?: unknown; block_id?: unknown }
+      if (typeof b.block_id !== 'string' || pomodoroReplayed) return true
+      const session = await api.pomodoro()
+      return !!session && session.block_id === b.block_id
+    },
+    onDone: (op, _res, realId) => {
+      if (op.tempId && realId) adoptServerId(op.tempId, realId)
+      if (op.path.startsWith('/pomodoro/')) pomodoroReplayed = true
+    },
+    onDrop: reportDrop,
+    onProgress: (pending) => setSync({ pending }),
+  })
+  if (!res.done) {
+    const e = res.blockedBy
+    if (isApiError(e) && e.code === WAITING_ON_CREATE) setSync({ status: 'syncing', pending: readOutbox().length })
+    else if (isNetworkError(e)) setSync({ status: 'offline', message: errorMessage(e), pending: readOutbox().length })
+    else setSync({ status: 'error', message: `${errorMessage(e)} Se reintentará.`, pending: readOutbox().length })
+    return
   }
+  // Optimistic temp records no queued or in-flight create still owns: the refetch brings the real ones.
+  const ops = readOutbox()
+  const owned = (id: string) => inFlightCreates.has(id) || isQueuedCreate(id, ops)
+  set((s) => {
+    const entries = Object.fromEntries(Object.entries(s.entries).filter(([id]) => !id.startsWith('tmp-') || owned(id)))
+    return { entries, timers: s.timers.filter((t) => !t.id.startsWith('tmp-') || owned(t.id)) }
+  })
   await refreshAll()
   set((s) => ({ dataVersion: s.dataVersion + 1 }))
+}
+
+/** Changes still waiting for the server (remote mode). */
+export function pendingChanges(): number {
+  return auth.mode === 'remote' ? readOutbox().length : 0
+}
+
+/**
+ * Before a sign-out: try to send what is queued. Resolves with how many changes
+ * would still be lost (0 when everything reached the server, or in local mode).
+ */
+export async function flushBeforeSignOut(): Promise<number> {
+  if (auth.mode !== 'remote' || !readOutbox().length) return 0
+  try {
+    await flushOutbox()
+  } catch {
+    /* reported by the sync state */
+  }
+  return readOutbox().length
 }
 
 interface MutateOptions<T> {
@@ -423,6 +643,11 @@ interface MutateOptions<T> {
   method: Exclude<Method, 'GET'>
   path: string
   body?: unknown
+  /**
+   * Body stored in the offline outbox instead of `body`: carries the instant the
+   * user acted (`at`, `started_at`) so a later replay keeps the real time.
+   */
+  queueBody?: unknown
   tempId?: string
   optimistic?: () => void
   commit?: (res: T) => void
@@ -432,19 +657,61 @@ interface MutateOptions<T> {
 
 async function mutate<T>(o: MutateOptions<T>): Promise<T | undefined> {
   o.optimistic?.()
+  const remote = auth.mode === 'remote'
+  let path = o.path
+  let body = o.body
+  let queueBody = o.queueBody ?? o.body
+  if (remote) {
+    // Records created offline that already reached the server go by their real id.
+    const map = readIdMap()
+    path = remapString(path, map)
+    body = remapValue(body, map)
+    queueBody = remapValue(queueBody, map)
+    // A raw `tmp-*` id never goes to the server, and a change never overtakes queued
+    // changes to the same record: both wait in the outbox, in order.
+    const waiting = opTmpRefs({ path, body, tempId: o.tempId }).length > 0
+    const queued = readOutbox()
+    const behind = waiting || (queued.length > 0 && pathIds(path).some((id) => queued.some((op) => opTouches(op, id))))
+    if (behind) {
+      if (o.queueable === false) {
+        const err = new ApiError(409, 'Espera a que el registro se sincronice.', 'pending')
+        showSnack(`${o.label}: ${err.message}`, { tone: 'error' })
+        throw err
+      }
+      enqueue({ method: o.method, path, body: queueBody, tempId: o.tempId, label: o.label }, 'waiting')
+      void flushOutbox()
+      return undefined
+    }
+  }
+  if (o.tempId) inFlightCreates.add(o.tempId)
   try {
-    const res = await request<T>(o.method, o.path, { body: o.body })
+    const res = await request<T>(o.method, path, { body })
+    if (remote && o.tempId) {
+      const realId = createdId(res)
+      if (realId) recordIdMapping(o.tempId, realId)
+    }
     o.commit?.(res)
+    // Timers, favorites, goals, Pomodoro and appearance all mutate through here.
+    scheduleWearPush()
+    // Changes made meanwhile to this record waited in the outbox: send them now.
+    if (remote && o.tempId && readOutbox().length) void flushOutbox()
     return res
   } catch (e) {
-    if (isNetworkError(e) && auth.mode === 'remote' && o.queueable !== false) {
-      enqueue({ method: o.method, path: o.path, body: o.body, tempId: o.tempId, label: o.label })
-      if (!o.quiet) showSnack('Sin conexión: el cambio queda pendiente y se sincronizará solo.')
+    if (remote && o.queueable !== false && isRetryableError(e)) {
+      enqueue({ method: o.method, path, body: queueBody, tempId: o.tempId, label: o.label }, 'offline')
+      if (!o.quiet)
+        showSnack(
+          isNetworkError(e)
+            ? 'Sin conexión: el cambio queda pendiente y se sincronizará solo.'
+            : 'El servidor no está disponible: el cambio queda pendiente y se reintentará.',
+        )
       return undefined
     }
     showSnack(`${o.label}: ${errorMessage(e)}`, { tone: 'error' })
     void refreshAll()
     throw e
+  } finally {
+    if (o.tempId) inFlightCreates.delete(o.tempId)
   }
 }
 
@@ -463,18 +730,164 @@ const withBusy = async <T>(key: string, fn: () => Promise<T>): Promise<T | undef
 }
 
 // ---------------------------------------------------------------------------
+// Native live timer notification (Android; see lib/notifications.ts)
+// ---------------------------------------------------------------------------
+
+let notifSyncTimer: ReturnType<typeof setTimeout> | undefined
+/** Active timers in the last state sent: 0 → n asks for the permission (once per device). */
+let notifActiveCount = 0
+let notifReady = false
+const earlyNotifActions: TimerNotificationAction[] = []
+
+function notificationTitle(t: TimeEntry): string | null {
+  const text = t.description?.trim()
+  if (text) return text
+  const qa = t.quick_activity_id ? state.catalog.quick_activities.find((q) => q.id === t.quick_activity_id) : undefined
+  if (qa?.name) return qa.name
+  const project = t.project_id ? state.catalog.projects.find((p) => p.id === t.project_id) : undefined
+  return project?.name ?? null
+}
+
+function scheduleTimerNotificationSync() {
+  if (!notifReady) return
+  clearTimeout(notifSyncTimer)
+  notifSyncTimer = setTimeout(() => syncTimerNotificationNow(), 60)
+}
+
+/** Sends the active timers to the Android notification now (`force` resends an identical state). */
+export function syncTimerNotificationNow(force = false) {
+  if (!hasNativeNotifications()) return
+  clearTimeout(notifSyncTimer)
+  const timers = state.phase === 'ready' ? state.timers : []
+  const enabled = isOngoingNotificationEnabled()
+  const next = buildTimerNotificationState(timers, enabled, Date.now(), elapsedMs, notificationTitle)
+  // The first timer started with the notification on asks for the permission, once per device.
+  if (enabled && next.running_count > 0 && notifActiveCount === 0) void requestNotificationPermission(true)
+  notifActiveCount = next.running_count
+  void syncTimerNotification(next, force)
+}
+
+/** «Pausar / Reanudar / Detener» tapped on the notification. */
+async function onTimerNotificationAction(a: TimerNotificationAction) {
+  if (state.phase === 'boot') {
+    earlyNotifActions.push(a)
+    return
+  }
+  if (state.phase !== 'ready') return
+  // The notification may still carry the tmp-* id of a start that has since synced.
+  let id = findEntry(a.entry_id) ? a.entry_id : resolveId(a.entry_id)
+  let e = findEntry(id)
+  if (!e) {
+    await refreshAll()
+    id = findEntry(id) ? id : resolveId(id)
+    e = findEntry(id)
+  }
+  try {
+    if (e && isActive(e)) {
+      if (a.action === 'pause' && e.state === 'running') await pauseTimer(id)
+      else if (a.action === 'resume' && e.state === 'paused') await resumeTimer(id)
+      else if (a.action === 'stop') await stopTimer(id)
+    }
+  } catch {
+    /* the store already reported it */
+  }
+  // The native side changed its own buttons: always resend the real state.
+  syncTimerNotificationNow(true)
+}
+
+async function drainEarlyNotificationActions() {
+  for (const a of earlyNotifActions.splice(0)) await onTimerNotificationAction(a)
+}
+
+/** Listener, early taps and the «cw.notif.ongoing» switch. Called once from boot(). */
+async function initTimerNotifications() {
+  if (notifReady || !hasNativeNotifications()) return
+  notifReady = true
+  window.addEventListener(ONGOING_EVENT, (ev) => {
+    const enabled = (ev as CustomEvent<{ enabled?: boolean }>).detail?.enabled === true
+    syncTimerNotificationNow(true)
+    if (!enabled) return
+    // An explicit switch in Ajustes asks again (Android itself stops prompting after two refusals).
+    void requestNotificationPermission(false).then((granted) => {
+      if (granted === false) showSnack('Android tiene bloqueadas las notificaciones de ChronoWeave. Actívalas en los ajustes del sistema para ver el temporizador.')
+      syncTimerNotificationNow(true)
+    })
+  })
+  document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && syncTimerNotificationNow(true))
+  await listenTimerNotificationActions((a) => void onTimerNotificationAction(a))
+  // Taps made before this WebView listened (held until boot has loaded the timers).
+  for (const a of await drainTimerNotificationActions()) await onTimerNotificationAction(a)
+}
+
+// ---------------------------------------------------------------------------
 // Session lifecycle
 // ---------------------------------------------------------------------------
 
 let stopEvents: (() => void) | null = null
 let invalidateTimer: ReturnType<typeof setTimeout> | undefined
+let wearPushTimer: ReturnType<typeof setTimeout> | undefined
+let wearPushSeq = 0
+
+/** Fetches the snapshot now and hands it to the phone's Wear bridge (Bluetooth). Resolves whether it was handed over. */
+export async function pushWearNow(): Promise<boolean> {
+  if (!isWearBridgeAvailable() || auth.mode !== 'remote' || !auth.session || state.phase !== 'ready') return false
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false
+  clearTimeout(wearPushTimer)
+  const seq = ++wearPushSeq
+  try {
+    const snap = await api.wearSnapshot()
+    // A newer push superseded this one, or the session ended meanwhile.
+    if (seq !== wearPushSeq || auth.mode !== 'remote' || !auth.session) return false
+    if (!snap || typeof snap !== 'object') return false
+    pushWearSnapshot(JSON.stringify(snap))
+    return true
+  } catch {
+    /* offline or older server: the watch keeps its last snapshot */
+    return false
+  }
+}
+
+/**
+ * Debounced (250 ms) `GET /wear/snapshot` → `wear_push_snapshot`, so the watch
+ * reflects phone changes over Bluetooth in under a second. Tauri Android with a
+ * remote session only; a no-op everywhere else.
+ */
+export function scheduleWearPush() {
+  if (!isWearBridgeAvailable() || auth.mode !== 'remote') return
+  clearTimeout(wearPushTimer)
+  wearPushTimer = setTimeout(() => void pushWearNow(), 250)
+}
+
+/**
+ * «Vincular reloj» over Bluetooth: sends this server and `code` straight to nearby
+ * watches. Resolves `{ reached }`, or `null` outside the Android app.
+ */
+export function pushWearPairCode(code: string, ttlMs?: number): Promise<{ reached: number } | null> {
+  return pushWearPairConfig(serverBase(), code, ttlMs)
+}
+
+/** Watch bridge helpers for screens that need them (pair modal, settings). */
+export const wearBridge = {
+  available: isWearBridgeAvailable,
+  pushPairCode: pushWearPairCode,
+  refresh: scheduleWearPush,
+}
+let pomodoroEventTimer: ReturnType<typeof setTimeout> | undefined
 let intervals: Array<ReturnType<typeof setInterval>> = []
 
 function startBackground() {
   stopBackground()
   if (auth.mode === 'remote') {
     stopEvents = openEvents(
-      () => {
+      (_type, data) => {
+        // Any change on another device (or a watch tap) refreshes the watch too.
+        scheduleWearPush()
+        // Pomodoro transitions only need the session; everything else refetches.
+        if ((data as { entity_type?: unknown } | undefined)?.entity_type === 'pomodoro_session') {
+          clearTimeout(pomodoroEventTimer)
+          pomodoroEventTimer = setTimeout(() => void refreshPomodoro(), 150)
+          return
+        }
         clearTimeout(invalidateTimer)
         invalidateTimer = setTimeout(() => {
           if (!flushing) void refreshAll()
@@ -482,7 +895,7 @@ function startBackground() {
       },
       (live) => setSync({ live }),
     )
-    intervals.push(setInterval(() => storage.getOutbox().length && void flushOutbox(), 15_000))
+    intervals.push(setInterval(() => readOutbox().length && void flushOutbox(), 15_000))
   }
   intervals.push(setInterval(checkLongTimers, 60_000))
 }
@@ -490,6 +903,10 @@ function startBackground() {
 function stopBackground() {
   stopEvents?.()
   stopEvents = null
+  clearTimeout(wearPushTimer)
+  wearPushSeq++
+  clearTimeout(pomodoroWake)
+  clearTimeout(pomodoroEventTimer)
   intervals.forEach(clearInterval)
   intervals = []
 }
@@ -523,7 +940,10 @@ export async function boot() {
   })
   auth.onPasswordChangeRequired(onPasswordChangeRequired)
   captureGoogleReturn()
+  void initTimerNotifications().catch(() => undefined)
   await detectTauriServer()
+  // A restored session never passed through setSession: hand its token to the Wear bridge.
+  resyncWearCredentials()
 
   // Google OAuth callback: the server redirects back with tokens in the fragment.
   const hash = new URLSearchParams(location.hash.replace(/^#\/?/, ''))
@@ -546,10 +966,14 @@ export async function boot() {
     void api.me().then((user) => set({ user }), () => undefined)
     await refreshAll()
     if (auth.mode === 'remote') {
-      if (storage.getOutbox().length) void flushOutbox()
+      if (readOutbox().length) void flushOutbox()
     }
+    syncTimerNotificationNow(true)
+    void drainEarlyNotificationActions()
   } else {
     set({ phase: 'auth' })
+    earlyNotifActions.length = 0
+    syncTimerNotificationNow(true)
   }
 }
 
@@ -619,7 +1043,8 @@ export async function completeLogin(session: StoredSession) {
       /* keep going; header shows the server host instead */
     }
   }
-  set({ phase: 'ready', user, entries: {}, timers: [], catalog: EMPTY_CATALOG, goals: [], progress: {} })
+  adoptCachedLook()
+  set({ phase: 'ready', user, entries: {}, timers: [], catalog: EMPTY_CATALOG, goals: [], progress: {}, pomodoro: null, pomodoroSupported: true })
   startBackground()
   await refreshAll()
 }
@@ -628,8 +1053,9 @@ export async function enterLocalMode() {
   storage.setCache(null)
   auth.setMode('local')
   auth.setSession(null)
+  adoptCachedLook()
   const user = await api.me()
-  set({ phase: 'ready', user, entries: {}, timers: [], catalog: EMPTY_CATALOG, goals: [], progress: {} })
+  set({ phase: 'ready', user, entries: {}, timers: [], catalog: EMPTY_CATALOG, goals: [], progress: {}, pomodoro: null, pomodoroSupported: true })
   startBackground()
   await refreshAll()
 }
@@ -656,6 +1082,7 @@ export async function logout(callServer = true) {
   }
   stopBackground()
   storage.clearAccount()
+  clearAttachmentCache()
   for (const hook of signOutHooks) {
     try {
       hook()
@@ -665,7 +1092,10 @@ export async function logout(callServer = true) {
   }
   auth.setSession(null)
   auth.setMode(null)
-  set({ phase: 'auth', user: null, entries: {}, timers: [], catalog: EMPTY_CATALOG, goals: [], progress: {}, snack: null })
+  // The auth screen shows the default look; the next account brings its own.
+  pendingLook = { themeMode, accentPreset: 'copper_ember', customAccentHex: null, density: 'comfortable' }
+  paintTheme()
+  set({ phase: 'auth', user: null, entries: {}, timers: [], catalog: EMPTY_CATALOG, goals: [], progress: {}, snack: null, pomodoro: null, pomodoroSupported: true })
 }
 
 // ---------------------------------------------------------------------------
@@ -746,6 +1176,8 @@ export async function startTimer(input: StartTimerInput): Promise<string | undef
       method: 'POST',
       path: '/timers/start',
       body: { ...input, exclusive },
+      // Replayed later from the outbox: keep the real start.
+      queueBody: { ...input, exclusive, started_at: now },
       tempId,
       optimistic: () => {
         if (exclusive) for (const t of state.timers) upsertEntry(localStop(t, now))
@@ -767,19 +1199,34 @@ export async function startTimer(input: StartTimerInput): Promise<string | undef
   })
 }
 
-function timerAction(id: string, action: 'pause' | 'resume' | 'stop', label: string, local: (e: TimeEntry, iso: string) => TimeEntry) {
+/**
+ * Pause / resume / stop with an optimistic local transition. `at` (stop only)
+ * is sent as `{ at }`. Offline, the outbox keeps the instant the user acted so
+ * the replay applies the same time (the server clamps it to a valid range).
+ */
+function timerAction(
+  id: string,
+  action: 'pause' | 'resume' | 'stop',
+  label: string,
+  local: (e: TimeEntry, iso: string) => TimeEntry,
+  at?: string,
+) {
   return withBusy(`${action}:${id}`, async () => {
     let done: TimeEntry | null = null
+    const actedAt = at ?? new Date().toISOString()
     await mutate<unknown>({
       label,
       method: 'POST',
       path: `/timers/${id}/${action}`,
+      body: at ? { at } : undefined,
+      queueBody: { at: actedAt },
       optimistic: () => {
         const e = findEntry(id)
         if (e) upsertEntry({ ...local(e, new Date().toISOString()), _pending: true })
       },
       commit: (raw) => {
         done = upsertEntry(raw)
+        if (done && linkedToPomodoro(done.id)) void refreshPomodoro()
       },
     })
     return done ?? undefined
@@ -789,10 +1236,23 @@ function timerAction(id: string, action: 'pause' | 'resume' | 'stop', label: str
 export const pauseTimer = (id: string) => timerAction(id, 'pause', 'Pausar', localPause)
 export const resumeTimer = (id: string) => timerAction(id, 'resume', 'Reanudar', localResume)
 
-export async function stopTimer(id: string) {
+/**
+ * Stops a timer now, or at `at` (ISO instant; e.g. «Detener a las 17:35»).
+ * `at` must not be in the future nor at/before the start of the open segment
+ * (a paused timer always ends at its last pause): otherwise this rejects with a
+ * 422 `ApiError` (field `at`) and nothing changes. Resolves with the stopped
+ * entry, or `null` when it was queued offline or could not be found.
+ */
+export async function stopTimer(id: string, at?: string): Promise<TimeEntry | null> {
   const before = findEntry(id)
-  const res = await timerAction(id, 'stop', 'Detener', localStop)
-  const done = res ?? findEntry(id)
+  let stopAt: string | undefined
+  if (at !== undefined) {
+    const err = before ? stopAtError(before, at) : Number.isNaN(Date.parse(at)) ? 'La hora de fin no es válida.' : null
+    if (err) throw new ApiError(422, err, 'validation_failed', 'at')
+    stopAt = new Date(Date.parse(at)).toISOString()
+  }
+  const res = await timerAction(id, 'stop', 'Detener', (e, iso) => localStop(e, iso, stopAt), stopAt)
+  const done = res ?? findEntry(id) ?? null
   if (done) {
     showSnack(`Detenido «${done.description || 'Sin descripción'}» · ${fmtDuration(elapsedMs(done), state.settings.duration_format)}`, {
       actionLabel: 'Deshacer',
@@ -802,6 +1262,7 @@ export async function stopTimer(id: string) {
     })
     void refreshProgress()
   }
+  return res ?? null
 }
 
 /**
@@ -827,6 +1288,238 @@ async function undoStop(id: string) {
     }
   })
 }
+
+// ---------------------------------------------------------------------------
+// Pomodoro (guided cycle; one per account, server-authoritative)
+// ---------------------------------------------------------------------------
+
+/** Older servers have no `/pomodoro` routes: 404/405/501 or the SPA's HTML fallback. */
+const isPomodoroUnsupported = (e: unknown) =>
+  isUnexpectedResponse(e) || (isApiError(e) && (e.status === 404 || e.status === 405 || e.status === 501))
+
+function pomodoroUnsupportedError() {
+  return new ApiError(501, 'Este servidor aún no admite Pomodoro. Actualízalo para usar ciclos guiados.', 'pomodoro_unsupported')
+}
+
+/**
+ * At the due instant of the running focus block or break, re-read the session:
+ * the server (or the local backend) has closed it by then, and the focus entry
+ * is stopped exactly at its due time. Remote waits a little for the sweep.
+ */
+function schedulePomodoroWake(s: PomodoroSession | null) {
+  clearTimeout(pomodoroWake)
+  pomodoroWake = undefined
+  if (!s || s.phase === 'idle' || s.paused || !s.due_at || state.phase !== 'ready') return
+  const delay = Math.max(0, Date.parse(s.due_at) - Date.now()) + (auth.mode === 'remote' ? 1200 : 50)
+  pomodoroWake = setTimeout(() => void refreshPomodoro(), Math.min(delay, 2_147_000_000))
+}
+
+/** Brings a single entry up to date (e.g. the focus entry the server just closed). */
+async function refreshEntry(id: string) {
+  if (id.startsWith('tmp-')) return
+  try {
+    upsertEntry(await api.entry(id))
+    set((s) => ({ dataVersion: s.dataVersion + 1 }))
+    void refreshProgress()
+  } catch {
+    /* the next full refresh reconciles it */
+  }
+}
+
+let pomodoroInFlight: Promise<PomodoroSession | null> | null = null
+
+/**
+ * Re-reads the account's session (`GET /pomodoro`; due work is resolved first).
+ * A focus block that closed meanwhile (sweep, another device) also refreshes its
+ * entry. Offline keeps the last known session; an older server sets
+ * `pomodoroSupported = false`.
+ */
+export function refreshPomodoro(): Promise<PomodoroSession | null> {
+  if (pomodoroInFlight) return pomodoroInFlight
+  pomodoroInFlight = (async () => {
+    if (state.phase !== 'ready' || !auth.mode) return state.pomodoro
+    const before = state.pomodoro
+    try {
+      const session = await api.pomodoro()
+      set({ pomodoro: session, pomodoroSupported: true })
+      const closed = before?.phase === 'focus' && before.entry_id && (session?.phase !== 'focus' || session.entry_id !== before.entry_id)
+      if (closed && before.entry_id) await refreshEntry(before.entry_id)
+      return session
+    } catch (e) {
+      if (isPomodoroUnsupported(e)) {
+        set({ pomodoro: null, pomodoroSupported: false })
+        return null
+      }
+      return state.pomodoro
+    } finally {
+      pomodoroInFlight = null
+    }
+  })()
+  return pomodoroInFlight
+}
+
+/**
+ * Starts a guided focus block: a normal timer linked to a server session, created
+ * atomically. `block_id` (generated when absent) makes retries and offline replay
+ * idempotent. Another running block rejects with 409 after `pomodoro` is
+ * refreshed to it, so the UI can open the existing one. Offline (remote), the
+ * start is queued with its real start time and the optimistic session is returned.
+ */
+let pomodoroStarting: Promise<{ session: PomodoroSession; started: TimeEntry }> | null = null
+
+export function startPomodoro(input: StartPomodoroInput): Promise<{ session: PomodoroSession; started: TimeEntry }> {
+  // A double tap shares the start in flight: one block, one entry.
+  if (pomodoroStarting) return pomodoroStarting
+  const run = doStartPomodoro(input).finally(() => {
+    pomodoroStarting = null
+  })
+  pomodoroStarting = run
+  return run
+}
+
+async function doStartPomodoro(input: StartPomodoroInput): Promise<{ session: PomodoroSession; started: TimeEntry }> {
+  if (!state.pomodoroSupported) throw pomodoroUnsupportedError()
+  const cur = state.pomodoro
+  const blockId = input.block_id || uid()
+  if (cur && cur.block_id === blockId) {
+    const existing = cur.entry_id ? findEntry(cur.entry_id) : undefined
+    if (existing) return { session: cur, started: existing }
+  }
+  const out = await withBusy('pomodoro:start', async () => {
+    const now = new Date().toISOString()
+    const nowMs = Date.parse(now)
+    const tempId = `tmp-${uid()}`
+    const exclusive = input.exclusive || !state.settings.allow_multiple_timers
+    const temp: TimeEntry = {
+      id: tempId,
+      description: input.description ?? '',
+      notes: '',
+      project_id: input.project_id ?? null,
+      task_id: input.task_id ?? null,
+      tag_ids: input.tag_ids ?? [],
+      quick_activity_id: null,
+      kind: 'logged',
+      state: 'running',
+      segments: [{ started_at: now, ended_at: null }],
+      start_time: now,
+      end_time: null,
+      created_at: now,
+      updated_at: now,
+      attachments: [],
+      _pending: true,
+    }
+    const cycles = input.cycles_per_long_break ?? cur?.cycles_per_long_break ?? DEFAULT_POMODORO_CYCLES
+    const tempSession: PomodoroSession = {
+      id: `tmp-${uid()}`,
+      block_id: blockId,
+      cycle_index: Math.min(cycles, Math.max(1, cur?.cycle_index ?? 1)),
+      cycles_per_long_break: cycles,
+      phase: 'focus',
+      entry_id: tempId,
+      focus_seconds: input.focus_seconds,
+      short_seconds: input.short_seconds,
+      long_seconds: input.long_seconds,
+      due_at: new Date(nowMs + input.focus_seconds * 1000).toISOString(),
+      paused: false,
+      remaining_seconds: input.focus_seconds,
+      version: 0,
+      updated_at: now,
+    }
+    const entry = {
+      description: input.description ?? '',
+      project_id: input.project_id ?? null,
+      task_id: input.task_id ?? null,
+      tag_ids: input.tag_ids ?? [],
+      exclusive,
+    }
+    const body = {
+      block_id: blockId,
+      focus_seconds: input.focus_seconds,
+      short_seconds: input.short_seconds,
+      long_seconds: input.long_seconds,
+      ...(input.cycles_per_long_break ? { cycles_per_long_break: input.cycles_per_long_break } : {}),
+      entry,
+    }
+    let result: { session: PomodoroSession; started: TimeEntry } | null = null
+    try {
+      const res = await mutate<unknown>({
+        label: 'Iniciar enfoque',
+        method: 'POST',
+        path: '/pomodoro/start',
+        body,
+        queueBody: { ...body, entry: { ...entry, started_at: now } },
+        tempId,
+        optimistic: () => {
+          if (exclusive) for (const t of state.timers) upsertEntry(localStop(t, now))
+          upsertEntry(temp)
+          set({ pomodoro: tempSession })
+        },
+        commit: (raw) => {
+          const r = normalizeStartPomodoro(raw)
+          if (!r) throw new ApiError(502, 'Respuesta del servidor con formato inesperado')
+          for (const e of r.stopped) upsertEntry(e)
+          const started = upsertEntry(r.started, tempId) ?? r.started
+          set({ pomodoro: r.session })
+          result = { session: r.session, started }
+        },
+      })
+      if (res === undefined) return { session: state.pomodoro ?? tempSession, started: findEntry(tempId) ?? temp }
+    } catch (e) {
+      // Nothing was started: drop the optimistic block, then show what exists.
+      removeEntryLocal(tempId)
+      set({ pomodoro: cur })
+      if (isPomodoroUnsupported(e)) set({ pomodoroSupported: false })
+      else if (isApiError(e) && e.status === 409) await refreshPomodoro()
+      throw e
+    }
+    void refreshProgress()
+    return result ?? { session: tempSession, started: temp }
+  })
+  if (!out) throw new ApiError(409, 'Ya se está iniciando un bloque de enfoque.', 'busy')
+  return out
+}
+
+async function pomodoroTransition(
+  action: 'break' | 'skip' | 'reset',
+  label: string,
+  local: (s: PomodoroSession, nowMs: number) => PomodoroSession | null,
+): Promise<PomodoroSession | null> {
+  if (!state.pomodoroSupported) throw pomodoroUnsupportedError()
+  const out = await withBusy(`pomodoro:${action}`, async () => {
+    const cur = state.pomodoro
+    const focusEntry = action === 'reset' && cur?.phase === 'focus' ? cur.entry_id : null
+    let next: PomodoroSession | null = cur
+    await mutate<unknown>({
+      label,
+      method: 'POST',
+      path: `/pomodoro/${action}`,
+      // Replayed from the outbox only while this block is still the server's (see flushPass).
+      queueBody: { at: new Date().toISOString(), block_id: cur?.block_id ?? null },
+      optimistic: () => {
+        if (!cur) return
+        const projected = local(cur, Date.now())
+        if (projected) set({ pomodoro: projected })
+        // Reset keeps the real time of a running focus entry: it is stopped now.
+        const e = focusEntry ? findEntry(focusEntry) : undefined
+        if (e && isActive(e)) upsertEntry({ ...localStop(e, new Date().toISOString()), _pending: true })
+      },
+      commit: (raw) => {
+        next = normalizePomodoroState(raw)
+        set({ pomodoro: next })
+      },
+    })
+    if (focusEntry) void refreshEntry(focusEntry)
+    return state.pomodoro ?? next
+  })
+  return out === undefined ? state.pomodoro : out
+}
+
+/** Starts the short (blocks 1..n-1) or long (last block) break after a completed focus block. Never logged. */
+export const startPomodoroBreak = () => pomodoroTransition('break', 'Iniciar descanso', pomodoroStartBreak)
+/** Skips the pending or running break; the next focus needs an explicit start. */
+export const skipPomodoroBreak = () => pomodoroTransition('skip', 'Omitir descanso', pomodoroSkipBreak)
+/** Back to block 1 of the set; logged entries are kept (a running focus entry stops now). */
+export const resetPomodoro = () => pomodoroTransition('reset', 'Reiniciar ciclo', (s, now) => pomodoroReset(s, now))
 
 // ---------------------------------------------------------------------------
 // Entries
@@ -879,13 +1572,13 @@ export async function updateEntry(id: string, patch: PatchEntryInput): Promise<T
     body: patch,
     optimistic: () => {
       if (!prev) return
-      const next: TimeEntry = { ...prev, ...patch, _pending: true } as TimeEntry
-      if ((patch.start_time || patch.end_time) && prev.state === 'completed') {
-        const s = patch.start_time ?? prev.start_time
-        const e = patch.end_time ?? prev.end_time ?? s
-        next.segments = [{ started_at: s, ended_at: e }]
-        next.start_time = s
-        next.end_time = e
+      const { start_time, end_time, ...fields } = patch
+      let next: TimeEntry = { ...prev, ...fields, _pending: true } as TimeEntry
+      if (start_time || end_time) {
+        // Only the first segment's start / last segment's end move: pauses are kept.
+        // An edit the server would reject keeps the current times (the 422 refetches).
+        const timed = applyTimePatch(next, { start_time, end_time })
+        if (timed) next = timed
       }
       upsertEntry(next)
     },
@@ -899,11 +1592,15 @@ export async function updateEntry(id: string, patch: PatchEntryInput): Promise<T
 
 export async function deleteEntry(id: string) {
   const prev = findEntry(id)
+  const linked = linkedToPomodoro(id)
   await mutate<void>({
     label: 'Eliminar registro',
     method: 'DELETE',
     path: `/entries/${id}`,
     optimistic: () => removeEntryLocal(id),
+    commit: () => {
+      if (linked) void refreshPomodoro()
+    },
   })
   showSnack(`Eliminado «${prev?.description || 'registro'}»`, {
     actionLabel: 'Deshacer',
@@ -925,12 +1622,43 @@ export async function restoreEntry(id: string) {
   void refreshProgress()
 }
 
+/**
+ * «Dividir aquí»: splits a completed entry at `splitAt` (ISO instant strictly
+ * inside it). The original keeps notes and files; the new entry gets the rest.
+ * Needs the server (or the local backend): never queued offline. Rejects with a
+ * 422 `ApiError` (field `split_at`) for an invalid instant.
+ */
+export async function splitEntry(id: string, splitAt: string): Promise<SplitEntryResult | undefined> {
+  const e = findEntry(id)
+  if (e) {
+    const err = splitAtError(e, splitAt)
+    if (err) throw new ApiError(422, err, 'validation_failed', 'split_at')
+  }
+  id = resolveId(id)
+  if (id.startsWith('tmp-')) throw new ApiError(409, 'Espera a que el registro se sincronice para dividirlo.', 'pending')
+  return withBusy(`split:${id}`, async () => {
+    try {
+      const res = await api.splitEntry(id, new Date(Date.parse(splitAt)).toISOString())
+      upsertEntry(res.first)
+      upsertEntry(res.second)
+      set((s) => ({ dataVersion: s.dataVersion + 1 }))
+      scheduleWearPush()
+      void refreshProgress()
+      return res
+    } catch (err) {
+      if (isNetworkError(err)) showSnack('Dividir requiere conexión con el servidor. Inténtalo de nuevo al reconectar.', { tone: 'error' })
+      throw err
+    }
+  })
+}
+
 // Attachments -------------------------------------------------------------------
 
 export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 
 export async function uploadAttachment(entryId: string, file: File, onProgress?: (f: number) => void): Promise<AttachmentMeta> {
   if (file.size > MAX_ATTACHMENT_BYTES) throw new Error('El archivo supera 25 MiB')
+  entryId = resolveId(entryId)
   if (entryId.startsWith('tmp-')) throw new Error('Espera a que el registro se sincronice para adjuntar archivos')
   const meta = normalizeAttachment(await api.uploadAttachment(entryId, file, onProgress))
   if (!meta) throw new Error('El servidor devolvió un adjunto con formato inesperado')
@@ -938,6 +1666,8 @@ export async function uploadAttachment(entryId: string, file: File, onProgress?:
   // Only the attachment list changes: description/notes being edited in the
   // open editor live in its local state and are never overwritten here.
   if (e) upsertEntry({ ...e, attachments: [...(e.attachments ?? []).filter((a) => a.id !== meta.id), meta] })
+  // «Evidencias» and other derived lists refetch.
+  set((s) => ({ dataVersion: s.dataVersion + 1 }))
   return meta
 }
 

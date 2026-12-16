@@ -3,6 +3,7 @@ import { useApp } from '../lib/store'
 import { useLookup } from '../lib/lookup'
 import { Icon } from './Icon'
 import { ProjectMark } from './ProjectMark'
+import { ActivityMark } from './ActivityMark'
 import { Sheet } from './Sheet'
 
 export interface Assignment {
@@ -16,6 +17,17 @@ interface Props {
   onChange: (v: Assignment) => void
   compact?: boolean
   id?: string
+}
+
+/** Optional icon of a project or tag (older data has none). */
+function iconOf(item: { icon?: string | null } | undefined): string | null {
+  return item?.icon?.trim() || null
+}
+
+/** Project mark: its emoji / icon when set, the color glyph otherwise. */
+function ProjectBadge({ project, swatch }: { project: { icon?: string | null; color: string }; swatch: Parameters<typeof ProjectMark>[0]['swatch'] }) {
+  const icon = iconOf(project)
+  return icon ? <ActivityMark icon={icon} color={project.color} size={20} /> : <ProjectMark swatch={swatch} />
 }
 
 /** Project → task and tag picker. Opens a searchable sheet. */
@@ -53,7 +65,7 @@ export function AssignPicker({ value, onChange, compact, id }: Props) {
         onClick={() => setOpen(true)}
         aria-haspopup="dialog"
       >
-        {project ? <ProjectMark swatch={lk.swatch(project.id)} /> : <Icon name="folder_open" size={20} />}
+        {project ? <ProjectBadge project={project} swatch={lk.swatch(project.id)} /> : <Icon name="folder_open" size={20} />}
         <span className="assign-text">{summary}</span>
         {value.tag_ids.length > 0 && (
           <span className="assign-tags">
@@ -99,7 +111,7 @@ export function AssignPicker({ value, onChange, compact, id }: Props) {
                   aria-pressed={selected && !value.task_id}
                   onClick={() => onChange({ ...value, project_id: p.id, task_id: null })}
                 >
-                  <ProjectMark swatch={lk.swatch(p.id)} />
+                  <ProjectBadge project={p} swatch={lk.swatch(p.id)} />
                   <span>
                     {p.name}
                     {lk.client(p.client_id) && <small className="muted"> · {lk.client(p.client_id)?.name}</small>}
@@ -131,6 +143,7 @@ export function AssignPicker({ value, onChange, compact, id }: Props) {
             return (
               <button key={t.id} type="button" className="cw-chip" aria-pressed={on} onClick={() => toggleTag(t.id)}>
                 {on && <Icon name="check" size={18} />}
+                {iconOf(t) && <ActivityMark icon={iconOf(t)} color={t.color} size={18} />}
                 {t.name}
               </button>
             )
