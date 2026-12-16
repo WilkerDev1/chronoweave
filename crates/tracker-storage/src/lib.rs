@@ -42,7 +42,7 @@ pub use error::{StorageError, StorageResult};
 pub use seed::STARTER_ACTIVITIES;
 pub use users::{
     GOOGLE_LINK_REQUIRED, GoogleSignIn, NewUser, OAuthState, PasswordUser, RefreshRotation,
-    SignupPolicy,
+    SUPABASE_EMAIL_UNVERIFIED, SignupPolicy, SupabaseSignIn,
 };
 
 /// Latest full schema (fresh databases).
@@ -117,7 +117,10 @@ CREATE INDEX IF NOT EXISTS pomodoro_entry_idx ON pomodoro_sessions(user_id, entr
 /// v5 → v6: optional badge on tags (additive, idempotent). The value also
 /// lives in the JSON `data`; the column keeps it queryable.
 const MIGRATION_V6_COLUMNS: [(&str, &str, &str); 1] = [("tags", "icon", "TEXT")];
-const SCHEMA_VERSION: i64 = 6;
+/// v6 → v7: Supabase Auth identities (additive, idempotent).
+const MIGRATION_V7_COLUMNS: [(&str, &str, &str); 1] = [("users", "supabase_sub", "TEXT")];
+const MIGRATION_V7_INDEX: &str = "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_supabase_sub ON users(supabase_sub) WHERE supabase_sub IS NOT NULL;";
+const SCHEMA_VERSION: i64 = 7;
 
 /// Broadcast after every committed change (one per sync-log row).
 #[derive(Debug, Clone, Serialize)]
@@ -254,6 +257,13 @@ async fn migrate(pool: &SqlitePool) -> StorageResult<()> {
         .await
         .map_err(|e| StorageError::Migration(e.to_string()))?;
     }
+    if version < 7 {
+        add_missing_columns(&mut tx, &MIGRATION_V7_COLUMNS).await?;
+        step(MIGRATION_V7_INDEX)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| StorageError::Migration(e.to_string()))?;
+    }
     if version > SCHEMA_VERSION {
         return Err(StorageError::Migration(format!(
             "database schema v{version} is newer than this build (v{SCHEMA_VERSION})"
@@ -383,7 +393,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.db");
         let store = Store::open(&path).await.unwrap();
-        assert_eq!(user_version(&store).await, 6);
+        assert_eq!(user_version(&store).await, SCHEMA_VERSION);
         assert!(has_column(&store, "tags", "icon").await);
         let user = store
             .create_user(crate::NewUser {
@@ -423,7 +433,7 @@ mod tests {
         store.close().await;
 
         let store = Store::open(&path).await.unwrap();
-        assert_eq!(user_version(&store).await, 6);
+        assert_eq!(user_version(&store).await, SCHEMA_VERSION);
         assert!(has_column(&store, "tags", "icon").await);
         let icon: Option<String> = sqlx::query_scalar("SELECT icon FROM tags WHERE id = ?")
             .bind(tag.id.to_string())
@@ -442,7 +452,81 @@ mod tests {
         store.close().await;
         // Idempotent on an up-to-date database.
         let store = Store::open(&path).await.unwrap();
-        assert_eq!(user_version(&store).await, 6);
+        assert_eq!(user_version(&store).await, SCHEMA_VERSION);
+        store.close().await;
+    }
+    #[tokio::test]
+    async fn v6_database_gains_supabase_sub_idempotently() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let store = Store::open(&path).await.unwrap();
+        assert!(has_column(&store, "users", "supabase_sub").await);
+        store
+            .create_user(crate::NewUser {
+                email: "v7@example.com".into(),
+                password_hash: Some("x".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        // Simulate a v6 database (before Supabase identities).
+        sqlx::raw_sql(
+            "DROP INDEX idx_users_supabase_sub; ALTER TABLE users DROP COLUMN supabase_sub; PRAGMA user_version = 6;",
+        )
+        .execute(&store.write)
+        .await
+        .unwrap();
+        store.close().await;
+
+        let store = Store::open(&path).await.unwrap();
+        assert_eq!(user_version(&store).await, 7);
+        assert!(has_column(&store, "users", "supabase_sub").await);
+        let index: Option<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_users_supabase_sub'",
+        )
+        .fetch_optional(&store.read)
+        .await
+        .unwrap();
+        assert!(index.is_some());
+        let user = store
+            .find_user_by_email("v7@example.com")
+            .await
+            .unwrap()
+            .unwrap()
+            .user;
+        let linked = store
+            .sign_in_supabase(crate::SupabaseSignIn {
+                sub: "sb-1".into(),
+                email: "V7@example.com".into(),
+                email_verified: true,
+                display_name: None,
+                avatar_url: None,
+                timezone: None,
+                auth_provider: tracker_core::models::AuthProvider::Google,
+                policy: crate::SignupPolicy::default(),
+                promote_if_verified_admin: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(linked.id, user.id);
+        // The partial unique index refuses a second account with the same
+        // subject (accounts without one are unaffected).
+        let other = store
+            .create_user(crate::NewUser {
+                email: "other@example.com".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let dup = sqlx::query("UPDATE users SET supabase_sub = 'sb-1' WHERE id = ?")
+            .bind(other.id.to_string())
+            .execute(&store.write)
+            .await;
+        assert!(dup.is_err());
+        store.close().await;
+        // Idempotent on an up-to-date database.
+        let store = Store::open(&path).await.unwrap();
+        assert_eq!(user_version(&store).await, SCHEMA_VERSION);
         store.close().await;
     }
 }

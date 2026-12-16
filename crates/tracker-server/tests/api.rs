@@ -1066,6 +1066,105 @@ async fn wear_snapshot_and_single_round_trip_actions() {
 }
 
 #[tokio::test]
+async fn wear_bookmark_marks_the_moment_in_notes() {
+    let t = TestApp::new().await;
+    let sess = t
+        .register("marca@example.com", "America/Santo_Domingo")
+        .await;
+    let tok = sess.access.as_str();
+    let intruder = t.register("intruso@example.com", "UTC").await;
+    const MIN: i64 = 60_000;
+    let base = Utc::now().timestamp_millis() - 1_000;
+    let app = &t;
+    let act = move |body: Value| async move { app.post("/api/v1/wear/action", tok, body).await };
+    // Santo Domingo is UTC-4 all year.
+    let hhmm = |ts: i64| {
+        DateTime::from_timestamp_millis(ts)
+            .unwrap()
+            .with_timezone(&chrono::FixedOffset::west_opt(4 * 3600).unwrap())
+            .format("%H:%M")
+            .to_string()
+    };
+
+    // Offline order: start → adjust → bookmark → stop, all by client ref.
+    let (s, snap) = act(
+        json!({"action": "start", "client_action_id": "start-42", "client_ts_ms": base - 8 * MIN}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{snap}");
+    let eid = snap["active_timers"][0]["id"].as_str().unwrap().to_string();
+    let (s, _) = act(json!({"action": "adjust", "entry_client_ref": "start-42", "client_action_id": "adj-1", "adjust_delta_secs": 600})).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, body) = t
+        .call(
+            "PATCH",
+            &format!("/api/v1/entries/{eid}"),
+            Some(tok),
+            Some(json!({"notes": "Plan del día"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+
+    let at = base - 3 * MIN;
+    let mark = json!({"action": "bookmark", "entry_client_ref": "start-42", "client_action_id": "mark-73", "client_ts_ms": at});
+    let (s, snap) = act(mark.clone()).await;
+    assert_eq!(s, StatusCode::OK, "{snap}");
+    assert_eq!(snap["active_timers"][0]["state"], "running");
+    // 10 (adjust) + 5 minutes worked at the tap.
+    let line = format!("- 🔖 Marca a las {} (+15m)", hhmm(at));
+    let notes = |e: &Value| e["notes"].as_str().unwrap().to_string();
+    let (_, e) = t.get(&format!("/api/v1/entries/{eid}"), tok).await;
+    assert_eq!(notes(&e), format!("Plan del día\n{line}"));
+    assert_eq!(e["state"], "running");
+
+    // Replay: same snapshot, no duplicate. A new gesture in the same
+    // minute (by server id) adds its own line.
+    let (s, _) = act(mark).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = act(json!({"action": "bookmark", "entry_id": eid, "client_action_id": "mark-74", "client_ts_ms": at})).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, e) = t.get(&format!("/api/v1/entries/{eid}"), tok).await;
+    assert_eq!(notes(&e), format!("Plan del día\n{line}\n{line}"));
+
+    // Shape errors and foreign entries.
+    let (s, _) = act(json!({"action": "bookmark", "client_action_id": "m-x"})).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let (s, _) =
+        act(json!({"action": "bookmark", "entry_id": eid, "entry_client_ref": "start-42"})).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let (s, _) =
+        act(json!({"action": "bookmark", "entry_client_ref": "start-42", "adjust_delta_secs": 60}))
+            .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let (s, _) = t
+        .post(
+            "/api/v1/wear/action",
+            &intruder.access,
+            json!({"action": "bookmark", "entry_id": eid, "client_action_id": "steal"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // Paused and completed timers refuse marks without writing.
+    let (s, _) = act(json!({"action": "pause", "entry_client_ref": "start-42", "client_action_id": "p-1", "client_ts_ms": base - 2 * MIN})).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) =
+        act(json!({"action": "bookmark", "entry_id": eid, "client_action_id": "mark-75"})).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let (s, _) = act(
+        json!({"action": "stop", "entry_client_ref": "start-42", "client_action_id": "stop-1"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) =
+        act(json!({"action": "bookmark", "entry_id": eid, "client_action_id": "mark-76"})).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let (_, e) = t.get(&format!("/api/v1/entries/{eid}"), tok).await;
+    assert_eq!(notes(&e), format!("Plan del día\n{line}\n{line}"));
+    assert_eq!(e["state"], "completed");
+}
+
+#[tokio::test]
 async fn wear_quick_start_free_project_and_tag() {
     let t = TestApp::new().await;
     let sess = t.register("quickstart@example.com", "UTC").await;

@@ -38,3 +38,5 @@ tokio-stream.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 http-body-util.workspace = true
+# Already in the tree through jsonwebtoken: P-256 key generation in tests.
+ring = "0.17"

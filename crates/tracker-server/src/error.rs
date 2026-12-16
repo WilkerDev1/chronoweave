@@ -99,6 +99,7 @@ impl From<StorageError> for ApiError {
             StorageError::Invalid(core) => core.into(),
             StorageError::Unauthorized(m) => Self::Unauthorized(m),
             StorageError::RegistrationClosed => Self::registration_closed(),
+            StorageError::AccountDisabled => Self::account_disabled(),
             other => {
                 tracing::error!(error = %other, "storage failure");
                 Self::Internal("internal storage error".into())

@@ -15,8 +15,8 @@ use tracker_core::api::{
     WearTimer, wear_action_time,
 };
 use tracker_core::models::{
-    DEFAULT_PROJECT_COLOR, EntryKind, Goal, GoalPeriod, GoalProgress, GoalScope, Project,
-    QuickActivity, Tag, TimeEntry, TimerState,
+    DEFAULT_PROJECT_COLOR, EntryKind, Goal, GoalPeriod, GoalProgress, GoalScope, MAX_NOTES_LEN,
+    Project, QuickActivity, Tag, TimeEntry, TimerState,
 };
 use tracker_core::time::{day_bounds, days_after, days_before, local_date, range_bounds};
 use uuid::Uuid;
@@ -363,6 +363,14 @@ impl Store {
                 commit_entry(&mut tx, &mut e, now, None).await?;
                 (Some(id), None)
             }
+            WearAction::Bookmark => {
+                let id = required()?;
+                let mut e = live_entry(tx.conn(), user_id, id).await?;
+                let tz = load_settings(tx.conn(), user_id).await?.settings.tz();
+                append_bookmark(&mut e, at, now, tz)?;
+                commit_entry(&mut tx, &mut e, now, None).await?;
+                (Some(id), None)
+            }
         };
         if let Some(aid) = action_id {
             sqlx::query(
@@ -399,7 +407,66 @@ fn wear_action_name(a: WearAction) -> &'static str {
         WearAction::Resume => "resume",
         WearAction::Stop => "stop",
         WearAction::Adjust => "adjust",
+        WearAction::Bookmark => "bookmark",
     }
+}
+
+/// Appends `- 🔖 Marca a las HH:MM (+Xm)` to a running entry's notes: `HH:MM`
+/// is `at` in the account's timezone and `X` the whole minutes worked up to
+/// `at` (pauses excluded). The timer must be running and `at` must fall
+/// inside one of its worked segments; notes over the limit are rejected,
+/// never truncated. Segments and state are left untouched.
+fn append_bookmark(
+    e: &mut TimeEntry,
+    at: DateTime<Utc>,
+    now: DateTime<Utc>,
+    tz: chrono_tz::Tz,
+) -> StorageResult<()> {
+    use chrono::Timelike;
+    if e.state != TimerState::Running {
+        return Err(StorageError::invalid(
+            "entry_id",
+            "bookmarks need a running timer",
+        ));
+    }
+    let inside = e
+        .segments
+        .iter()
+        .any(|s| s.started_at <= at && at <= s.ended_at.unwrap_or(now));
+    if !inside {
+        return Err(StorageError::invalid(
+            "client_ts_ms",
+            "the timer was not running at the bookmark time",
+        ));
+    }
+    let worked_ms: i64 = e
+        .segments
+        .iter()
+        .map(|s| {
+            let end = s.ended_at.unwrap_or(now).min(at);
+            (end - s.started_at).num_milliseconds().max(0)
+        })
+        .sum();
+    let local = at.with_timezone(&tz);
+    let line = format!(
+        "- 🔖 Marca a las {:02}:{:02} (+{}m)",
+        local.hour(),
+        local.minute(),
+        worked_ms / 60_000
+    );
+    let mut notes = e.notes.clone();
+    if !notes.is_empty() && !notes.ends_with('\n') {
+        notes.push('\n');
+    }
+    notes.push_str(&line);
+    if notes.chars().count() > MAX_NOTES_LEN {
+        return Err(StorageError::invalid(
+            "notes",
+            format!("bookmark would exceed {MAX_NOTES_LEN} characters"),
+        ));
+    }
+    e.notes = notes;
+    Ok(())
 }
 
 fn period_rank(p: GoalPeriod) -> u8 {

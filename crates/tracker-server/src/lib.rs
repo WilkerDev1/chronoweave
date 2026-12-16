@@ -24,11 +24,11 @@ use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 use tracker_storage::Store;
 
-pub use config::{Config, GoogleConfig};
+pub use config::{Config, GoogleConfig, SupabaseConfig};
 use error::ApiError;
 use routes::{
     account as acc, admin as adm, auth as a, catalog as c, entries as e, google as g,
-    insights as i, pomodoro as p,
+    insights as i, pomodoro as p, supabase as sb,
 };
 
 /// 25 MiB attachment + multipart overhead.
@@ -43,6 +43,8 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub http: reqwest::Client,
     pub limiter: Arc<auth::RateLimiter>,
+    /// Cached JWKS of the Supabase issuer.
+    pub supabase_jwks: Arc<routes::supabase::JwksCache>,
 }
 
 impl AppState {
@@ -60,6 +62,7 @@ impl AppState {
             config: Arc::new(config),
             http,
             limiter: Arc::new(auth::RateLimiter::default()),
+            supabase_jwks: Arc::default(),
         })
     }
 }
@@ -94,6 +97,7 @@ fn api_router(config: &Config) -> Router<AppState> {
         .route("/auth/google/callback", get(g::callback))
         .route("/auth/google/id-token", post(g::id_token))
         .route("/auth/google/link", post(g::link))
+        .route("/auth/supabase/exchange", post(sb::exchange))
         .route("/auth/wear-pair/create", post(a::wear_pair_create))
         .route("/auth/wear-pair/exchange", post(a::wear_pair_exchange))
         .route("/wear/pair", post(a::wear_pair_exchange))
@@ -243,9 +247,10 @@ fn cors(config: &Config) -> CorsLayer {
 }
 
 /// Grants the administrator role to the `CHRONOWEAVE_ADMIN_EMAIL` account
-/// if it exists (run at startup only: sign-ups and sign-ins never grant it,
-/// since the email of a new account is not verified). Returns whether an
-/// account was promoted or already admin.
+/// if it exists (run at startup). Password and Google sign-ups never grant
+/// it by email; Supabase sign-in does only for a verified email (see
+/// `routes::supabase::exchange`). Returns whether an account was promoted
+/// or already admin.
 pub async fn bootstrap_admin(state: &AppState) -> Result<bool, String> {
     let Some(email) = state.config.admin_email.as_deref() else {
         return Ok(false);

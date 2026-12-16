@@ -9,7 +9,7 @@ use tracker_core::models::{AuthProvider, User, normalize_email, validate_name, v
 use uuid::Uuid;
 
 use crate::record::{from_ms, ms, uuid_of};
-use crate::{StorageError, StorageResult, Store, seed};
+use crate::{StorageError, StorageResult, Store, WriteTx, seed};
 
 /// A user together with the stored password hash (for login verification).
 #[derive(Debug, Clone)]
@@ -68,6 +68,37 @@ pub struct OAuthState {
 pub const GOOGLE_LINK_REQUIRED: &str =
     "An account with this email already exists; sign in with password first to link Google.";
 
+/// Message returned when a Supabase identity with an unverified email meets
+/// an existing account with that email (it is never linked automatically).
+pub const SUPABASE_EMAIL_UNVERIFIED: &str =
+    "An account with this email already exists; verify your email address to sign in with it.";
+
+/// A verified Supabase Auth (GoTrue) identity signing in, as asserted by
+/// its access token.
+#[derive(Debug, Clone)]
+pub struct SupabaseSignIn {
+    /// Supabase user id (`sub` claim).
+    pub sub: String,
+    pub email: String,
+    /// The identity provider vouched for the email address. Only verified
+    /// emails are linked to an existing account.
+    pub email_verified: bool,
+    pub display_name: Option<String>,
+    pub avatar_url: Option<String>,
+    /// Timezone for a newly created account.
+    pub timezone: Option<String>,
+    /// Sign-in method recorded on a newly created account
+    /// ([`AuthProvider::Google`] for Google, otherwise [`AuthProvider::Email`]).
+    pub auth_provider: AuthProvider,
+    pub policy: SignupPolicy,
+    /// The caller matched `email` to `CHRONOWEAVE_ADMIN_EMAIL`: grant the
+    /// administrator role in the same transaction, but only when
+    /// `email_verified` is also true and the account's own email is that
+    /// address. An unverified address proves nothing (anyone can sign up
+    /// with someone else's email), so it never promotes.
+    pub promote_if_verified_admin: bool,
+}
+
 /// Result of a successful refresh-token rotation.
 #[derive(Debug, Clone)]
 pub struct RefreshRotation {
@@ -95,6 +126,16 @@ pub struct NewUser {
     /// transaction, so an admin closing registration while a sign-up is
     /// hashing its password cannot be bypassed.
     pub require_open_registration: bool,
+}
+
+/// Grants the administrator role (no-op when already admin).
+async fn promote_in(conn: &mut SqliteConnection, id: Uuid, now: i64) -> StorageResult<()> {
+    sqlx::query("UPDATE users SET is_admin = 1, updated_at = ? WHERE id = ? AND is_admin = 0")
+        .bind(now)
+        .bind(id.to_string())
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 const USER_COLS: &str = "id, email, display_name, avatar_url, auth_provider, created_at, updated_at, password_hash, google_sub, is_admin, disabled_at, last_active_at, must_change_password";
@@ -145,79 +186,204 @@ pub(crate) async fn user_in(conn: &mut SqliteConnection, id: Uuid) -> StorageRes
         .ok_or(StorageError::NotFound("user"))
 }
 
+/// Creates a user, default settings and starter quick activities inside
+/// `tx` (the caller commits). `supabase_sub` links a Supabase identity;
+/// `provider` overrides the provider derived from the credentials.
+async fn insert_user(
+    tx: &mut WriteTx,
+    new: NewUser,
+    supabase_sub: Option<&str>,
+    provider: Option<AuthProvider>,
+) -> StorageResult<User> {
+    let email = normalize_email(&new.email)?;
+    let display_name = match new.display_name.as_deref().map(str::trim) {
+        Some(n) if !n.is_empty() => validate_name("display_name", n)?,
+        _ => email.split('@').next().unwrap_or("me").to_string(),
+    };
+    if let Some(tz) = &new.timezone {
+        validate_timezone(tz)?;
+    }
+    let provider = provider.unwrap_or(match (&new.password_hash, &new.google_sub) {
+        (Some(_), Some(_)) => AuthProvider::Both,
+        (None, Some(_)) => AuthProvider::Google,
+        _ => AuthProvider::Email,
+    });
+    let now = Utc::now();
+    let mut user = User {
+        id: Uuid::new_v4(),
+        email,
+        display_name,
+        avatar_url: new.avatar_url,
+        auth_provider: provider,
+        created_at: now,
+        updated_at: now,
+        is_admin: false,
+        has_password: new.password_hash.is_some(),
+        must_change_password: false,
+        disabled_at: None,
+        last_active_at: Some(now),
+    };
+    let others: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+        .fetch_one(tx.conn())
+        .await?;
+    if new.require_open_registration && others > 0 {
+        let flag: Option<String> =
+            sqlx::query_scalar("SELECT value FROM server_config WHERE key = ?")
+                .bind(crate::REGISTRATION_OPEN_KEY)
+                .fetch_optional(tx.conn())
+                .await?;
+        if flag.as_deref() == Some("false") {
+            return Err(StorageError::RegistrationClosed);
+        }
+    }
+    let exists: Option<String> = sqlx::query_scalar("SELECT id FROM users WHERE email = ?")
+        .bind(&user.email)
+        .fetch_optional(tx.conn())
+        .await?;
+    if exists.is_some() {
+        return Err(StorageError::conflict(
+            "an account with this email already exists",
+        ));
+    }
+    user.is_admin = new.first_user_admin && others == 0;
+    sqlx::query(
+        "INSERT INTO users (id, email, display_name, avatar_url, password_hash, google_sub, supabase_sub, auth_provider, created_at, updated_at, is_admin, last_active_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(user.id.to_string())
+    .bind(&user.email)
+    .bind(&user.display_name)
+    .bind(&user.avatar_url)
+    .bind(&new.password_hash)
+    .bind(&new.google_sub)
+    .bind(supabase_sub)
+    .bind(user.auth_provider.as_str())
+    .bind(ms(now))
+    .bind(ms(now))
+    .bind(i64::from(user.is_admin))
+    .bind(ms(now))
+    .execute(tx.conn())
+    .await?;
+    seed::seed_new_user(tx, user.id, new.timezone.as_deref(), now).await?;
+    Ok(user)
+}
+
 impl Store {
     /// Creates a user, default settings and starter quick activities atomically.
     pub async fn create_user(&self, new: NewUser) -> StorageResult<User> {
-        let email = normalize_email(&new.email)?;
-        let display_name = match new.display_name.as_deref().map(str::trim) {
-            Some(n) if !n.is_empty() => validate_name("display_name", n)?,
-            _ => email.split('@').next().unwrap_or("me").to_string(),
-        };
-        if let Some(tz) = &new.timezone {
-            validate_timezone(tz)?;
-        }
-        let provider = match (&new.password_hash, &new.google_sub) {
-            (Some(_), Some(_)) => AuthProvider::Both,
-            (None, Some(_)) => AuthProvider::Google,
-            _ => AuthProvider::Email,
-        };
-        let now = Utc::now();
-        let mut user = User {
-            id: Uuid::new_v4(),
-            email,
-            display_name,
-            avatar_url: new.avatar_url,
-            auth_provider: provider,
-            created_at: now,
-            updated_at: now,
-            is_admin: false,
-            has_password: new.password_hash.is_some(),
-            must_change_password: false,
-            disabled_at: None,
-            last_active_at: Some(now),
-        };
         let mut tx = self.begin().await?;
-        let others: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
-            .fetch_one(tx.conn())
-            .await?;
-        if new.require_open_registration && others > 0 {
-            let flag: Option<String> =
-                sqlx::query_scalar("SELECT value FROM server_config WHERE key = ?")
-                    .bind(crate::REGISTRATION_OPEN_KEY)
-                    .fetch_optional(tx.conn())
-                    .await?;
-            if flag.as_deref() == Some("false") {
-                return Err(StorageError::RegistrationClosed);
+        let user = insert_user(&mut tx, new, None, None).await?;
+        tx.commit().await?;
+        Ok(user)
+    }
+
+    /// Signs in with a verified Supabase Auth identity, in one write
+    /// transaction:
+    ///
+    /// 1. an account already linked to `sub` signs in;
+    /// 2. otherwise an account with the same email is linked to `sub`, but
+    ///    only when the email is verified (its data, password and role are
+    ///    kept); an unverified email gets a conflict
+    ///    ([`SUPABASE_EMAIL_UNVERIFIED`]) so it cannot take over the account;
+    /// 3. otherwise a new account is created if `policy` allows it
+    ///    (re-checked atomically; [`StorageError::RegistrationClosed`]).
+    ///
+    /// Disabled accounts yield [`StorageError::AccountDisabled`]. The
+    /// administrator role goes to the first account of an empty server
+    /// (`policy.first_user_admin`) and, with
+    /// [`SupabaseSignIn::promote_if_verified_admin`], to the account whose
+    /// email is the configured administrator address, only when the token
+    /// verified that email.
+    pub async fn sign_in_supabase(&self, identity: SupabaseSignIn) -> StorageResult<User> {
+        let sub = identity.sub.trim();
+        if sub.is_empty() || sub.len() > 255 {
+            return Err(StorageError::invalid("sub", "malformed subject"));
+        }
+        let email = normalize_email(&identity.email)?;
+        let now = ms(Utc::now());
+        let promote = identity.promote_if_verified_admin && identity.email_verified;
+        let mut tx = self.begin().await?;
+
+        if let Some(found) = user_by(tx.conn(), "supabase_sub", sub).await? {
+            if found.user.disabled_at.is_some() {
+                return Err(StorageError::AccountDisabled);
             }
-        }
-        let exists: Option<String> = sqlx::query_scalar("SELECT id FROM users WHERE email = ?")
-            .bind(&user.email)
-            .fetch_optional(tx.conn())
+            sqlx::query(
+                "UPDATE users SET avatar_url = COALESCE(avatar_url, ?), last_active_at = ? WHERE id = ?",
+            )
+            .bind(&identity.avatar_url)
+            .bind(now)
+            .bind(found.user.id.to_string())
+            .execute(tx.conn())
             .await?;
-        if exists.is_some() {
-            return Err(StorageError::conflict(
-                "an account with this email already exists",
-            ));
+            if promote && found.user.email == email {
+                promote_in(tx.conn(), found.user.id, now).await?;
+            }
+            let user = user_in(tx.conn(), found.user.id).await?;
+            tx.commit().await?;
+            return Ok(user);
         }
-        user.is_admin = new.first_user_admin && others == 0;
-        sqlx::query(
-            "INSERT INTO users (id, email, display_name, avatar_url, password_hash, google_sub, auth_provider, created_at, updated_at, is_admin, last_active_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+
+        if let Some(found) = user_by(tx.conn(), "email", &email).await? {
+            if found.user.disabled_at.is_some() {
+                return Err(StorageError::AccountDisabled);
+            }
+            if !identity.email_verified {
+                return Err(StorageError::conflict(SUPABASE_EMAIL_UNVERIFIED));
+            }
+            let linked: Option<String> =
+                sqlx::query_scalar("SELECT supabase_sub FROM users WHERE id = ?")
+                    .bind(found.user.id.to_string())
+                    .fetch_one(tx.conn())
+                    .await?;
+            if linked.is_some() {
+                return Err(StorageError::conflict(
+                    "this account is linked to a different Supabase identity",
+                ));
+            }
+            sqlx::query(
+                "UPDATE users SET supabase_sub = ?, avatar_url = COALESCE(avatar_url, ?), last_active_at = ?, updated_at = ?
+                 WHERE id = ? AND supabase_sub IS NULL",
+            )
+            .bind(sub)
+            .bind(&identity.avatar_url)
+            .bind(now)
+            .bind(now)
+            .bind(found.user.id.to_string())
+            .execute(tx.conn())
+            .await?;
+            if promote {
+                promote_in(tx.conn(), found.user.id, now).await?;
+            }
+            let user = user_in(tx.conn(), found.user.id).await?;
+            tx.commit().await?;
+            return Ok(user);
+        }
+
+        if !identity.policy.open {
+            return Err(StorageError::RegistrationClosed);
+        }
+        let user = insert_user(
+            &mut tx,
+            NewUser {
+                email,
+                display_name: identity.display_name,
+                avatar_url: identity.avatar_url,
+                timezone: identity.timezone,
+                first_user_admin: identity.policy.first_user_admin,
+                require_open_registration: true,
+                ..Default::default()
+            },
+            Some(sub),
+            Some(identity.auth_provider),
         )
-        .bind(user.id.to_string())
-        .bind(&user.email)
-        .bind(&user.display_name)
-        .bind(&user.avatar_url)
-        .bind(&new.password_hash)
-        .bind(&new.google_sub)
-        .bind(user.auth_provider.as_str())
-        .bind(ms(now))
-        .bind(ms(now))
-        .bind(i64::from(user.is_admin))
-        .bind(ms(now))
-        .execute(tx.conn())
         .await?;
-        seed::seed_new_user(&mut tx, user.id, new.timezone.as_deref(), now).await?;
+        let user = if promote && !user.is_admin {
+            promote_in(tx.conn(), user.id, now).await?;
+            user_in(tx.conn(), user.id).await?
+        } else {
+            user
+        };
         tx.commit().await?;
         Ok(user)
     }

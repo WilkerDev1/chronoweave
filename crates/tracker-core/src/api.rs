@@ -64,6 +64,34 @@ pub struct AuthProviders {
     /// New accounts may be created (older servers: always).
     #[serde(default = "default_true")]
     pub registration_open: bool,
+    /// Supabase Auth (GoTrue) project clients sign in with before exchanging
+    /// its access token at `POST /auth/supabase/exchange`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supabase: Option<SupabaseAuthProvider>,
+}
+
+/// Public Supabase Auth settings advertised to clients.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SupabaseAuthProvider {
+    /// Project URL (e.g. `https://xyz.supabase.co`).
+    pub url: String,
+    /// Public (anon) API key used by the client SDK.
+    pub anon_key: String,
+    /// Google sign-in is enabled in the Supabase project.
+    pub google: bool,
+}
+
+/// `POST /auth/supabase/exchange`: a Supabase access token (JWT) traded for
+/// ChronoWeave tokens.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SupabaseExchangeRequest {
+    pub access_token: String,
+    #[serde(default)]
+    pub device_name: Option<String>,
+    #[serde(default)]
+    pub device_kind: Option<String>,
+    #[serde(default)]
+    pub timezone: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -1148,6 +1176,10 @@ pub enum WearAction {
     Stop,
     /// Bezel scrubbing: add or remove worked time.
     Adjust,
+    /// «Marca este momento»: appends `- 🔖 Marca a las HH:MM (+Xm)` to the
+    /// running entry's notes. Needs exactly one of `entry_id` /
+    /// `entry_client_ref`; the client sends no text.
+    Bookmark,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1211,6 +1243,25 @@ impl WearActionRequest {
                 "focus_target_secs",
                 "must be between 1 and 86400",
             ));
+        }
+        if self.action == WearAction::Bookmark {
+            if self.entry_id.is_some() == self.entry_client_ref.is_some() {
+                return Err(CoreError::validation(
+                    "entry_id",
+                    "bookmark needs exactly one of entry_id or entry_client_ref",
+                ));
+            }
+            for (field, set) in [
+                ("quick_activity_id", self.quick_activity_id.is_some()),
+                ("project_id", self.project_id.is_some()),
+                ("tag_id", self.tag_id.is_some()),
+                ("adjust_delta_secs", self.adjust_delta_secs.is_some()),
+                ("focus_target_secs", self.focus_target_secs.is_some()),
+            ] {
+                if set {
+                    return Err(CoreError::validation(field, "not allowed for bookmark"));
+                }
+            }
         }
         if self.action == WearAction::Adjust {
             match self.adjust_delta_secs {
@@ -1334,6 +1385,29 @@ mod tests {
         ] {
             let r: WearActionRequest = serde_json::from_str(body).unwrap();
             r.validate().unwrap();
+        }
+        // Bookmark: exactly one reference, nothing else.
+        let r: WearActionRequest = serde_json::from_str(
+            r#"{"action":"bookmark","entry_client_ref":"start-42","client_action_id":"mark-73","client_ts_ms":1797424920000}"#,
+        )
+        .unwrap();
+        assert_eq!(r.action, WearAction::Bookmark);
+        r.validate().unwrap();
+        let r: WearActionRequest = serde_json::from_str(
+            r#"{"action":"bookmark","entry_id":"00000000-0000-0000-0000-000000000001"}"#,
+        )
+        .unwrap();
+        r.validate().unwrap();
+        for body in [
+            r#"{"action":"bookmark"}"#,
+            r#"{"action":"bookmark","entry_id":"00000000-0000-0000-0000-000000000001","entry_client_ref":"s"}"#,
+            r#"{"action":"bookmark","entry_client_ref":"s","adjust_delta_secs":60}"#,
+            r#"{"action":"bookmark","entry_client_ref":"s","project_id":"00000000-0000-0000-0000-000000000001"}"#,
+            r#"{"action":"bookmark","entry_client_ref":"s","tag_id":"00000000-0000-0000-0000-000000000001"}"#,
+            r#"{"action":"bookmark","entry_client_ref":"s","quick_activity_id":"00000000-0000-0000-0000-000000000001"}"#,
+        ] {
+            let r: WearActionRequest = serde_json::from_str(body).unwrap();
+            assert!(r.validate().is_err(), "{body}");
         }
         let r: WearActionRequest = serde_json::from_str(r#"{"action":"start"}"#).unwrap();
         let v = serde_json::to_value(&r).unwrap();

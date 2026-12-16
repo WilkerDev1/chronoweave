@@ -9,7 +9,7 @@ use chrono::Utc;
 use rand::Rng;
 use tracker_core::api::{
     AuthProviders, AuthTokens, DeviceKind, LoginRequest, RefreshRequest, RegisterRequest,
-    WearPairCode, WearPairExchange, sanitize_device_name,
+    SupabaseAuthProvider, WearPairCode, WearPairExchange, sanitize_device_name,
 };
 use tracker_core::models::User;
 use tracker_storage::{NewUser, SignupPolicy, StorageError};
@@ -41,9 +41,18 @@ const PAIR_CREATE_WINDOW: StdDuration = StdDuration::from_secs(10 * 60);
 pub async fn providers(State(s): State<AppState>) -> ApiResult<Json<AuthProviders>> {
     Ok(Json(AuthProviders {
         email: true,
-        google: s.config.google.is_some(),
+        google: s.config.google.is_some()
+            || s.config
+                .supabase
+                .as_ref()
+                .is_some_and(|sb| sb.google_enabled),
         google_client_id: s.config.google.as_ref().map(|g| g.client_id.clone()),
         registration_open: s.store.registration_open().await?,
+        supabase: s.config.supabase.as_ref().map(|sb| SupabaseAuthProvider {
+            url: sb.url.clone(),
+            anon_key: sb.anon_key.clone(),
+            google: sb.google_enabled,
+        }),
     }))
 }
 

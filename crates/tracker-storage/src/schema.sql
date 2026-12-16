@@ -1,4 +1,4 @@
--- tracker schema (latest, currently v6; SQLite, WAL). Fresh databases run this
+-- tracker schema (latest, currently v7; SQLite, WAL). Fresh databases run this
 -- file; older ones are upgraded step by step in `lib.rs::migrate`. All timestamps are INTEGER milliseconds since
 -- the Unix epoch (UTC). UUIDs are stored as canonical hyphenated TEXT.
 --
@@ -22,8 +22,11 @@ CREATE TABLE IF NOT EXISTS users (
     is_admin             INTEGER NOT NULL DEFAULT 0,
     disabled_at          INTEGER,
     last_active_at       INTEGER,
-    must_change_password INTEGER NOT NULL DEFAULT 0
+    must_change_password INTEGER NOT NULL DEFAULT 0,
+    -- v7: subject (`sub`) of the linked Supabase Auth (GoTrue) identity.
+    supabase_sub         TEXT
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_supabase_sub ON users(supabase_sub) WHERE supabase_sub IS NOT NULL;
 
 -- `ttl_seconds` (v2): lifetime granted at issue time, preserved across rotations.
 -- A *session* is a token family (`family_id`, embedded as `sid` in access

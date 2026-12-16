@@ -27,6 +27,48 @@ impl GoogleConfig {
     }
 }
 
+/// Supabase Auth (GoTrue) — or any OIDC-style issuer publishing a JWKS with
+/// ES256/RS256 keys — whose access tokens are exchanged for ChronoWeave
+/// sessions at `POST /auth/supabase/exchange`.
+#[derive(Debug, Clone)]
+pub struct SupabaseConfig {
+    /// Project URL without trailing `/` (`SUPABASE_URL`).
+    pub url: String,
+    /// Public anon key advertised to clients (`SUPABASE_ANON_KEY`).
+    pub anon_key: String,
+    /// `SUPABASE_JWKS_URL` (default `{url}/auth/v1/.well-known/jwks.json`).
+    pub jwks_url: String,
+    /// Expected `iss` (`SUPABASE_ISSUER`, default `{url}/auth/v1`).
+    pub issuer: String,
+    /// Expected `aud` (`SUPABASE_AUDIENCE`, default `authenticated`).
+    pub audience: String,
+    /// Google sign-in is offered through Supabase (`SUPABASE_GOOGLE_ENABLED`,
+    /// default `true`).
+    pub google_enabled: bool,
+    /// How long a fetched JWKS is trusted before it is fetched again.
+    pub jwks_ttl: std::time::Duration,
+    /// Minimum time between JWKS fetches forced by an unknown `kid`, so
+    /// tokens with random key ids cannot make the server hammer the issuer.
+    pub jwks_refresh_cooldown: std::time::Duration,
+}
+
+impl SupabaseConfig {
+    /// Settings for project `url` with the default JWKS URL, issuer and audience.
+    pub fn new(url: &str, anon_key: impl Into<String>) -> Self {
+        let url = url.trim().trim_end_matches('/').to_string();
+        Self {
+            jwks_url: format!("{url}/auth/v1/.well-known/jwks.json"),
+            issuer: format!("{url}/auth/v1"),
+            audience: "authenticated".into(),
+            anon_key: anon_key.into(),
+            google_enabled: true,
+            jwks_ttl: std::time::Duration::from_secs(15 * 60),
+            jwks_refresh_cooldown: std::time::Duration::from_secs(30),
+            url,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub bind: String,
@@ -59,6 +101,8 @@ pub struct Config {
     /// How often an open SSE stream re-checks that its account and session
     /// are still valid (default 20 s, the keep-alive interval).
     pub events_session_check: std::time::Duration,
+    /// Supabase Auth, when `SUPABASE_URL` and `SUPABASE_ANON_KEY` are set.
+    pub supabase: Option<SupabaseConfig>,
 }
 
 impl Config {
@@ -83,6 +127,7 @@ impl Config {
             google_tokeninfo_url: "https://oauth2.googleapis.com/tokeninfo".into(),
             admin_email: None,
             events_session_check: std::time::Duration::from_secs(20),
+            supabase: None,
         }
     }
 
@@ -103,6 +148,9 @@ impl Config {
     /// | `CHRONOWEAVE_ACCESS_TTL_MINUTES` | `TRACKER_ACCESS_TTL_MINUTES` | access token lifetime (1–1440) |
     /// | `CHRONOWEAVE_ADMIN_EMAIL` | — | existing account promoted to administrator at startup |
     /// | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` | — | Google sign-in |
+    /// | `SUPABASE_URL`, `SUPABASE_ANON_KEY` | — | Supabase Auth (both required) |
+    /// | `SUPABASE_JWKS_URL`, `SUPABASE_ISSUER`, `SUPABASE_AUDIENCE` | — | overrides (defaults derived from `SUPABASE_URL`) |
+    /// | `SUPABASE_GOOGLE_ENABLED` | — | advertise Google via Supabase (default `true`) |
     ///
     /// When no JWT secret is configured a random one is generated once and
     /// persisted next to the database (`jwt_secret`, mode 0600) so tokens
@@ -184,6 +232,25 @@ impl Config {
             client_secret: var("GOOGLE_CLIENT_SECRET"),
             redirect_uri: var("GOOGLE_REDIRECT_URI"),
         });
+        if let (Some(url), Some(anon_key)) = (var("SUPABASE_URL"), var("SUPABASE_ANON_KEY")) {
+            let mut sb = SupabaseConfig::new(&url, anon_key);
+            if let Some(v) = var("SUPABASE_JWKS_URL") {
+                sb.jwks_url = v;
+            }
+            if let Some(v) = var("SUPABASE_ISSUER") {
+                sb.issuer = v.trim_end_matches('/').to_string();
+            }
+            if let Some(v) = var("SUPABASE_AUDIENCE") {
+                sb.audience = v;
+            }
+            if let Some(v) = var("SUPABASE_GOOGLE_ENABLED") {
+                sb.google_enabled = !matches!(
+                    v.to_ascii_lowercase().as_str(),
+                    "0" | "false" | "no" | "off"
+                );
+            }
+            cfg.supabase = Some(sb);
+        }
         Ok(cfg)
     }
 
@@ -352,5 +419,50 @@ mod tests {
         assert_eq!(c.max_restore_bytes, 64 * 1024 * 1024);
         assert!(c.trust_proxy);
         assert!(cfg(&[("CHRONOWEAVE_JWT_SECRET", "short")]).is_err());
+    }
+
+    #[test]
+    fn supabase_needs_url_and_anon_key() {
+        let base = [("CHRONOWEAVE_JWT_SECRET", SECRET)];
+        assert!(cfg(&base).unwrap().supabase.is_none());
+        let only_url = [base[0], ("SUPABASE_URL", "https://x.supabase.co")];
+        assert!(cfg(&only_url).unwrap().supabase.is_none());
+        let empty_key = [only_url[0], only_url[1], ("SUPABASE_ANON_KEY", "  ")];
+        assert!(cfg(&empty_key).unwrap().supabase.is_none());
+
+        let sb = cfg(&[
+            base[0],
+            ("SUPABASE_URL", "https://x.supabase.co/"),
+            ("SUPABASE_ANON_KEY", "anon"),
+        ])
+        .unwrap()
+        .supabase
+        .unwrap();
+        assert_eq!(sb.url, "https://x.supabase.co");
+        assert_eq!(sb.anon_key, "anon");
+        assert_eq!(
+            sb.jwks_url,
+            "https://x.supabase.co/auth/v1/.well-known/jwks.json"
+        );
+        assert_eq!(sb.issuer, "https://x.supabase.co/auth/v1");
+        assert_eq!(sb.audience, "authenticated");
+        assert!(sb.google_enabled);
+
+        let sb = cfg(&[
+            base[0],
+            ("SUPABASE_URL", "https://auth.example.com"),
+            ("SUPABASE_ANON_KEY", "anon"),
+            ("SUPABASE_JWKS_URL", "https://auth.example.com/jwks"),
+            ("SUPABASE_ISSUER", "https://auth.example.com/"),
+            ("SUPABASE_AUDIENCE", "chronoweave"),
+            ("SUPABASE_GOOGLE_ENABLED", "false"),
+        ])
+        .unwrap()
+        .supabase
+        .unwrap();
+        assert_eq!(sb.jwks_url, "https://auth.example.com/jwks");
+        assert_eq!(sb.issuer, "https://auth.example.com");
+        assert_eq!(sb.audience, "chronoweave");
+        assert!(!sb.google_enabled);
     }
 }

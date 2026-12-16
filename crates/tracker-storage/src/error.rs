@@ -20,6 +20,9 @@ pub enum StorageError {
     /// already has accounts). Checked inside the creating transaction.
     #[error("registration is closed")]
     RegistrationClosed,
+    /// The account exists but an administrator disabled it.
+    #[error("account is disabled")]
+    AccountDisabled,
     #[error("database error: {0}")]
     Database(sqlx::Error),
     #[error("serialization error: {0}")]

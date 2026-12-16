@@ -9,6 +9,7 @@ pub mod entries;
 pub mod google;
 pub mod insights;
 pub mod pomodoro;
+pub mod supabase;
 
 use std::net::{IpAddr, SocketAddr};
 

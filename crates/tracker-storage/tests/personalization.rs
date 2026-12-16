@@ -916,3 +916,219 @@ async fn wear_snapshot_catalog_and_quick_start_actions() {
         .unwrap();
     assert_eq!(snap.active_timers.len(), before);
 }
+
+#[tokio::test]
+async fn wear_bookmark_appends_marks_to_the_running_entry_notes() {
+    use tracker_core::api::{EntryPatch, WearAction, WearActionRequest};
+    use tracker_core::models::{MAX_NOTES_LEN, TimerState};
+    let (_d, store, uid) = setup().await;
+    let other = user(&store, "otro@example.com").await;
+    const MIN: i64 = 60_000;
+    // Every tap stays inside the 10-minute window, so its time is honoured.
+    let base = Utc::now().timestamp_millis() - 1_000;
+    let req = |action: WearAction,
+               entry_id: Option<Uuid>,
+               entry_ref: Option<&str>,
+               aid: &str,
+               ts: i64| WearActionRequest {
+        action,
+        quick_activity_id: None,
+        entry_id,
+        entry_client_ref: entry_ref.map(Into::into),
+        client_action_id: Some(aid.into()),
+        adjust_delta_secs: None,
+        focus_target_secs: None,
+        client_ts_ms: Some(ts),
+        project_id: None,
+        tag_id: None,
+    };
+    // America/Santo_Domingo is UTC-4 all year.
+    let hhmm = |ts: i64| {
+        let local = DateTime::from_timestamp_millis(ts)
+            .unwrap()
+            .with_timezone(&chrono::FixedOffset::west_opt(4 * 3600).unwrap());
+        local.format("%H:%M").to_string()
+    };
+
+    // Offline queue: start → adjust (+30 min) → pause → resume → bookmark.
+    store
+        .wear_action(
+            uid,
+            req(WearAction::Start, None, None, "s1", base - 9 * MIN),
+        )
+        .await
+        .unwrap();
+    let mut adjust = req(WearAction::Adjust, None, Some("s1"), "a1", base - 9 * MIN);
+    adjust.adjust_delta_secs = Some(1800);
+    let snap = store.wear_action(uid, adjust).await.unwrap();
+    let id = snap
+        .active_timers
+        .iter()
+        .find(|t| t.client_ref.as_deref() == Some("s1"))
+        .unwrap()
+        .id;
+    store
+        .update_entry(
+            uid,
+            id,
+            EntryPatch {
+                notes: Some("Idea previa".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    store
+        .wear_action(
+            uid,
+            req(WearAction::Pause, None, Some("s1"), "p1", base - 7 * MIN),
+        )
+        .await
+        .unwrap();
+
+    // Paused: rejected without writing anything (no receipt either).
+    let err = store
+        .wear_action(
+            uid,
+            req(WearAction::Bookmark, Some(id), None, "b1", base - 7 * MIN),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(validation_field(err), "entry_id");
+    assert_eq!(store.get_entry(uid, id).await.unwrap().notes, "Idea previa");
+
+    store
+        .wear_action(
+            uid,
+            req(WearAction::Resume, None, Some("s1"), "r1", base - 5 * MIN),
+        )
+        .await
+        .unwrap();
+    // A tap that falls inside the pause is out of range.
+    let err = store
+        .wear_action(
+            uid,
+            req(
+                WearAction::Bookmark,
+                Some(id),
+                None,
+                "b-gap",
+                base - 6 * MIN,
+            ),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(validation_field(err), "client_ts_ms");
+
+    // Via the start's client ref; the same id was rejected before, so it
+    // left no receipt and now applies. 30 (adjust) + 2 + 1 minutes worked.
+    let before = store.get_entry(uid, id).await.unwrap();
+    let at = base - 4 * MIN;
+    store
+        .wear_action(uid, req(WearAction::Bookmark, None, Some("s1"), "b1", at))
+        .await
+        .unwrap();
+    let line = format!("- 🔖 Marca a las {} (+33m)", hhmm(at));
+    let e = store.get_entry(uid, id).await.unwrap();
+    assert_eq!(e.notes, format!("Idea previa\n{line}"));
+    assert_eq!(e.state, TimerState::Running);
+    assert_eq!(e.segments, before.segments);
+
+    // A replay adds nothing; a second gesture in the same minute (by entry
+    // id) appends its own line.
+    store
+        .wear_action(uid, req(WearAction::Bookmark, None, Some("s1"), "b1", at))
+        .await
+        .unwrap();
+    assert_eq!(store.get_entry(uid, id).await.unwrap().notes, e.notes);
+    store
+        .wear_action(uid, req(WearAction::Bookmark, Some(id), None, "b2", at))
+        .await
+        .unwrap();
+    let e = store.get_entry(uid, id).await.unwrap();
+    assert_eq!(e.notes, format!("Idea previa\n{line}\n{line}"));
+
+    // Others' entries and unknown refs are not found.
+    let err = store
+        .wear_action(other, req(WearAction::Bookmark, Some(id), None, "x1", at))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, StorageError::NotFound(_)), "{err:?}");
+    let err = store
+        .wear_action(other, req(WearAction::Bookmark, None, Some("s1"), "x2", at))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, StorageError::NotFound(_)), "{err:?}");
+    let err = store
+        .wear_action(uid, req(WearAction::Bookmark, None, Some("nope"), "x3", at))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, StorageError::NotFound(_)), "{err:?}");
+
+    // Missing or both references fail validation.
+    let err = store
+        .wear_action(uid, req(WearAction::Bookmark, None, None, "x4", at))
+        .await
+        .unwrap_err();
+    assert_eq!(validation_field(err), "entry_id");
+    let err = store
+        .wear_action(
+            uid,
+            req(WearAction::Bookmark, Some(id), Some("s1"), "x5", at),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(validation_field(err), "entry_id");
+
+    // Over the notes limit: rejected, never truncated.
+    let full = "x".repeat(MAX_NOTES_LEN - 10);
+    let set_notes = |n: String| EntryPatch {
+        notes: Some(n),
+        ..Default::default()
+    };
+    store
+        .update_entry(uid, id, set_notes(full.clone()))
+        .await
+        .unwrap();
+    let err = store
+        .wear_action(uid, req(WearAction::Bookmark, Some(id), None, "b3", at))
+        .await
+        .unwrap_err();
+    assert_eq!(validation_field(err), "notes");
+    assert_eq!(store.get_entry(uid, id).await.unwrap().notes, full);
+
+    // A trailing newline is not doubled.
+    store
+        .update_entry(uid, id, set_notes("ok\n".into()))
+        .await
+        .unwrap();
+    store
+        .wear_action(uid, req(WearAction::Bookmark, Some(id), None, "b3", at))
+        .await
+        .unwrap();
+    assert_eq!(
+        store.get_entry(uid, id).await.unwrap().notes,
+        format!("ok\n{line}")
+    );
+
+    // Completed: rejected.
+    store
+        .wear_action(
+            uid,
+            req(WearAction::Stop, None, Some("s1"), "st1", base - MIN),
+        )
+        .await
+        .unwrap();
+    let err = store
+        .wear_action(
+            uid,
+            req(WearAction::Bookmark, Some(id), None, "b4", base - MIN),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(validation_field(err), "entry_id");
+    assert_eq!(
+        store.get_entry(uid, id).await.unwrap().notes,
+        format!("ok\n{line}")
+    );
+}
