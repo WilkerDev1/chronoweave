@@ -19,7 +19,9 @@ export function readLegalRoute(): LegalRoute | null {
 }
 
 export function LegalLink({ page, children, current }: { page: LegalRoute; children: ReactNode; current?: boolean }) {
-  const href = (isTauri() ? '#/' : '/') + page
+  const lang = usePublicLang()
+  const slug = lang === 'es' ? page : page === 'privacidad' ? 'privacy' : 'terms'
+  const href = isTauri() ? '#/' + page : '/' + slug
   return (
     <a href={href} aria-current={current ? 'page' : undefined} onClick={event => {
       if (isTauri() || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
@@ -80,7 +82,9 @@ export default function LegalPage({ page, signedIn }: { page: LegalRoute; signed
             {sections.map((section, i) => (
               <section key={section.title}>
                 <h2 id={'legal-' + i} tabIndex={-1}>{section.title}</h2>
-                {section.paragraphs.map(text => <p key={text}>{text}</p>)}
+                {section.paragraphs.map(text => typeof text === 'string' ? <p key={text}>{text}</p> : (
+                  <p key={text.href}>{text.before}<a href={text.href} target="_blank" rel="noopener noreferrer">{text.label}</a>{text.after}</p>
+                ))}
                 {section.contactPrompt && <p>{section.contactPrompt} <a href={'mailto:' + contact}>{contact}</a>.</p>}
               </section>
             ))}

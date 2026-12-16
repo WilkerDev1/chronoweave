@@ -1,3 +1,10 @@
+.cw-consent {
+  color: var(--cw-on-surface-variant);
+  font: 450 .875rem/1.5 var(--cw-font-sans);
+  text-align: center;
+  text-wrap: balance;
+}
+.cw-consent a { color: var(--cw-primary); text-decoration: underline; text-underline-offset: .15em; }
 .cw-legal-links {
   display: flex;
   flex-wrap: wrap;

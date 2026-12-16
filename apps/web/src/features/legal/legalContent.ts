@@ -1,6 +1,9 @@
 export const contact = 'capellancoronadowilker@gmail.com'
 export const updated = '16 de diciembre de 2026'
 
+const googlePolicy = 'https://developers.google.com/terms/api-services-user-data-policy'
+const googlePermissions = 'https://myaccount.google.com/permissions'
+
 export const documents = {
   privacidad: {
     title: 'Política de Privacidad',
@@ -9,7 +12,7 @@ export const documents = {
       {
         title: 'Datos que guardamos',
         paragraphs: [
-          'Usamos tu correo electrónico para identificar tu cuenta. Si inicias sesión con Google, recibimos también tu nombre visible y tu avatar, cuando están disponibles, para mostrarlos en tu perfil.',
+          'Usamos tu correo electrónico para identificar tu cuenta.',
           'Guardamos los registros de tiempo, proyectos, tareas, etiquetas y metas que creas para organizar tu actividad y preparar tus reportes. La bitácora contiene las notas que escribes y los archivos que decides adjuntar, como fotos y audios.',
         ],
       },
@@ -17,7 +20,37 @@ export const documents = {
         title: 'Acceso y uso de los datos',
         paragraphs: [
           'No vendemos ni alquilamos tus datos personales. No los compartimos con anunciantes ni con otros terceros para que los usen con fines propios.',
-          'Si eliges entrar con Google, Supabase Auth gestiona la autenticación mediante OAuth con Google. Usamos los datos de tu perfil de Google solo para identificarte y mostrar tu perfil. El servidor de sincronización de ChronoWeave guarda los datos de tu cuenta para que puedas consultarlos y actualizarlos desde tus dispositivos.',
+          'El servidor de sincronización de ChronoWeave guarda los datos de tu cuenta para que puedas consultarlos y actualizarlos desde tus dispositivos.',
+        ],
+      },
+      {
+        title: 'Datos de usuario de Google y Uso Limitado',
+        paragraphs: [
+          'Si entras con Google, Supabase Auth solicita únicamente tres permisos básicos no sensibles de OAuth (openid, email y profile). Solo usamos estos datos para autenticar tu cuenta y mostrar tu correo electrónico, nombre y avatar en tu perfil.',
+          {
+            before: 'El uso y la transferencia por parte de ChronoWeave de la información recibida de las API de Google se ajustarán a la ',
+            label: 'Google API Services User Data Policy',
+            href: googlePolicy,
+            after: ', incluidos los requisitos de Uso Limitado (Limited Use).',
+          },
+          'Nunca vendemos los datos de Google a terceros ni los usamos para publicidad, elaboración de perfiles o entrenamiento de modelos de inteligencia artificial.',
+          {
+            before: 'Para revocar el acceso, abre los ',
+            label: 'permisos de tu cuenta de Google',
+            href: googlePermissions,
+            after: ', selecciona ChronoWeave y retira el acceso. Esto no elimina tu cuenta de ChronoWeave.',
+          },
+          'Para eliminar tu cuenta y todos sus datos, abre Cuenta y selecciona «Eliminar mi cuenta». También puedes solicitarlo por correo en la sección «Eliminación y contacto».',
+        ],
+      },
+      {
+        title: 'Permisos del dispositivo',
+        paragraphs: [
+          'Notificaciones (POST_NOTIFICATIONS). En Android y Wear OS mostramos el temporizador activo, los avisos de Pomodoro y los recordatorios que configures. El servicio en primer plano (FOREGROUND_SERVICE y FOREGROUND_SERVICE_SPECIAL_USE) mantiene visible el temporizador mientras está en marcha.',
+          'Cámara, archivos y micrófono. En la Bitácora solo accedemos a la cámara (CAMERA en Android) cuando eliges tomar una foto, al archivo que seleccionas al adjuntarlo y al micrófono en la web cuando decides grabar una nota de voz. No solicitamos acceso general a tus archivos, ubicación ni contactos.',
+          'Red y Wear OS. Usamos la conexión y su estado (INTERNET y ACCESS_NETWORK_STATE) para sincronizar temporizadores, catálogo y metas entre dispositivos. El reloj y el teléfono también se comunican mediante Wearable Data Layer.',
+          'Vibración (VIBRATE). Puedes activar la respuesta háptica para confirmar acciones con una vibración breve.',
+          'Puedes retirar en cualquier momento los permisos que gestiona tu sistema o navegador desde sus ajustes. Solo se verán afectadas las funciones correspondientes. Conservarás el acceso a tu cuenta.',
         ],
       },
       {
@@ -57,6 +90,7 @@ export const documents = {
       {
         title: 'Tu cuenta y el uso aceptable',
         paragraphs: [
+          'Si entras con Google, los términos de Google se aplican a la autenticación. Tú decides qué permisos concedes y puedes retirarlos cuando quieras desde tu cuenta de Google, el sistema o el navegador.',
           'Protege tus credenciales y los dispositivos donde dejes la sesión abierta. Si detectas un acceso que no reconoces, cierra las sesiones afectadas y avísanos cuanto antes.',
           'Eres responsable del contenido que subes. Adjunta solo archivos propios o que tengas permiso para usar. Respeta la privacidad de quienes aparezcan en fotos o grabaciones. No intentes acceder a cuentas ajenas, introducir archivos dañinos ni interrumpir el servicio.',
         ],
@@ -65,7 +99,7 @@ export const documents = {
         title: 'Propiedad y exportación',
         paragraphs: [
           'Tus registros, notas y adjuntos siguen siendo tuyos. Nos autorizas a almacenarlos, procesarlos y sincronizarlos únicamente para prestarte el servicio.',
-          'Puedes exportar tus datos libremente. En Cuenta puedes descargar una copia completa en JSON y en Reportes puedes obtener un CSV de la selección que elijas.',
+          'Puedes exportar tus datos libremente. En Cuenta puedes descargar una copia completa en JSON y en Reportes puedes obtener un CSV de la selección que elijas. También puedes eliminar tu cuenta y todos sus datos desde Cuenta en cualquier momento.',
         ],
       },
       {
@@ -96,7 +130,7 @@ export const englishDocuments: typeof documents = {
       {
         title: 'Data we store',
         paragraphs: [
-          'We use your email address to identify your account. If you sign in with Google, we also receive your display name and avatar, when available, to show in your profile.',
+          'We use your email address to identify your account.',
           'We store the time entries, projects, tasks, tags and goals you create to organize your activities and generate reports. Your journal contains the notes you write and files you choose to attach, such as photos and audio recordings.',
         ],
       },
@@ -104,7 +138,37 @@ export const englishDocuments: typeof documents = {
         title: 'Access to and use of data',
         paragraphs: [
           'We do not sell or rent your personal data. We do not share it with advertisers or other third parties for their own purposes.',
-          'If you sign in with Google, Supabase Auth handles authentication through Google OAuth. We use Google profile data only to identify you and display your profile. The ChronoWeave sync server stores your account data so you can view and update it across your devices.',
+          'The ChronoWeave sync server stores your account data so you can view and update it across your devices.',
+        ],
+      },
+      {
+        title: 'Google user data and Limited Use',
+        paragraphs: [
+          'When you sign in with Google, Supabase Auth requests only three basic, non-sensitive OAuth scopes (openid, email and profile). We use this data only to authenticate your account and display your email address, name and avatar in your profile.',
+          {
+            before: "ChronoWeave's use and transfer of information received from Google APIs will adhere to the ",
+            label: 'Google API Services User Data Policy',
+            href: googlePolicy,
+            after: ', including the Limited Use requirements.',
+          },
+          'We never sell Google data to third parties or use it for advertising, profiling or training AI models.',
+          {
+            before: 'To revoke access, open your ',
+            label: 'Google Account permissions',
+            href: googlePermissions,
+            after: ', select ChronoWeave and remove access. This does not delete your ChronoWeave account.',
+          },
+          'To delete your account and all its data, open Account and select “Delete my account”. You can also email us at the address under “Deletion and contact”.',
+        ],
+      },
+      {
+        title: 'Device permissions',
+        paragraphs: [
+          'Notifications (POST_NOTIFICATIONS). On Android and Wear OS, notifications show the active timer, Pomodoro alerts and reminders you set. The foreground service (FOREGROUND_SERVICE and FOREGROUND_SERVICE_SPECIAL_USE) keeps the timer visible while it runs.',
+          'Camera, files and microphone. In the Journal, we access the camera (CAMERA on Android) only when you choose to take a photo, a file only when you select it to attach, and the microphone on the web only when you choose to record a voice note. We do not request general file access, location or contacts.',
+          'Network and Wear OS. We use network access and connection status (INTERNET and ACCESS_NETWORK_STATE) to sync timers, your catalog and goals across devices. Your watch and phone also communicate through the Wearable Data Layer.',
+          'Vibration (VIBRATE). You can turn on optional haptic feedback to confirm actions with a short vibration.',
+          'You can revoke permissions managed by your system or browser at any time in its settings. Only the features that need those permissions will be affected. You will keep access to your account.',
         ],
       },
       {
@@ -144,6 +208,7 @@ export const englishDocuments: typeof documents = {
       {
         title: 'Your account and acceptable use',
         paragraphs: [
+          'If you sign in with Google, Google’s terms apply to authentication. You decide which permissions to grant and can revoke them at any time in your Google Account, system or browser settings.',
           'Protect your credentials and any devices where you stay signed in. If you notice unfamiliar access, end the affected sessions and let us know as soon as possible.',
           'You are responsible for the content you upload. Attach only files you own or have permission to use. Respect the privacy of people in photos or recordings. Do not attempt to access other accounts, upload harmful files or disrupt the service.',
         ],
@@ -152,7 +217,7 @@ export const englishDocuments: typeof documents = {
         title: 'Ownership and export',
         paragraphs: [
           'Your entries, notes and attachments remain yours. You authorize us to store, process and sync them solely to provide the service.',
-          'You can export your data freely. Download a full JSON backup from Account or export a CSV of your selection from Reports.',
+          'You can export your data freely. Download a full JSON backup from Account or export a CSV of your selection from Reports. You can also delete your account and all its data from Account at any time.',
         ],
       },
       {

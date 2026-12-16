@@ -1,3 +1,4 @@
+import { usePublicLang } from '../../lib/publicLang'
 import { LegalLink } from '../legal/LegalPage'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { api, auth, errorMessage, isApiError, isNativeAndroid, isNativeDesktop, isTauri, isNetworkError, isUnexpectedResponse, openExternalUrl, serverBase, startDesktopOAuthLoopback, webAppUrl } from '../../lib/api'
@@ -202,6 +203,7 @@ async function supabaseLogin(cfg: SupabaseAuthConfig, email: string, password: s
 }
 
 export function AuthScreen({ callback = IDLE, onCallbackDone }: { callback?: SupabaseCallbackView; onCallbackDone?: () => void } = {}) {
+  const lang = usePublicLang()
   const native = isTauri()
   const [hash, setHash] = useState(() => location.hash)
   const landing = !native && callback.status === 'idle' && (hash === '#/' || !hash.startsWith('#/'))
@@ -725,9 +727,12 @@ export function AuthScreen({ callback = IDLE, onCallbackDone }: { callback?: Sup
               )}
             </>
           )}
-          <footer className="cw-legal-links">
-            <LegalLink page="privacidad">Política de Privacidad</LegalLink>
-            <LegalLink page="terminos">Términos de Uso</LegalLink>
+          <footer className="cw-consent" lang={lang}>
+            {lang === 'es' ? (
+              <>Al continuar, aceptas los <LegalLink page="terminos">Términos de uso</LegalLink> y la <LegalLink page="privacidad">Política de privacidad</LegalLink>.</>
+            ) : (
+              <>By continuing, you agree to the <LegalLink page="terminos">Terms of Service</LegalLink> and <LegalLink page="privacidad">Privacy Policy</LegalLink>.</>
+            )}
           </footer>
         </section>
 
