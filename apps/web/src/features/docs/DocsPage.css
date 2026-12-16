@@ -161,3 +161,10 @@
   }
   .dc-gallery figure:only-child figcaption { margin-top: 0; }
 }
+
+@media (max-width: 500px) {
+  .dc-header .dc-brand b { display: none; }
+}
+@media (max-width: 365px) {
+  .dc-header a[aria-current], .dc-header a[href="/privacidad"], .dc-header a[href="#/privacidad"] { display: none; }
+}

@@ -1,19 +1,22 @@
+import { usePublicText } from '../../lib/publicLang'
 import { useRef, useState, type PointerEvent } from 'react'
 import { Icon } from '../../components/Icon'
 
-const week = [
-  ['Lunes', 9, 2, 'Planificación', 'Definí las prioridades de la semana.'],
-  ['Martes', 11, 1, 'Lectura', 'Anoté las ideas principales.'],
-  ['Miércoles', 10, 3, 'Redacción', 'Terminé el primer borrador.'],
-  ['Jueves', 9, 1, 'Revisión', 'Corregí los datos del informe.'],
-  ['Viernes', 12, 2, 'Documentación', 'Añadí las fuentes consultadas.'],
-  ['Sábado', 11, 2, 'Presentación', 'Preparé las diapositivas.'],
-  ['Domingo', 10, 1, 'Repaso', 'Ensayé la presentación.'],
+const weekFor = (t: ReturnType<typeof usePublicText>) => [
+  [t('Lunes', 'Monday'), 9, 2, t('Planificación', 'Planning'), t('Definí las prioridades de la semana.', 'Set priorities for the week.')],
+  [t('Martes', 'Tuesday'), 11, 1, t('Lectura', 'Reading'), t('Anoté las ideas principales.', 'Summarized the main ideas.')],
+  [t('Miércoles', 'Wednesday'), 10, 3, t('Redacción', 'Writing'), t('Terminé el primer borrador.', 'Completed the first draft.')],
+  [t('Jueves', 'Thursday'), 9, 1, t('Revisión', 'Review'), t('Corregí los datos del informe.', 'Corrected the figures in the report.')],
+  [t('Viernes', 'Friday'), 12, 2, t('Documentación', 'Documentation'), t('Añadí las fuentes consultadas.', 'Added references.')],
+  [t('Sábado', 'Saturday'), 11, 2, t('Presentación', 'Presentation'), t('Preparé las diapositivas.', 'Prepared the slides.')],
+  [t('Domingo', 'Sunday'), 10, 1, t('Repaso', 'Rehearsal'), t('Ensayé la presentación.', 'Rehearsed the presentation.')],
 ] as const
 const hour = (h: number) => String(h).padStart(2, '0') + ':00'
 
 /** One illustrative week drives the planner, goal, journal and report together. */
 export function Showcase() {
+  const t = usePublicText()
+  const week = weekFor(t)
   const [day, setDay] = useState(2)
   const [name, start, hours, task, note] = week[day]
   const [matrix, setMatrix] = useState(false)
@@ -23,12 +26,12 @@ export function Showcase() {
   return (
     <section className="lp-section lp-show" id="funciones">
       <div className="wrap lp-wrap">
-        <h2>De la agenda a la bitácora</h2>
-        <p>Elige un día para ver cuánto tiempo llevó cada tarea de la semana.</p>
+        <h2>{t('De la agenda a la bitácora', 'From planner to journal')}</h2>
+        <p>{t('Elige un día para ver cuánto tiempo llevó cada tarea de la semana.', 'Choose a day to see how long each task took this week.')}</p>
         <div className="lp-grid" data-visual="">
           <article className="lp-planner">
-            <h3>Agenda y metas</h3>
-            <div className="lp-days" role="group" aria-label="Día de la semana">
+            <h3>{t('Agenda y metas', 'Planner and goals')}</h3>
+            <div className="lp-days" role="group" aria-label={t('Día de la semana', 'Day of the week')}>
               {week.map(([label, begin, duration], i) => (
                 <button key={label} aria-pressed={i === day} onClick={() => setDay(i)}>
                   {label.slice(0, 3)}<span className="sr-only">{label.slice(3)}, {duration} h</span>
@@ -42,12 +45,12 @@ export function Showcase() {
                 <circle cx="30" cy="30" r="24" />
                 <circle cx="30" cy="30" r="24" pathLength="12" strokeDasharray={`${total} 12`} transform="rotate(-90 30 30)" />
               </svg>
-              <div><strong>{total} de 12 h</strong><div>Meta semanal</div></div>
+              <div><strong>{total} {t('de', 'of')} 12 h</strong><div>{t('Meta semanal', 'Weekly goal')}</div></div>
             </div>
           </article>
           <article className="lp-journal">
-            <h3>El hilo del día</h3>
-            <p>Guarda fotos, audios y notas junto a cada actividad.</p>
+            <h3>{t('El hilo del día', 'The thread of your day')}</h3>
+            <p>{t('Guarda fotos, audios y notas junto a cada actividad.', 'Keep photos, audio and notes with each activity.')}</p>
             <div className="lp-thread" aria-hidden="true">
               {Array.from({ length: 96 }, (_, i) => (
                 <i key={i} data-active={i >= start * 4 && i < (start + hours) * 4} />
@@ -61,20 +64,20 @@ export function Showcase() {
             <p>{note}</p>
           </article>
           <article className="lp-focus">
-            <h3>Pomodoro a pantalla completa</h3>
-            <p>Elige un ritmo de 25/5, 50/10 o 45/15. Prueba aquí 25 minutos de enfoque y 5 de descanso.</p>
+            <h3>{t('Pomodoro a pantalla completa', 'Full-screen Pomodoro')}</h3>
+            <p>{t('Elige un ritmo de 25/5, 50/10 o 45/15. Prueba aquí 25 minutos de enfoque y 5 de descanso.', 'Choose 25/5, 50/10 or 45/15. Try 25 minutes of focus and a 5-minute break here.')}</p>
             <a href="#lp-mode">
-              Probar el reloj <Icon name="arrow_upward" size={20} />
+              {t('Probar el reloj', 'Try the timer')} <Icon name="arrow_upward" size={20} />
             </a>
           </article>
           <article className="lp-report">
-            <h3>Reportes</h3>
-            <p>Clasifica en dos toques y busca tus horas de concentración.</p>
+            <h3>{t('Reportes', 'Reports')}</h3>
+            <p>{t('Clasifica en dos toques y busca tus horas de concentración.', 'Categorize in two taps and find your most focused hours.')}</p>
             <button aria-pressed={matrix} onClick={() => setMatrix(!matrix)}>
-              {matrix ? 'Ver resumen' : 'Ver matriz semanal'}<Icon name="swap_horiz" size={20} />
+              {matrix ? t('Ver resumen', 'Show summary') : t('Ver matriz semanal', 'Show weekly matrix')}<Icon name="swap_horiz" size={20} />
             </button>
             {matrix ? (
-              <div className="lp-matrix" role="img" aria-label="Matriz semanal por hora. Los bloques de trabajo se concentran entre las 9 y las 14.">
+              <div className="lp-matrix" role="img" aria-label={t('Matriz semanal por hora. Los bloques de trabajo se concentran entre las 9 y las 14.', 'Weekly matrix by hour. Work sessions cluster between 9 am and 2 pm.')}>
                 {week.map(([label, begin, duration]) => (
                   <div key={label}>
                     {Array.from({ length: 24 }, (_, i) => <i key={i} data-active={i >= begin && i < begin + duration} />)}
@@ -83,7 +86,7 @@ export function Showcase() {
               </div>
             ) : (
               <div className="lp-summary">
-                <span>Semana<strong>12 h</strong></span>
+                <span>{t('Semana', 'Week')}<strong>12 h</strong></span>
                 <span>{name}<strong>{hours} h</strong></span>
               </div>
             )}
@@ -95,6 +98,7 @@ export function Showcase() {
 }
 
 export function Watch() {
+  const t = usePublicText()
   const [minutes, setMinutes] = useState(10)
   const [marked, setMarked] = useState(false)
   const shift = (amount: number) => setMinutes(m => Math.max(0, Math.min(60, m + amount)))
@@ -128,15 +132,15 @@ export function Watch() {
           />
         </svg>
         <Icon name="avg_pace" filled size={28} />
-        <span>Empecé hace…</span>
+        <span>{t('Empecé hace…', 'Started … ago')}</span>
         <div className="lp-adjust">
-          <button onClick={() => shift(-5)} disabled={!minutes} aria-label="Restar cinco minutos"><Icon name="remove" /></button>
+          <button onClick={() => shift(-5)} disabled={!minutes} aria-label={t('Restar cinco minutos', 'Subtract five minutes')}><Icon name="remove" /></button>
           <strong className="cw-timer" aria-live="polite">{minutes} min</strong>
-          <button onClick={() => shift(5)} disabled={minutes === 60} aria-label="Sumar cinco minutos"><Icon name="add" /></button>
+          <button onClick={() => shift(5)} disabled={minutes === 60} aria-label={t('Sumar cinco minutos', 'Add five minutes')}><Icon name="add" /></button>
         </div>
         <button className="lp-bookmark" aria-pressed={marked} onClick={() => setMarked(!marked)}>
           <Icon name={marked ? 'bookmark_added' : 'bookmark'} size={18} filled={marked} />
-          {marked ? 'Momento marcado' : 'Marca este momento'}
+          {marked ? t('Momento marcado', 'Moment marked') : t('Marca este momento', 'Mark this moment')}
         </button>
       </div>
     </div>

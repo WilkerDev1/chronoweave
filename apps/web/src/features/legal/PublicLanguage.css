@@ -1,0 +1,24 @@
+header button.cw-lang[data-lang] {
+  display: inline-flex;
+  flex: none;
+  justify-content: center;
+  align-items: center;
+  gap: 4px;
+  width: auto;
+  height: 44px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 10px;
+  color: var(--cw-on-surface-variant);
+  background: transparent;
+  font: 500 13px var(--cw-font-sans);
+  cursor: pointer;
+}
+header button.cw-lang:hover { background: var(--cw-surface-container); }
+header button.cw-lang:focus-visible { outline: 2px solid var(--cw-primary); outline-offset: 2px; }
+.cw-lang[data-lang="es"] span:first-child, .cw-lang[data-lang="en"] span:last-child {
+  color: var(--cw-primary);
+  font-weight: 800;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}

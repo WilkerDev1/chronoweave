@@ -23,6 +23,18 @@ type Guide = {
 
 const repo = 'https://github.com/WilkerDev1/chronoweave'
 
+const platforms: Section = {
+  id: 'plataformas', title: 'Elige tu plataforma',
+  text: 'En la web necesitas conexión y una cuenta. En Android y Linux puedes empezar con datos locales y sin iniciar sesión.',
+  rows: [
+    ['Web', 'Abre la app en un navegador actualizado. Usa Google o correo según las opciones de tu servidor.'],
+    ['Android', 'Instala el APK arm64 en un teléfono de 64 bits con Android 7 o posterior. Permite las notificaciones para controlar el reloj.'],
+    ['Wear OS', 'Instala el APK del reloj en un dispositivo Wear OS con API 30 o superior. Vincúlalo desde Android.'],
+    ['Linux', 'Descarga el paquete de escritorio .deb para tu arquitectura y ábrelo con el instalador de paquetes de Debian o Ubuntu.'],
+  ],
+  link: ['Ver descargas en GitHub', repo + '/releases/latest'],
+}
+
 export const guides: Guide[] = [
   {
     id: 'inicio', group: 'Primeros pasos', icon: 'explore', label: 'Introducción',
@@ -38,17 +50,7 @@ export const guides: Guide[] = [
         ],
         tip: '¿Solo quieres probar el reloj? El Pomodoro de la portada arranca solo y no guarda nada en tu cuenta.',
       },
-      {
-        id: 'plataformas', title: 'Elige tu plataforma',
-        text: 'En la web necesitas conexión y una cuenta. En Android y Linux puedes empezar con datos locales y sin iniciar sesión.',
-        rows: [
-          ['Web', 'Abre la app en un navegador actualizado. Usa Google o correo según las opciones de tu servidor.'],
-          ['Android', 'Instala el APK arm64 en un teléfono de 64 bits con Android 7 o posterior. Permite las notificaciones para controlar el reloj.'],
-          ['Wear OS', 'Instala el APK del reloj en un dispositivo Wear OS con API 30 o superior. Vincúlalo desde Android.'],
-          ['Linux', 'Descarga el paquete de escritorio .deb para tu arquitectura y ábrelo con el instalador de paquetes de Debian o Ubuntu.'],
-        ],
-        link: ['Ver descargas en GitHub', repo + '/releases/latest'],
-      },
+      platforms,
       {
         id: 'siguiente', title: 'Organiza la semana',
         text: 'En Agenda, reserva un bloque para tu próxima sesión de lectura. En Metas, fija dos horas semanales para el proyecto. Cuando termines una sesión, compara el tiempo registrado con lo que habías previsto.',
@@ -350,4 +352,354 @@ export const guides: Guide[] = [
       },
     ],
   },
+  {
+    id: 'descargas', group: 'Referencia', icon: 'download', label: 'Descargas',
+    title: 'Descarga ChronoWeave',
+    intro: 'Usa la web o elige el instalador para tu dispositivo.',
+    sections: [{
+      ...platforms,
+      id: 'instalar',
+    }],
+  },
 ]
+
+const englishPlatforms: Section = {
+  id: 'plataformas', title: 'Choose your platform',
+  text: 'The web app requires a connection and an account. On Android and Linux you can start locally without signing in.',
+  rows: [
+    ['Web', 'Open the app in an up-to-date browser. Sign in with Google or email, depending on your server settings.'],
+    ['Android', 'Install the arm64 APK on a 64-bit phone running Android 7 or later. Allow notifications to control the timer.'],
+    ['Wear OS', 'Install the watch APK on a Wear OS device running API level 30 or higher. Pair it from Android.'],
+    ['Linux', 'Download the desktop .deb for your architecture and open it with the Debian or Ubuntu package installer.'],
+  ],
+  link: ['View downloads on GitHub', repo + '/releases/latest'],
+}
+
+export const englishGuides: Guide[] = [
+  {
+    id: 'inicio', group: 'Getting started', icon: 'explore', label: 'Introduction',
+    title: 'Get started with ChronoWeave',
+    intro: 'Track your first activity, find it in the journal and see how it counts toward your goals.',
+    sections: [
+      {
+        id: 'registro', title: 'Your first entry',
+        steps: [
+          'Open Timers and select Start. On mobile, tap Play in the bottom bar. Tracking starts immediately.',
+          'Give the activity a name such as “Reading”. Assign a project now or when you review your day.',
+          'Select Stop. Open the journal and find today’s entry to add a note or photo.',
+        ],
+        tip: 'Just trying the timer? The Pomodoro on the home page starts automatically and saves nothing to your account.',
+      },
+      englishPlatforms,
+      {
+        id: 'siguiente', title: 'Plan your week',
+        text: 'Reserve a reading session in the planner. In Goals, set a weekly target of two hours for the project. After each session, compare your tracked time with your plan.',
+        link: ['Learn how to create a goal', '#/docs/metas'],
+      },
+    ],
+  },
+  {
+    id: 'timers', group: 'Time tracking', icon: 'timer', label: 'Timers and Pomodoro',
+    title: 'Timers and Pomodoro',
+    intro: 'Track time spent on an activity or set aside a focus session followed by a break.',
+    sections: [
+      {
+        id: 'libre', title: 'Start tracking with one tap',
+        text: 'In Timers, select Start without entering a description. You can name the activity later. Save frequent activities in the quick start list to launch them from their cards.',
+        tip: 'Pause if you plan to return to the same task. Stop the timer to close the entry and start another.',
+      },
+      {
+        id: 'simultaneos', title: 'Run multiple timers',
+        text: 'With simultaneous timers enabled, start another activity while the first runs. For example, track both a train ride and the time you spend reading on board. Each timer has its own pause and stop controls.',
+        note: 'Entries can overlap. Keep this in mind when adding up time across activities.',
+      },
+      {
+        id: 'pomodoro', title: 'Set the Pomodoro dial',
+        text: 'Open Timers → Pomodoro. Before starting, tap the duration on the wavy dial. The first number gives the focus time in minutes and the second gives the break length.',
+        rows: [['25/5', 'A short session to get started.'], ['50/10', 'A longer session with a short break.'], ['45/15', 'A quarter of an hour between sessions.']],
+        steps: ['Choose an activity and select Start focus.', 'Use full screen to keep the dial in view. When the session ends, take a break or skip it.'],
+      },
+      {
+        id: 'android', title: 'Android notification',
+        text: 'While a timer is running, open your notifications. Use the persistent notification to pause, resume or stop without reopening the app. If it is missing, check the Android notification permission for ChronoWeave.',
+      },
+    ],
+  },
+  {
+    id: 'agenda', group: 'Time tracking', icon: 'calendar_month', label: 'Planner and journal',
+    title: 'Planner, journal and attachments',
+    intro: 'Plan ahead and keep a record of your work alongside each entry.',
+    sections: [
+      {
+        id: 'semana', title: 'Week and Split views',
+        text: 'Open Planner → Week to see all seven days. Switch to Split to compare two lanes per day. Dashed blocks show plans and solid blocks show tracked time.',
+        tip: 'If you planned a session from 9 to 10 and started at 9:15, keep the plan and record the actual time in the other lane.',
+      },
+      {
+        id: 'huecos', title: 'Select a time slot',
+        steps: ['Find an opening in your day. Drag across the grid or press and hold on a touchscreen to select an interval.', 'Adjust the start and end times, choose whether to plan or log the activity, then save.'],
+      },
+      {
+        id: 'hilo', title: 'The thread of your day',
+        text: 'Explore all 24 hours in the journal. Find a session and open its entry to review the name, project and notes. Watch markers help you recall when important moments happened.',
+      },
+      {
+        id: 'notas', title: 'Markdown notes',
+        text: 'Open an entry, edit its notes and save. Copy this example to separate a decision from the next step.',
+        example: '**Weekly report**\n\n- Selected the data for the summary.\n- Next step: check the figures.',
+      },
+      {
+        id: 'evidencias', title: 'Photos, audio and PDFs',
+        text: 'In the entry’s attachments, select a photo, recording or PDF. To review several files together, open Reports, narrow the date range and look for Evidence.',
+      },
+    ],
+  },
+  {
+    id: 'metas', group: 'Insights', icon: 'insights', label: 'Goals and reports',
+    title: 'Goals and reports',
+    intro: 'Set a target in hours and see how your time adds up over the week.',
+    sections: [
+      {
+        id: 'crear', title: 'Create a goal',
+        steps: ['In Goals, select Create goal and enter a name.', 'Choose a project to count only its hours or a tag to combine activities across projects. For example, use “Reading” to include all your reading sessions.', 'Set a daily, weekly or monthly target and enter a duration. Save and check the dial to see how much time remains.'],
+      },
+      {
+        id: 'enfoque', title: 'Finish with a focus session',
+        text: 'When you have 5 to 90 minutes left on an active daily or weekly goal, select “Finish with … min of focus”. Review the suggested Pomodoro session and select Start focus.',
+        note: 'If a Pomodoro is running or paused, finish it before setting up another.',
+      },
+      {
+        id: 'vistas', title: 'Three views of the same period',
+        rows: [['Summary', 'Review your tracked time. Filter by project to isolate an activity.'], ['Details', 'Review individual entries and edit available fields directly in the table.'], ['Weekly matrix', 'Compare all 24 hours across seven days. Find your busiest times before planning your next session.']],
+      },
+      {
+        id: 'clasificar', title: 'Categorize in two taps',
+        text: 'If Summary shows time without a project, select Categorize and choose the suggested project for the group. Check which entries share the description before applying the change.',
+      },
+      {
+        id: 'csv', title: 'Export a CSV',
+        text: 'Check the dates and filters in Reports. Export a CSV to open in a spreadsheet. To transfer your catalog and settings, use a JSON backup.',
+        link: ['View backup instructions', '#/docs/privacidad/copias'],
+      },
+    ],
+  },
+  {
+    id: 'wear', group: 'Devices', icon: 'watch', label: 'Wear OS',
+    title: 'ChronoWeave on Wear OS',
+    intro: 'Swipe left or right on your Wear OS watch to move between the chronograph, Pomodoro and the thread of your day.',
+    sections: [
+      {
+        id: 'esferas', title: 'The three watch screens',
+        text: 'Turn the bezel or crown to browse options on each screen. You can also swipe vertically. The screenshots show the English interface.',
+        gallery: [
+          {
+            file: '01-p0-chrono.png', alt: 'Chronograph at 6:08:26 with adjust, pause and marker controls below the time.',
+            title: '0 · Live chronograph', caption: 'Tap the time to open Details. Press and hold to mark a moment without interrupting the activity.',
+          },
+          {
+            file: '02-p1-pomodoro.png', alt: 'First of four sessions with 25 minutes of focus and a 5-minute break.',
+            title: '1 · Pomodoro dial', caption: 'Tap the activity to cycle through “No filter” and your favorites. Tap Start to begin.',
+          },
+          {
+            file: '03-p2-hilo.png', alt: '24-hour arc showing 6 h 8 min of work and one marker.',
+            title: '2 · The thread of your day', caption: 'Check the total time worked in the center and find sessions and markers on the 24-hour arc.',
+          },
+        ],
+        link: ['Jump to gestures and shortcuts', '#/docs/wear/atajos-reloj'],
+      },
+      {
+        id: 'bisel', title: 'Chronograph and start time',
+        text: 'Turn the bezel or crown to browse Quick start → active timers → + New → More. Scrolling through these options never starts or stops an activity.',
+        gallery: [
+          {
+            file: '01b-deck-next.png', alt: 'Quick start with a play button below Free time.',
+            title: 'Quick start', caption: 'Tap ▶ once to start Free time. On the chronograph, use the button at 6 o’clock to pause or resume and the one at 4 to add a marker.',
+          },
+          {
+            file: '04-detail.png', alt: 'Details showing duration and controls to pause, mark and stop.',
+            title: 'Timer details', caption: 'Tap the time on the chronograph to pause, select “Mark this moment” or stop the timer from Details.',
+          },
+          {
+            file: '04b-adjust.png', alt: 'Start adjustment at zero minutes with one-minute steps, minus and plus buttons and Cancel.',
+            title: 'Started … ago', caption: 'Tap ↺ at 8 o’clock on the chronograph. Choose ±1 or ±5 minute steps and tap − or +. Confirm saves one adjustment. Cancel or Back discards changes.',
+          },
+        ],
+      },
+      {
+        id: 'enfoque', title: 'Pomodoro and breaks',
+        gallery: [
+          {
+            file: '02b-pomodoro-preset.png', alt: 'Pomodoro set for 45 minutes of focus and a 15-minute break.',
+            title: 'Session length', caption: 'While idle, tap the countdown or turn the bezel or crown to choose 25, 45 or 50 minutes. During a cycle, pause, stop or skip the break.',
+          },
+        ],
+        tip: 'From the second session onward, tap “Ready · 2/4” and confirm to restart the cycle at the first session.',
+      },
+      {
+        id: 'hilo', title: 'Explore the thread of your day',
+        text: 'Tap the center to change modes. In either mode, tap Now to return to the present.',
+        gallery: [
+          {
+            file: '03b-hilo-evento.png', alt: 'Interval from 17:19 to 17:20 with Now at the bottom.',
+            title: 'Event mode', caption: 'Turn the bezel or crown to move between intervals and markers.',
+          },
+          {
+            file: '03c-hilo-minuto.png', alt: 'Cursor at 17:19 with ±1 min above the time.',
+            title: 'Minute by minute', caption: 'Move forward or back one minute at a time to inspect a specific moment.',
+          },
+        ],
+      },
+      {
+        id: 'clasificar', title: 'Categorize from your wrist',
+        text: 'In Details, tap the title or turn the bezel or crown to open Categorize. Browse Project → Tags → Title → Note and tap Open on the field you want to edit.',
+        gallery: [
+          {
+            file: '05-classify-project.png', alt: 'Project picker showing an unassigned project and the Open button.',
+            title: 'Project and tags', caption: 'Choose a project for the activity. Move to Tags to identify the type of work.',
+          },
+          {
+            file: '05c-classify-title.png', alt: 'Title option showing the current timer name.',
+            title: 'Title and note', caption: 'Rename the activity under Title or open Note to add a line to the journal.',
+          },
+          {
+            file: '06-text-entry.png', alt: 'Note entry showing Dictate and part of the Type option.',
+            title: 'Dictation and keyboard', caption: 'Choose Dictate to use your voice or scroll to Type to use the watch keyboard.',
+          },
+        ],
+      },
+      {
+        id: 'nuevo', title: '+ New and Favorites',
+        gallery: [
+          {
+            file: '09-new-picker.png', alt: 'Activity picker with Free time and By project at the top.',
+            title: '+ New picker', caption: 'Choose Free time, By project, By tag or Favorites depending on how you want to track the activity.',
+          },
+          {
+            file: '09e-favorites-dial.png', alt: 'Dial showing the first of four favorites and an open-ended session.',
+            title: 'Favorites dial', caption: 'Turn the bezel or crown until the favorite appears in the center. Leave Free selected to start without a time limit.',
+          },
+          {
+            file: '09g-favorites-block.png', alt: 'Favorite with a 15-minute session above Start.',
+            title: 'Focus session', caption: 'Tap “Block · Free” to cycle through Free, 15, 25, 45, 60 and 90 minutes. Tap Start when you reach the length you want.',
+          },
+        ],
+      },
+      {
+        id: 'mas', title: 'More, Goals and Settings',
+        gallery: [
+          {
+            file: '08-more.png', alt: 'More menu showing Goals, Settings and paired status.',
+            title: 'More', caption: 'Open More at the end of the chronograph list. Check the pairing status below Settings.',
+          },
+          {
+            file: '07-goals.png', alt: 'Goals screen with no synced goals and a Start button.',
+            title: 'Goals', caption: 'Once your goals sync, check the rings for progress. Tap Start to begin directly from this screen.',
+          },
+        ],
+        tip: 'Turn on Private mode in Settings to hide activity names.',
+      },
+      {
+        id: 'vincular', title: 'Pair your Wear OS watch',
+        steps: [
+          'Connect your watch to your phone via Bluetooth and open ChronoWeave on both devices.',
+          'Sign in on Android. Automatic pairing sends the configuration to the nearby watch.',
+          'If the watch is still unpaired, open Pair watch and finish on your wrist. You can also enter the six-digit code from the web app on the watch. Generate another if it expires.',
+        ],
+      },
+      {
+        id: 'offline', title: 'Sync and offline use',
+        text: 'The watch can sync directly over Wi-Fi or LTE, or through your phone over Bluetooth. Offline actions stay queued. Once connected, check the queue in Settings and tap Sync if needed.',
+      },
+      {
+        id: 'tarjeta', title: 'Watch face shortcuts',
+        text: 'Add ChronoWeave to your Wear OS tiles. To see the status on a compatible watch face, edit a complication and select ChronoWeave.',
+      },
+      {
+        id: 'atajos-reloj', title: 'Gestures and shortcuts',
+        text: 'There are no double-tap gestures. Swiping vertically works like turning the bezel or crown, with about 30 dp of movement per step.',
+        rows: [
+          ['Swipe horizontally', 'Switch between the chronograph, Pomodoro and the thread of your day.'],
+          ['Turn the bezel or crown · Swipe vertically', 'Browse stops, options or moments depending on the screen.'],
+          ['Tap the time', 'Open timer details.'],
+          ['Press and hold the time', 'Mark this moment.'],
+          ['↺ · 8 o’clock', 'Adjust the start in steps of ±1 or ±5 minutes.'],
+          ['Pause or ▶ · 6 o’clock', 'Pause or resume the timer.'],
+          ['Marker · 4 o’clock', 'Save a marker without stopping the activity.'],
+          ['Pomodoro countdown', 'While idle, tap or turn to choose 25, 45 or 50 minutes.'],
+          ['Pomodoro activity', 'Cycle through “No filter” and your favorites.'],
+          ['Ready · 2/4', 'From the second session onward, confirm to restart the cycle.'],
+          ['Center of the thread', 'Switch between events and ±1 minute steps.'],
+          ['Now', 'Return to the present on the thread.'],
+          ['Categorize', 'In Details, tap the title or turn to access Project, Tags, Title and Note.'],
+          ['Block · Free', 'In Favorites, choose Free or a session of 15, 25, 45, 60 or 90 minutes.'],
+          ['Tile', 'Tap the center for Details or the lower control to start, pause or resume. When idle, choose Free time or your first favorite.'],
+          ['Complications', 'Depending on the complication, tap to open Details, check Goals or start Free time with Start.'],
+          ['Ongoing activity', 'Tap the ongoing notification to return to the chronograph.'],
+        ],
+      },
+    ],
+  },
+  {
+    id: 'atajos', group: 'Reference', icon: 'keyboard', label: 'Shortcuts and commands',
+    title: 'Keyboard shortcuts and commands',
+    intro: 'Open the palette from any section of the app. If it does not respond, check keyboard shortcuts in Settings and close any open dialogs.',
+    sections: [
+      {
+        id: 'paleta', title: 'Command palette',
+        rows: [['Ctrl+K', 'Ctrl+K opens or closes the palette. On macOS use ⌘ K. Here it opens guide search.'], ['↑ / ↓', 'Browse results.'], ['Ctrl+Home / Ctrl+End', 'Jump to the first or last result in the app.'], ['Enter', 'Run the selected action.'], ['Esc', 'Close the palette.']],
+      },
+      {
+        id: 'comandos', title: 'Navigation and Pomodoro',
+        text: 'Press Ctrl+K, type a command name and press Enter.',
+        rows: [['Planner', 'Open the calendar. You can also search for Journal, Goals or Reports.'], ['Start timer', 'Set up an activity in the start bar.'], ['Pomodoro', 'Open the dial to choose a duration.'], ['Start Pomodoro', 'Activate the main dial control when available.'], ['Change theme', 'Switch to the next appearance mode.']],
+      },
+      {
+        id: 'agenda', title: 'In the planner',
+        rows: [['← / →', 'Change the day or view while the selector has focus.'], ['Home / End', 'Move to the first or last item in the selector.'], ['Enter', 'Open the selected block.'], ['Esc', 'Cancel editing in the grid.']],
+      },
+    ],
+  },
+  {
+    id: 'privacidad', group: 'Reference', icon: 'shield', label: 'Privacy and sync',
+    title: 'Privacy and sync',
+    intro: 'Choose where to store your entries, make a portable backup or run your own sync server.',
+    sections: [
+      {
+        id: 'cuenta', title: 'Account and local mode',
+        text: 'Sign in with Google or email on each device you want to sync with the same account. Review connected devices in My account. ChronoWeave uses no ad tracking.',
+        tip: 'On Android and Linux, local mode stores data on that device. If you work offline with an account, wait for pending changes to sync before signing out.',
+      },
+      {
+        id: 'copias', title: 'JSON backups',
+        text: 'Open Settings → Backup → Export. Store the JSON file somewhere private. To recover it, select Restore and choose the file. Back up your current data before restoring.',
+        note: 'The portable backup in Settings includes your catalog, entries, goals and preferences. Save attachments separately. Credentials are excluded.',
+      },
+      {
+        id: 'servidor', title: 'Self-host locally',
+        text: 'With Node.js, npm and Rust installed, build the web app and run tracker-server from the repository root. Open http://127.0.0.1:4311 on the same computer.',
+        example: 'npm --prefix apps/web ci &&\nnpm --prefix apps/web run build\ncargo build -p tracker-server\nCHRONOWEAVE_BIND=127.0.0.1:4311 \\\nCHRONOWEAVE_DATA_DIR=./data \\\nCHRONOWEAVE_WEB_DIR=apps/web/dist target/debug/tracker-server',
+        link: ['Source code on GitHub', repo],
+      },
+      {
+        id: 'variables', title: 'Environment variables',
+        rows: [['CHRONOWEAVE_BIND', 'Listening address and port.'], ['CHRONOWEAVE_DATA_DIR', 'Persistent directory for the SQLite database.'], ['CHRONOWEAVE_WEB_DIR', 'Directory containing the built client.'], ['CHRONOWEAVE_PUBLIC_URL', 'Public origin of the service.'], ['CHRONOWEAVE_JWT_SECRET', 'Signing key of at least 32 characters. If omitted, the server generates a local key.']],
+      },
+      {
+        id: 'api', title: 'tracker-server API',
+        text: 'Explore the main endpoints under /api/v1. To check local availability, the first example requests sign-in providers without sending credentials.',
+        example: 'curl http://127.0.0.1:4311/api/v1/auth/providers',
+        rows: [['GET /api/v1/auth/providers', 'Available sign-in options.'], ['GET /api/v1/timers', 'Account timers.'], ['POST /api/v1/timers/start', 'Start an entry.'], ['GET /api/v1/entries', 'List entries.'], ['GET /api/v1/goals/progress', 'Goal progress.'], ['GET /api/v1/reports/export.csv', 'Export reports.'], ['POST /api/v1/sync/push', 'Send local changes.'], ['POST /api/v1/sync/pull', 'Fetch changes from the server.']],
+      },
+    ],
+  },
+  {
+    id: 'descargas', group: 'Reference', icon: 'download', label: 'Downloads',
+    title: 'Download ChronoWeave',
+    intro: 'Use the web app or choose the installer for your device.',
+    sections: [{
+      ...englishPlatforms,
+      id: 'instalar',
+    }],
+  },
+]
+

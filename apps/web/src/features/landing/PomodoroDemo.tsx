@@ -1,3 +1,4 @@
+import { usePublicText } from '../../lib/publicLang'
 import { memo, useEffect, useLayoutEffect, useRef, useState, type RefCallback } from 'react'
 import { Icon } from '../../components/Icon'
 import { useMotion } from './motion'
@@ -43,6 +44,7 @@ const Bezel = memo(function Bezel({ path }: { path: RefCallback<SVGPathElement> 
 const digits = (seconds: number) => [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':')
 
 export function PomodoroDemo() {
+  const t = usePublicText()
   const [rest, setRest] = useState(false)
   const duration = (rest ? 5 : 25) * 60_000
   const [remaining, setRemaining] = useState(duration)
@@ -53,7 +55,7 @@ export function PomodoroDemo() {
   const running = deadline !== null
   const path = useMotion(turn, running ? 'running' : remaining === duration ? 'idle' : 'paused')
   const progress = remaining / duration
-  const mode = rest ? 'Descanso' : 'Enfoque'
+  const mode = rest ? t('Descanso', 'Break') : t('Enfoque', 'Focus')
 
   useEffect(() => {
     if (deadline === null) return
@@ -105,27 +107,27 @@ export function PomodoroDemo() {
         </g>
       </svg>
       <div className="lp-face">
-        <button id="lp-mode" className="lp-mode" onClick={() => reset(true)} aria-label={rest ? 'Descanso. Cambiar a enfoque de 25 minutos' : 'Enfoque. Cambiar a descanso de 5 minutos'}>
+        <button id="lp-mode" className="lp-mode" onClick={() => reset(true)} aria-label={rest ? t('Descanso. Cambiar a enfoque de 25 minutos', 'Break. Switch to 25 minutes of focus') : t('Enfoque. Cambiar a descanso de 5 minutos', 'Focus. Switch to a 5-minute break')}>
           <Icon name={rest ? 'local_cafe' : 'filter_vintage'} filled size={19} />{mode}<Icon name="swap_horiz" size={18} />
         </button>
         <span role="timer" className="cw-timer">{digits(Math.ceil(remaining / 1000))}</span>
         <div className="lp-controls">
-          <button aria-label="Reiniciar Pomodoro" onClick={() => reset()}><Icon name="replay" /></button>
-          <button className="lp-play" onClick={toggle} aria-label={running ? 'Pausar Pomodoro' : (remaining && remaining < duration ? 'Reanudar Pomodoro' : 'Iniciar Pomodoro')}>
+          <button aria-label={t('Reiniciar Pomodoro', 'Reset Pomodoro')} onClick={() => reset()}><Icon name="replay" /></button>
+          <button className="lp-play" onClick={toggle} aria-label={running ? t('Pausar Pomodoro', 'Pause Pomodoro') : (remaining && remaining < duration ? t('Reanudar Pomodoro', 'Resume Pomodoro') : t('Iniciar Pomodoro', 'Start Pomodoro'))}>
             <Icon name={running ? 'pause' : 'play_arrow'} filled size={36} />
           </button>
-          <button ref={enlarge} aria-label={expanded ? 'Salir de pantalla completa' : 'Pantalla completa'} onClick={() => expanded ? dialog.current?.close() : setExpanded(true)}>
+          <button ref={enlarge} aria-label={expanded ? t('Salir de pantalla completa', 'Exit full screen') : t('Pantalla completa', 'Full screen')} onClick={() => expanded ? dialog.current?.close() : setExpanded(true)}>
             <Icon name={expanded ? 'fullscreen_exit' : 'fullscreen'} />
           </button>
         </div>
       </div>
-      <span className="lp-phase" role="status">{!remaining ? 'Fin' : running ? 'En marcha' : remaining < duration ? 'En pausa' : 'Pomodoro'}</span>
+      <span className="lp-phase" role="status">{!remaining ? t('Fin', 'Finished') : running ? t('En marcha', 'Running') : remaining < duration ? t('En pausa', 'Paused') : 'Pomodoro'}</span>
     </div>
   )
   return (
     <div className="lp-instrument" data-visual="">
       {!expanded && dial}
-      <dialog className="lp-full" ref={dialog} aria-label="Pomodoro en pantalla completa" onClose={() => {
+      <dialog className="lp-full" ref={dialog} aria-label={t('Pomodoro en pantalla completa', 'Full-screen Pomodoro')} onClose={() => {
         setExpanded(false)
         requestAnimationFrame(() => enlarge.current?.focus())
       }}>{expanded && dial}</dialog>

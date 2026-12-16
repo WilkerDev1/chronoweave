@@ -306,3 +306,21 @@ html:has(.lp-full[open]) { overflow: hidden; }
   .lp-downloads a > .cw-icon { transition: transform var(--cw-spatial); }
   .lp-downloads a:hover > .cw-icon { transform: rotate(-9deg) scale(1.12); }
 }
+
+@media (max-width: 1280px) {
+  .lp-header .lp-wrap { gap: 10px; }
+  .lp-header nav { gap: 12px; }
+}
+@media (max-width: 1160px) {
+  .lp .lp-login { display: none; }
+}
+@media (max-width: 600px) {
+  .lp-header .lp-wrap { gap: 4px; }
+}
+@media (max-width: 470px) {
+  .lp .lp-register { display: flex; }
+  .lp-header .cw-button { display: none; }
+}
+@media (max-width: 355px) {
+  .lp-header .lp-logo img { display: none; }
+}

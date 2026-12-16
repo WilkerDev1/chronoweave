@@ -1,3 +1,4 @@
+import { LegalLink } from '../legal/LegalPage'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { api, auth, errorMessage, isApiError, isNativeAndroid, isNativeDesktop, isTauri, isNetworkError, isUnexpectedResponse, openExternalUrl, serverBase, startDesktopOAuthLoopback, webAppUrl } from '../../lib/api'
 import { haptic } from '../../lib/haptics'
@@ -724,6 +725,10 @@ export function AuthScreen({ callback = IDLE, onCallbackDone }: { callback?: Sup
               )}
             </>
           )}
+          <footer className="cw-legal-links">
+            <LegalLink page="privacidad">Política de Privacidad</LegalLink>
+            <LegalLink page="terminos">Términos de Uso</LegalLink>
+          </footer>
         </section>
 
         {!native && (

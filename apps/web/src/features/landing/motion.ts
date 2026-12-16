@@ -22,7 +22,7 @@ export function useMotion<T extends SVGElement>(draw: (node: T, time: number) =>
       speed.current = Math.max(0, Math.min(1, speed.current + (running ? 4 : -4) * dt))
       time.current += dt * speed.current
       draw(node!, time.current)
-      frame = speed.current || running ? requestAnimationFrame(tick) : 0
+      frame = time.current < 8 && (speed.current || running) ? requestAnimationFrame(tick) : 0
     }
     function update() {
       cancelAnimationFrame(frame)

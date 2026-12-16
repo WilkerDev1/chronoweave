@@ -1,3 +1,4 @@
+import LegalPage, { readLegalRoute } from './features/legal/LegalPage'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
 import './styles/personalization.css'
 import './styles/wave5-front-a.css'
@@ -507,11 +508,19 @@ function readDocsRoute() {
 }
 
 export function App() {
+  const [legal, setLegal] = useState(readLegalRoute)
   const [docs, setDocs] = useState(readDocsRoute)
   useEffect(() => {
-    const navigate = () => setDocs(readDocsRoute())
+    const navigate = () => {
+      setLegal(readLegalRoute())
+      setDocs(readDocsRoute())
+    }
+    window.addEventListener('popstate', navigate)
     window.addEventListener('hashchange', navigate)
-    return () => window.removeEventListener('hashchange', navigate)
+    return () => {
+      window.removeEventListener('popstate', navigate)
+      window.removeEventListener('hashchange', navigate)
+    }
   }, [])
   const app = useApp()
   const [callback, dismissCallback] = useSupabaseCallback(app.phase)
@@ -519,6 +528,7 @@ export function App() {
   useEffect(() => {
     if (app.phase === 'auth') applyAppearance({ themeMode: getThemeMode() })
   }, [app.phase])
+  if (legal) return <LegalPage page={legal} signedIn={app.phase === 'ready'} />
   if (app.phase === 'boot')
     return (
       <div className="boot" role="status">
