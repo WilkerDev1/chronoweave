@@ -129,4 +129,11 @@
     <string name="tags_empty">No synced tags</string>
     <string name="start_target_gone">No longer available</string>
     <string name="a11y_start_target">Start %1$s</string>
+    <!-- Wave 4 · "Started earlier" and "Bookmark moment" -->
+    <string name="start_grace_hint">Since %1$s · Turn bezel</string>
+    <string name="action_bookmark">Bookmark moment</string>
+    <string name="bookmark_banner">Bookmark at %1$s · +%2$dm</string>
+    <string name="bookmark_failed">Couldn\'t save the bookmark</string>
+    <string name="bookmark_unsupported">Bookmarks not supported: update the server or phone</string>
+    <string name="bookmark_rejected">Bookmark rejected: the timer wasn\'t running</string>
 </resources>

@@ -81,6 +81,18 @@ object WearProtocol {
 
     fun isValidClientActionId(id: String): Boolean = CLIENT_ACTION_ID.matches(id)
     fun isSixDigitCode(code: String): Boolean = SIX_DIGITS.matches(code)
+
+    /**
+     * True when a permanent 4xx means "this receiver does not know the action at all" (a server or phone bridge that
+     * predates it) rather than "this particular action is invalid". Older `tracker-server` builds reject an unknown
+     * `"action"` while deserializing the body: HTTP 400 (`unknown variant ...`). A current server validates a known
+     * action with 404 / 409 / 422 instead, so only a 400, or a 422 that names an unknown variant/action, counts.
+     */
+    fun isUnsupportedActionRejection(code: Int, body: String?): Boolean {
+        val text = body.orEmpty().lowercase()
+        val namesUnknown = "unknown variant" in text || "unknown action" in text || "unsupported action" in text
+        return code == 400 || (code == 422 && namesUnknown)
+    }
 }
 
 val WireJson = Json {
@@ -268,7 +280,7 @@ fun parsePomodoroConflict(body: String): PomodoroDto? =
 @Serializable
 data class ActionRequestDto(
     @SerialName("client_action_id") val clientActionId: String,
-    /** "start" | "pause" | "resume" | "stop" | "adjust" */
+    /** "start" | "pause" | "resume" | "stop" | "adjust" | "bookmark" */
     val action: String,
     @SerialName("quick_activity_id") val quickActivityId: String? = null,
     /** START from a project (Por proyecto). */
@@ -290,6 +302,7 @@ data class ActionRequestDto(
         if (!WearProtocol.isValidClientActionId(clientActionId)) return "client_action_id"
         if (clientTsMs <= 0L) return "client_ts_ms"
         val hasEntry = !entryId.isNullOrBlank() || !entryClientRef.isNullOrBlank()
+        val bothEntries = !entryId.isNullOrBlank() && !entryClientRef.isNullOrBlank()
         when (action) {
             // Every target is optional: none at all starts an unfiltered free timer.
             "start" -> Unit
@@ -298,6 +311,11 @@ data class ActionRequestDto(
                 if (!hasEntry) return "entry"
                 val d = adjustDeltaSecs ?: return "adjust_delta_secs"
                 if (d == 0L || kotlin.math.abs(d) > WearProtocol.MAX_ADJUST_DELTA_SECS) return "adjust_delta_secs"
+            }
+            // Exactly one reference (server UUID or the START's client id); no target, delta, focus or free text.
+            "bookmark" -> {
+                if (!hasEntry || bothEntries) return "entry"
+                if (quickActivityId != null) return "quick_activity_id"
             }
             else -> return "action"
         }
@@ -376,7 +394,8 @@ fun PendingWearAction.toRequest(): ActionRequestDto {
     return ActionRequestDto(
         clientActionId = clientActionId,
         action = type.wire,
-        quickActivityId = quickActivityId,
+        // A bookmark addresses only its entry: never a favorite.
+        quickActivityId = quickActivityId?.takeIf { type != WearActionType.BOOKMARK },
         projectId = projectId?.takeIf { type == WearActionType.START },
         tagId = tagId?.takeIf { type == WearActionType.START },
         entryId = timerId?.takeIf { entryAddressed && !local },

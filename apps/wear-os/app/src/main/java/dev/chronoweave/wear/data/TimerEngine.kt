@@ -17,7 +17,12 @@ sealed interface TimerIntent {
     data class Resume(val timerId: String) : TimerIntent
     data class Stop(val timerId: String) : TimerIntent
     data class Adjust(val timerId: String, val deltaMs: Long) : TimerIntent
+    /** «Marca este momento»: queue a BOOKMARK for a RUNNING timer without touching its clock. */
+    data class Bookmark(val timerId: String) : TimerIntent
 }
+
+/** What a persisted bookmark captured: the tap instant and the timer's elapsed at that instant (for the banner). */
+data class BookmarkMark(val timerId: String, val atEpochMs: Long, val elapsedMs: Long)
 
 /** Copper Ember: the default color of an unfiltered free timer (matches the server's untagged entries). */
 const val FREE_TIMER_COLOR_HEX = "#FFAF91"
@@ -30,6 +35,8 @@ data class TimerMutation(
     /** Set when a Stop removed a timer, so the UI can offer Undo. */
     val removed: WearTimer? = null,
     val removedIndex: Int = -1,
+    /** Set when a Bookmark was queued (drives the confirmation banner and haptic). */
+    val bookmark: BookmarkMark? = null,
 )
 
 /**
@@ -64,6 +71,7 @@ object TimerEngine {
         is TimerIntent.Resume -> resume(timers, selectedTimerId, intent.timerId, nowEpochMs, clientActionId)
         is TimerIntent.Stop -> stop(timers, selectedTimerId, intent.timerId, nowEpochMs, clientActionId)
         is TimerIntent.Adjust -> adjust(timers, selectedTimerId, intent.timerId, intent.deltaMs, nowEpochMs, clientActionId)
+        is TimerIntent.Bookmark -> bookmark(timers, selectedTimerId, intent.timerId, nowEpochMs, clientActionId)
     }
 
     private fun start(
@@ -213,6 +221,20 @@ object TimerEngine {
         )
     }
 
+    /**
+     * «Marca este momento». Only a RUNNING timer can be bookmarked (the server requires an active span at the tap).
+     * The timers are returned untouched: a bookmark never changes state, elapsed or anchors.
+     */
+    private fun bookmark(timers: List<WearTimer>, selected: String?, id: String, now: Long, actionId: String): TimerMutation {
+        val target = timers.firstOrNull { it.id == id } ?: return TimerMutation(timers, selected, null)
+        if (!target.isRunning) return TimerMutation(timers, selected, null)
+        return TimerMutation(
+            timers, selected,
+            PendingWearAction(actionId, WearActionType.BOOKMARK, timerId = id, clientTsMs = now),
+            bookmark = BookmarkMark(id, now, target.currentElapsedMs(now)),
+        )
+    }
+
     /** Re-inserts a stopped timer at its original position (Undo). Elapsed keeps counting if it was running. */
     fun restore(timers: List<WearTimer>, timer: WearTimer, index: Int): List<WearTimer> {
         if (timers.any { it.id == timer.id }) return timers
@@ -223,6 +245,8 @@ object TimerEngine {
     /**
      * Appends [action] to the queue, coalescing consecutive ADJUSTs of the same timer
      * (bezel scrubbing commits once, but repeated commits should still cost one round-trip).
+     * Only the queue TAIL merges, so an ADJUST never merges across a BOOKMARK (or anything else), and BOOKMARKs
+     * themselves are never coalesced: every gesture is its own line in the notes.
      */
     fun enqueue(queue: List<PendingWearAction>, action: PendingWearAction): List<PendingWearAction> {
         val last = queue.lastOrNull()

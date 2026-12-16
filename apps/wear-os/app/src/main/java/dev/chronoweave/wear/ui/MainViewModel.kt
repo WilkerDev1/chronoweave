@@ -1,10 +1,13 @@
 package dev.chronoweave.wear.ui
 
 import android.app.Application
+import android.os.SystemClock
+import android.text.format.DateFormat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.chronoweave.wear.R
 import dev.chronoweave.wear.data.PomodoroPreset
+import dev.chronoweave.wear.data.StartGrace
 import dev.chronoweave.wear.data.TimerMutation
 import dev.chronoweave.wear.data.TimerState
 import dev.chronoweave.wear.data.WearState
@@ -12,6 +15,7 @@ import dev.chronoweave.wear.graph
 import dev.chronoweave.wear.sync.DirectSyncClient
 import dev.chronoweave.wear.sync.PomodoroController
 import dev.chronoweave.wear.sync.SyncEngine
+import dev.chronoweave.wear.sync.SyncNotice
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.util.Date
 
 data class UndoInfo(val mutation: TimerMutation, val title: String)
 
@@ -47,25 +52,76 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
+    /** «Empecé hace…»: the latest real local start, adjustable with the bezel for 5 s (monotonic clock). */
+    private val _startGrace = MutableStateFlow<StartGrace?>(null)
+    val startGrace: StateFlow<StartGrace?> = _startGrace.asStateFlow()
+
+    init {
+        // Bookmarks an old server / phone bridge cannot take: say so once, never vibrate (it is a sync, not a gesture).
+        viewModelScope.launch {
+            graph.sync.notices.collect { notice ->
+                val ctx = getApplication<Application>()
+                _message.value = ctx.getString(
+                    when (notice) {
+                        SyncNotice.BOOKMARK_UNSUPPORTED -> R.string.bookmark_unsupported
+                        SyncNotice.BOOKMARK_REJECTED -> R.string.bookmark_rejected
+                    },
+                )
+            }
+        }
+    }
+
+    /** Only a real local creation opens the window (latest start wins); failures, focus and resumes never do. */
+    private fun offerStartGrace(m: TimerMutation?) {
+        StartGrace.fromMutation(m, SystemClock.elapsedRealtime())?.let { _startGrace.value = it }
+    }
+
+    /** Ends the window (expiry, pause, stop, page/screen left, ambient). Only the given window, if one is passed. */
+    fun clearStartGrace(grace: StartGrace? = null) {
+        if (grace == null || _startGrace.value == grace) _startGrace.value = null
+    }
+
     fun start(activityId: String, focusTargetMs: Long? = null, onStarted: (String?) -> Unit = {}) = viewModelScope.launch {
         val m = repo.start(activityId, focusTargetMs)
+        offerStartGrace(m)
         onStarted(m?.selectedTimerId)
     }
 
     /** 1-tap unfiltered free timer: no favorite, project or tag («Tiempo libre»). */
     fun startFree(onStarted: (String?) -> Unit = {}) = viewModelScope.launch {
         val m = repo.startFree(getApplication<Application>().getString(R.string.free_timer))
+        offerStartGrace(m)
         onStarted(m?.selectedTimerId)
     }
 
     /** «Por proyecto»: a new clock linked to a synced project. */
     fun startProject(projectId: String) = viewModelScope.launch {
-        if (repo.startProject(projectId) == null) _message.value = getApplication<Application>().getString(R.string.start_target_gone)
+        val m = repo.startProject(projectId)
+        if (m == null) _message.value = getApplication<Application>().getString(R.string.start_target_gone) else offerStartGrace(m)
     }
 
     /** «Por etiqueta»: a new clock tagged with a synced tag. */
     fun startTag(tagId: String) = viewModelScope.launch {
-        if (repo.startTag(tagId) == null) _message.value = getApplication<Application>().getString(R.string.start_target_gone)
+        val m = repo.startTag(tagId)
+        if (m == null) _message.value = getApplication<Application>().getString(R.string.start_target_gone) else offerStartGrace(m)
+    }
+
+    /**
+     * «Marca este momento». [onResult] runs on the main thread AFTER the BOOKMARK is persisted in the offline queue
+     * (true: confirm with the double tick + banner) or after it could not be (false: reject, error banner, no
+     * confirmation). The clock itself never changes.
+     */
+    fun bookmark(timerId: String, onResult: (Boolean) -> Unit = {}) = viewModelScope.launch {
+        val ctx = getApplication<Application>()
+        val mark = runCatching { repo.bookmark(timerId)?.bookmark }.getOrNull()
+        if (mark == null) {
+            _message.value = ctx.getString(R.string.bookmark_failed)
+            onResult(false)
+            return@launch
+        }
+        val at = DateFormat.getTimeFormat(ctx).format(Date(mark.atEpochMs))
+        _message.value = ctx.getString(R.string.bookmark_banner, at, (mark.elapsedMs / 60_000L).toInt())
+        onResult(true)
     }
 
     fun toggle(timerId: String) = viewModelScope.launch { repo.toggle(timerId) }

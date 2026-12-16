@@ -37,6 +37,14 @@
                 <!-- AndroidTV support -->
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
+            <!-- Supabase sign-in return (Google in the system browser): chronoweave://auth/callback?code=…
+                 MainActivity hands the URL to the WebView as a `cw-oauth-callback` event. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="chronoweave" android:host="auth" />
+            </intent-filter>
         </activity>
 
         <!-- Live timer notification: started only while a timer runs, stopped when idle. -->

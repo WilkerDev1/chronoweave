@@ -84,6 +84,19 @@ sealed class ApiResult {
             is HttpError -> code == 408 || code == 425 || code == 429 || code >= 500 || isAuthError
         }
 
+    /**
+     * The server does not know the action at all (it predates it): older `tracker-server` builds fail to deserialize
+     * an unknown `"action"` with HTTP 400 (`unknown variant ...`); a 422 counts only when it names an unknown
+     * variant/action, since current servers use 422 for ordinary validation of a known action.
+     */
+    val isUnsupportedAction: Boolean
+        get() {
+            if (this !is HttpError) return false
+            val text = body.lowercase()
+            val namesUnknown = "unknown variant" in text || "unknown action" in text || "unsupported action" in text
+            return code == 400 || (code == 422 && namesUnknown)
+        }
+
     /** Token missing/expired/revoked: keep actions queued until new credentials are saved. */
     val isAuthError: Boolean
         get() = this is HttpError && (code == 401 || code == 403)

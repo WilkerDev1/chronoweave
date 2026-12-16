@@ -158,6 +158,7 @@ private fun ChronoApp(vm: MainViewModel, deepLink: DeepLinks.Request?, onDeepLin
     val undo by vm.undo.collectAsStateWithLifecycle()
     val syncing by vm.syncing.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
+    val startGrace by vm.startGrace.collectAsStateWithLifecycle()
     val ambient = LocalAmbient.current
     val nav = rememberSwipeDismissableNavController()
 
@@ -187,6 +188,7 @@ private fun ChronoApp(vm: MainViewModel, deepLink: DeepLinks.Request?, onDeepLin
     val nowState = rememberUpdatedState(now)
     val stateRef = rememberUpdatedState(state)
     val syncingState = rememberUpdatedState(syncing)
+    val graceState = rememberUpdatedState(startGrace)
 
     ProvideChronoAccent(state?.accentDarkHex) {
     AppScaffold(timeText = { if (!ambient.isAmbient) TimeText() }) {
@@ -226,6 +228,11 @@ private fun ChronoApp(vm: MainViewModel, deepLink: DeepLinks.Request?, onDeepLin
                                         onOpenGoals = { nav.navigate(Routes.GOALS) },
                                         onOpenSettings = { nav.navigate(Routes.SETTINGS) },
                                         onOpenPomodoro = { scope.launch { pagerState.animateScrollToPage(1) } },
+                                        startGrace = graceState.value,
+                                        isActivePage = pagerState.currentPage == 0,
+                                        onAdjust = { tid, delta -> vm.adjust(tid, delta) },
+                                        onGraceEnd = { vm.clearStartGrace(it) },
+                                        onBookmark = { tid, done -> vm.bookmark(tid, done) },
                                     )
                                     else -> PomodoroScreen(
                                         state = s,
@@ -267,6 +274,7 @@ private fun ChronoApp(vm: MainViewModel, deepLink: DeepLinks.Request?, onDeepLin
                         now = nowState.value,
                         onToggle = { vm.toggle(it) },
                         onAdjust = { tid, delta -> vm.adjust(tid, delta) },
+                        onBookmark = { tid, done -> vm.bookmark(tid, done) },
                         onStop = { tid -> vm.stop(tid); nav.popBackStack() },
                         onGone = { if (nav.currentDestination?.route == Routes.DETAIL) nav.popBackStack() },
                     )

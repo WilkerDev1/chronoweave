@@ -18,6 +18,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -33,6 +35,7 @@ import androidx.wear.compose.material3.CompactButton
 import androidx.wear.compose.material3.EdgeButton
 import androidx.wear.compose.material3.EdgeButtonSize
 import androidx.wear.compose.material3.FilledIconButton
+import androidx.wear.compose.material3.FilledTonalIconButton
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.IconButtonDefaults
 import androidx.wear.compose.material3.MaterialTheme
@@ -70,6 +73,8 @@ fun TimerDetailScreen(
     onAdjust: (String, Long) -> Unit,
     onStop: (String) -> Unit,
     onGone: () -> Unit,
+    /** «Marca este momento» (running only); the callback reports whether the bookmark was persisted. */
+    onBookmark: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
 ) {
     val timer = state.timer(timerId)
     LaunchedEffect(timer == null) { if (timer == null) onGone() }
@@ -208,7 +213,19 @@ fun TimerDetailScreen(
                         maxLines = 1,
                     )
                     Spacer(Modifier.height(2.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    // «Marca este momento» shares the action row while running (48dp targets, 4dp gaps); on narrow
+                    // rounds or large type it moves to its own line so no target shrinks.
+                    val bookmarkLabel = stringResource(R.string.action_bookmark)
+                    val roomy = LocalConfiguration.current.screenWidthDp >= 210 && LocalDensity.current.fontScale < 1.3f
+                    val bookmarkButton: @Composable () -> Unit = {
+                        FilledTonalIconButton(
+                            onClick = {
+                                onBookmark(timer.id) { saved -> if (saved) haptic.doubleTick() else haptic.reject() }
+                            },
+                            modifier = Modifier.size(48.dp).semantics { contentDescription = bookmarkLabel },
+                        ) { Icon(painterResource(R.drawable.ic_bookmark), contentDescription = null) }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                         val label = stringResource(if (running) R.string.action_pause else R.string.action_resume)
                         FilledIconButton(
                             onClick = {
@@ -221,11 +238,16 @@ fun TimerDetailScreen(
                                 contentColor = onAccentColor,
                             ),
                         ) { Icon(painterResource(if (running) R.drawable.ic_pause else R.drawable.ic_play), contentDescription = null) }
+                        if (running && roomy) bookmarkButton()
                         CompactButton(
                             onClick = { scrubbing = true; deltaMin = 0; haptic.segment() },
                             label = { Text(stringResource(R.string.action_adjust), style = ChronoType.meta, maxLines = 1) },
                             colors = ButtonDefaults.filledTonalButtonColors(),
                         )
+                    }
+                    if (running && !roomy) {
+                        Spacer(Modifier.height(4.dp))
+                        bookmarkButton()
                     }
                 }
             }

@@ -101,7 +101,13 @@ enum class WearActionType(val wire: String) {
     PAUSE("pause"),
     RESUME("resume"),
     STOP("stop"),
-    ADJUST("adjust");
+    ADJUST("adjust"),
+
+    /**
+     * «Marca este momento»: a timestamped bookmark on a running entry (the server appends one line to its notes).
+     * Exactly one of `entry_id` / `entry_client_ref`; no favorite, project, tag, delta, focus or free text.
+     */
+    BOOKMARK("bookmark");
 
     companion object {
         fun fromWire(value: String): WearActionType =
@@ -136,6 +142,7 @@ data class WearAction(
     val tagId: String? = null,
 ) {
     private val hasEntry: Boolean get() = !entryId.isNullOrBlank() || !entryClientRef.isNullOrBlank()
+    private val hasBothEntries: Boolean get() = !entryId.isNullOrBlank() && !entryClientRef.isNullOrBlank()
 
     /** Throws [WearProtocolException] when the action is not executable as described. */
     fun validate(): WearAction {
@@ -157,6 +164,12 @@ data class WearAction(
                 if (delta == 0L || kotlin.math.abs(delta) > WearSyncProtocol.MAX_ADJUST_DELTA_SECS) {
                     throw WearProtocolException("adjust_delta_secs must be non-zero and within +/-24h")
                 }
+            }
+            WearActionType.BOOKMARK -> {
+                if (!hasEntry || hasBothEntries) {
+                    throw WearProtocolException("bookmark requires exactly one of entry_id or entry_client_ref")
+                }
+                if (quickActivityId != null) throw WearProtocolException("quick_activity_id is not valid for bookmark")
             }
         }
         if (action != WearActionType.ADJUST && adjustDeltaSecs != null) {

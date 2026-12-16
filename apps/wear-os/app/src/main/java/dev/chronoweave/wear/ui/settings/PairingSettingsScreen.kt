@@ -238,6 +238,7 @@ fun PairingSettingsScreen(
                             when (state.lastSyncError) {
                                 SyncEngine.ERR_AUTH -> append(" · ").append(stringResource(R.string.sync_error_auth))
                                 SyncEngine.ERR_OFFLINE -> append(" · ").append(stringResource(R.string.sync_error_offline))
+                                SyncEngine.ERR_BOOKMARK_UNSUPPORTED -> append(" · ").append(stringResource(R.string.bookmark_unsupported))
                             }
                         }
                         Button(

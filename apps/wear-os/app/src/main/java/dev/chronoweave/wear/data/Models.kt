@@ -111,6 +111,11 @@ enum class WearActionType(val wire: String) {
     @SerialName("resume") RESUME("resume"),
     @SerialName("stop") STOP("stop"),
     @SerialName("adjust") ADJUST("adjust"),
+    /**
+     * «Marca este momento»: a timestamped bookmark on a running entry. Never mutates the clock; the server appends
+     * `- 🔖 Marca a las HH:MM (+Xm)` to the entry notes. Never coalesced, and adjusts never merge across it.
+     */
+    @SerialName("bookmark") BOOKMARK("bookmark"),
 }
 
 /** A user action applied optimistically and waiting to reach the phone or the server. */
@@ -141,6 +146,8 @@ data class PendingWearAction(
      * snapshot shows the phone queue drained.
      */
     val phoneAcked: Boolean = false,
+    /** Bluetooth hand-offs to the phone (unlike [attempts], not bumped by direct-HTTP failures). */
+    val phoneSends: Int = 0,
 )
 
 @Serializable

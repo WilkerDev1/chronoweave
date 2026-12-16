@@ -25,11 +25,24 @@ class ChronoHaptics(private val view: View) {
     /** Stop: heavier than confirm so the two never feel alike (DESIGN_WEAR "distinct confirmation on stop"). */
     fun stop() = perform(HapticFeedbackConstants.LONG_PRESS)
 
+    /**
+     * «Marca este momento» saved: two light ticks [DOUBLE_TICK_GAP_MS] apart, distinct from start/pause/stop.
+     * Only after a local gesture is persisted — never on retries or sync.
+     */
+    fun doubleTick() {
+        perform(HapticFeedbackConstants.CLOCK_TICK)
+        view.postDelayed({ perform(HapticFeedbackConstants.CLOCK_TICK) }, DOUBLE_TICK_GAP_MS)
+    }
+
     /** Bound reached / invalid input. */
     fun reject() = perform(HapticFeedbackConstants.REJECT)
 
     private fun perform(constant: Int) {
         view.performHapticFeedback(constant)
+    }
+
+    companion object {
+        const val DOUBLE_TICK_GAP_MS = 70L
     }
 }
 

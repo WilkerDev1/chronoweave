@@ -52,6 +52,12 @@ class TimerRepository(
     suspend fun stop(timerId: String) = mutate(TimerIntent.Stop(timerId))
     suspend fun adjust(timerId: String, deltaMs: Long) = mutate(TimerIntent.Adjust(timerId, deltaMs))
 
+    /**
+     * «Marca este momento»: persists one BOOKMARK action (own client action id, stable across resends) in the
+     * offline queue. Returns null — and queues nothing — when the timer is gone or not running.
+     */
+    suspend fun bookmark(timerId: String): TimerMutation? = mutate(TimerIntent.Bookmark(timerId))?.takeIf { it.action != null }
+
     suspend fun toggle(timerId: String): TimerMutation? {
         val t = store.current().timer(timerId) ?: return null
         return if (t.isRunning) pause(timerId) else resume(timerId)

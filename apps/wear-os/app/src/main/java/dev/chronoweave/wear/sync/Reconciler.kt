@@ -172,5 +172,7 @@ object Reconciler {
         WearActionType.RESUME -> timerId?.let { TimerIntent.Resume(it) }
         WearActionType.STOP -> timerId?.let { TimerIntent.Stop(it) }
         WearActionType.ADJUST -> timerId?.let { TimerIntent.Adjust(it, (adjustDeltaSecs ?: 0L) * 1000L) }
+        // Replayed only to keep queue semantics uniform: a bookmark never changes the clock.
+        WearActionType.BOOKMARK -> timerId?.let { TimerIntent.Bookmark(it) }
     }
 }

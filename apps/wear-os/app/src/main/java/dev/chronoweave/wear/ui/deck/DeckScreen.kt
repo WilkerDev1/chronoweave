@@ -1,10 +1,32 @@
 package dev.chronoweave.wear.ui.deck
 
+import android.os.SystemClock
+import android.text.format.DateFormat
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.rotary.onPreRotaryScrollEvent
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.chronoweave.wear.data.StartGrace
+import dev.chronoweave.wear.ui.components.BezelStepper
+import dev.chronoweave.wear.ui.components.LocalAmbient
+import dev.chronoweave.wear.ui.theme.LocalReducedMotion
+import java.util.Date
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -80,6 +102,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.onEach
@@ -102,11 +125,45 @@ fun DeckScreen(
     onOpenGoals: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenPomodoro: () -> Unit = {},
+    /** «Empecé hace…»: the latest real local start, adjustable with the bezel while live. */
+    startGrace: StartGrace? = null,
+    /** Page 0 of the home pager is the one on screen (the grace window ends when another page shows). */
+    isActivePage: Boolean = true,
+    onAdjust: (String, Long) -> Unit = { _, _ -> },
+    onGraceEnd: (StartGrace) -> Unit = {},
+    /** «Marca este momento»: queue a bookmark; the callback reports whether it was persisted. */
+    onBookmark: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
 ) {
     val listState = rememberTransformingLazyColumnState()
     val spec = rememberTransformationSpec()
     val haptic = rememberChronoHaptics()
     val context = LocalContext.current
+
+    // ---- «Empecé hace…» grace window -------------------------------------------------------------------------
+    val ambient = LocalAmbient.current.isAmbient
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
+    val graceTimer = startGrace?.resolve(state.activeTimers)
+    // The new row may land one frame after the window opens: only a row that was seen and then vanished counts as stopped.
+    var graceSeen by remember(startGrace) { mutableStateOf(false) }
+    if (graceTimer != null && !graceSeen) graceSeen = true
+    val graceCancelled = startGrace != null && (
+        !isActivePage || ambient || !lifecycleState.isAtLeast(Lifecycle.State.RESUMED) ||
+            (graceTimer != null && !graceTimer.isRunning) || (graceTimer == null && graceSeen)
+        )
+    val graceLive = startGrace != null && !graceCancelled && graceTimer?.isRunning == true
+    LaunchedEffect(startGrace) {
+        val g = startGrace ?: return@LaunchedEffect
+        delay(g.remainingMs(SystemClock.elapsedRealtime())) // never restarted by a bezel detent
+        onGraceEnd(g)
+    }
+    LaunchedEffect(startGrace, graceCancelled) {
+        if (graceCancelled && startGrace != null) onGraceEnd(startGrace) // pause / stop / page left / ambient
+    }
+    DisposableEffect(startGrace) {
+        onDispose { startGrace?.let(onGraceEnd) } // screen left (detail, settings…): the window does not survive
+    }
+    val graceStepper = remember { BezelStepper() }
+    LaunchedEffect(graceLive) { graceStepper.reset() }
 
     // Bezel focus switch across active timers: commit the selection only once scrolling settles.
     val timerIds = state.activeTimers.map { it.id }.toSet()
@@ -157,7 +214,26 @@ fun DeckScreen(
             }
         },
     ) { contentPadding ->
-        BoxWithConstraints(Modifier.fillMaxSize()) {
+        BoxWithConstraints(
+            Modifier
+                .fillMaxSize()
+                // Runs BEFORE the list's snap behavior, and only while the grace window is live: one detent back
+                // rewinds the start 1 min, one forward undoes it (never past "now"). Otherwise the bezel scrolls.
+                .onPreRotaryScrollEvent { event ->
+                    val t = graceTimer?.takeIf { graceLive } ?: return@onPreRotaryScrollEvent false
+                    val steps = graceStepper.feed(event.verticalScrollPixels)
+                    if (steps != 0) {
+                        val delta = StartGrace.deltaForSteps(steps, t.currentElapsedMs(System.currentTimeMillis()))
+                        if (delta == null) {
+                            haptic.reject()
+                        } else {
+                            haptic.tick()
+                            onAdjust(t.id, delta)
+                        }
+                    }
+                    true
+                },
+        ) {
             val sideInset = maxWidth * 0.052f // 5.2% side insets at the equator
             // Extra pole padding (≈3.5% of the round, 15px on a 432px Watch 6 Classic) so the curved clock never sits
             // over the header and the last pill can scroll fully clear of the EdgeButton.
@@ -189,10 +265,18 @@ fun DeckScreen(
                             timer = timer,
                             now = now,
                             focused = timer.id == state.focusedTimer?.id && state.activeTimers.size > 1,
+                            graceSinceEpochMs = if (graceLive && graceTimer?.id == timer.id) StartGrace.sinceEpochMs(timer, now) else null,
                             onOpen = { onOpenDetail(timer.id) },
                             onToggle = {
                                 haptic.confirm()
                                 onToggle(timer.id)
+                            },
+                            onBookmark = if (timer.isRunning) {
+                                {
+                                    onBookmark(timer.id) { saved -> if (saved) haptic.doubleTick() else haptic.reject() }
+                                }
+                            } else {
+                                null
                             },
                         )
                     }
@@ -305,6 +389,10 @@ private fun TimerRow(
     focused: Boolean,
     onOpen: () -> Unit,
     onToggle: () -> Unit,
+    /** «Desde HH:MM · Gira para ajustar» while the start grace window is live on this row; null hides it. */
+    graceSinceEpochMs: Long? = null,
+    /** Long-press / TalkBack «Marca este momento»; null while paused. */
+    onBookmark: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val running = timer.isRunning
@@ -318,6 +406,12 @@ private fun TimerRow(
     val displayTitle = timer.title.ifBlank { stringResource(R.string.free_timer) }
     // Large type: move Pause to the detail view rather than squeezing two targets onto a narrow chord.
     val showToggle = LocalDensity.current.fontScale < 1.3f
+    val bookmarkLabel = stringResource(R.string.action_bookmark)
+    val context = LocalContext.current
+    // Keep the last value while the hint fades out, so the 200 ms exit never shows an empty line.
+    var lastSince by remember { mutableStateOf<Long?>(null) }
+    if (graceSinceEpochMs != null) lastSince = graceSinceEpochMs
+    val fade = if (LocalReducedMotion.current) 0 else 200
 
     Row(
         modifier = Modifier
@@ -327,7 +421,10 @@ private fun TimerRow(
             .background(container)
             .then(if (focused) Modifier.border(2.dp, LocalChronoAccent.current, shape) else Modifier)
             .semantics {
-                customActions = listOf(CustomAccessibilityAction(toggleLabel) { onToggle(); true })
+                customActions = buildList {
+                    add(CustomAccessibilityAction(toggleLabel) { onToggle(); true })
+                    onBookmark?.let { mark -> add(CustomAccessibilityAction(bookmarkLabel) { mark(); true }) }
+                }
             },
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -335,7 +432,15 @@ private fun TimerRow(
             modifier = Modifier
                 .weight(1f)
                 .heightIn(min = 64.dp)
-                .clickable(onClickLabel = stringResource(R.string.a11y_open_detail), onClick = onOpen)
+                // Tap opens detail; a long press (running only) bookmarks this moment. combinedClickable consumes the
+                // long press, so the two never fire together. Pause stays a separate trailing target.
+                .combinedClickable(
+                    onClickLabel = stringResource(R.string.a11y_open_detail),
+                    onLongClickLabel = if (onBookmark != null) bookmarkLabel else null,
+                    onLongClick = onBookmark,
+                    hapticFeedbackEnabled = false, // the bookmark confirms with its own double tick once persisted
+                    onClick = onOpen,
+                )
                 .semantics(mergeDescendants = true) {
                     contentDescription = "$displayTitle, $stateLabel, ${TimeMath.compact(timer.currentElapsedMs(now))}"
                 }
@@ -354,6 +459,20 @@ private fun TimerRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(elapsed, style = ChronoType.rowTimer, color = onContainer, maxLines = 1)
+                AnimatedVisibility(
+                    visible = graceSinceEpochMs != null,
+                    enter = fadeIn(tween(fade)),
+                    exit = fadeOut(tween(fade)) + shrinkVertically(tween(fade)),
+                ) {
+                    val since = lastSince?.let { DateFormat.getTimeFormat(context).format(Date(it)) }.orEmpty()
+                    Text(
+                        stringResource(R.string.start_grace_hint, since),
+                        style = ChronoType.meta,
+                        color = onContainer,
+                        maxLines = 2,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
             }
         }
         if (showToggle) {

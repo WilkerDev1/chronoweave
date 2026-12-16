@@ -9,6 +9,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -22,6 +25,14 @@ interface SyncScheduler {
 }
 
 enum class SyncOutcome { SYNCED_PHONE, SYNCED_DIRECT, OFFLINE, NOT_PAIRED, SKIPPED }
+
+/** One-shot, user-facing sync events (the UI shows a short localized banner; never a haptic). */
+enum class SyncNotice {
+    /** The server or phone bridge predates «Marca este momento»: the bookmark was dropped, the queue moved on. */
+    BOOKMARK_UNSUPPORTED,
+    /** A current server refused this bookmark for good (timer paused / stopped at the tap, unknown entry). */
+    BOOKMARK_REJECTED,
+}
 
 /**
  * Dual sync engine. Battery discipline:
@@ -43,6 +54,10 @@ class SyncEngine(
     /** Serializes refresh-token rotation between the sync loop and [PomodoroController] (a reused refresh token is revoked). */
     private val refreshMutex = Mutex()
     private var debounceJob: Job? = null
+
+    private val _notices = MutableSharedFlow<SyncNotice>(extraBufferCapacity = 4)
+    /** Bookmark incompatibility / rejection events, emitted once per dropped action. */
+    val notices: SharedFlow<SyncNotice> = _notices.asSharedFlow()
 
     /**
      * Until this instant a directly paired watch skips the phone relay: the phone just served a `stale` snapshot
@@ -95,6 +110,13 @@ class SyncEngine(
         if (invalid.isNotEmpty()) {
             store.update { s -> s.copy(pendingActions = s.pendingActions.filterNot { it.clientActionId in invalid }, lastSyncError = ERR_REJECTED) }
         }
+        // A phone bridge that predates «bookmark» drops it without an ack: give up after a few spaced resends
+        // instead of resending it forever (no fake success: the user is told it is not supported).
+        val stuck = unackedPhoneBookmarks(store.current().pendingActions, now)
+        if (stuck.isNotEmpty()) {
+            store.update { s -> s.copy(pendingActions = s.pendingActions.filterNot { it.clientActionId in stuck }, lastSyncError = ERR_BOOKMARK_UNSUPPORTED) }
+            _notices.tryEmit(SyncNotice.BOOKMARK_UNSUPPORTED)
+        }
         val state = store.current()
         val flushable = flushablePrefix(state.pendingActions, now)
 
@@ -113,7 +135,7 @@ class SyncEngine(
                 link.requestSync(phone, if (sentIds.isEmpty()) "sync" else "action")
                 store.update { s ->
                     s.copy(
-                        pendingActions = s.pendingActions.map { if (it.clientActionId in sentIds) it.copy(sentAtMs = now, attempts = it.attempts + 1) else it },
+                        pendingActions = s.pendingActions.map { if (it.clientActionId in sentIds) it.copy(sentAtMs = now, attempts = it.attempts + 1, phoneSends = it.phoneSends + 1) else it },
                         lastSyncChannel = SyncChannel.PHONE,
                         lastSyncError = null,
                     )
@@ -153,8 +175,14 @@ class SyncEngine(
                 }
                 is DirectSyncClient.Result.HttpError -> when (result.code) {
                     // Rejected for good (unknown entry, conflicting state): drop it; the snapshot below corrects the UI.
-                    400, 404, 409, 410, 422 -> store.update { s ->
-                        s.copy(pendingActions = s.pendingActions.filterNot { it.clientActionId == action.clientActionId }, lastSyncError = ERR_REJECTED)
+                    // An old server that does not know «bookmark» is reported as such; the queue keeps flowing.
+                    400, 404, 409, 410, 422 -> {
+                        val notice = bookmarkNotice(action, result.code, result.body)
+                        val reason = if (notice == SyncNotice.BOOKMARK_UNSUPPORTED) ERR_BOOKMARK_UNSUPPORTED else ERR_REJECTED
+                        store.update { s ->
+                            s.copy(pendingActions = s.pendingActions.filterNot { it.clientActionId == action.clientActionId }, lastSyncError = reason)
+                        }
+                        notice?.let { _notices.tryEmit(it) }
                     }
                     401, 403 -> return markOffline(ERR_AUTH)
                     else -> return markOffline("HTTP ${result.code}")
@@ -278,6 +306,29 @@ class SyncEngine(
         const val ERR_NOT_PAIRED = "not_paired"
         const val ERR_REJECTED = "rejected"
         const val ERR_BAD_SNAPSHOT = "bad_snapshot"
+        const val ERR_BOOKMARK_UNSUPPORTED = "bookmark_unsupported"
+
+        /** Bluetooth sends of one bookmark, each [PHONE_RESEND_MS] apart, before an un-acking phone counts as too old. */
+        const val MAX_PHONE_BOOKMARK_SENDS = 3
+
+        /** Which notice (if any) a permanent HTTP rejection of [action] deserves. */
+        fun bookmarkNotice(action: PendingWearAction, code: Int, body: String?): SyncNotice? = when {
+            action.type != WearActionType.BOOKMARK -> null
+            WearProtocol.isUnsupportedActionRejection(code, body) -> SyncNotice.BOOKMARK_UNSUPPORTED
+            else -> SyncNotice.BOOKMARK_REJECTED
+        }
+
+        /**
+         * Bookmarks the phone received [MAX_PHONE_BOOKMARK_SENDS] times without ever acking (a current bridge acks
+         * every accepted action within seconds; an older one fails to decode `"bookmark"` and stays silent), with the
+         * last resend window elapsed. These are dropped rather than resent forever.
+         */
+        fun unackedPhoneBookmarks(queue: List<PendingWearAction>, now: Long): Set<String> = queue
+            .filter {
+                it.type == WearActionType.BOOKMARK && !it.phoneAcked && it.sentAtMs != null &&
+                    it.phoneSends >= MAX_PHONE_BOOKMARK_SENDS && now - it.sentAtMs > PHONE_RESEND_MS
+            }
+            .mapTo(HashSet()) { it.clientActionId }
 
         /**
          * Actions that may leave the watch now: everything up to (not including) the first STOP still inside

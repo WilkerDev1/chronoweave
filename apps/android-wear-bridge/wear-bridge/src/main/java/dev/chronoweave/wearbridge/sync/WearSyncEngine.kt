@@ -3,6 +3,7 @@ package dev.chronoweave.wearbridge.sync
 import dev.chronoweave.wearbridge.protocol.PomodoroSummary
 import dev.chronoweave.wearbridge.protocol.RequestSync
 import dev.chronoweave.wearbridge.protocol.WearAction
+import dev.chronoweave.wearbridge.protocol.WearActionType
 import dev.chronoweave.wearbridge.protocol.WearProtocolException
 import dev.chronoweave.wearbridge.protocol.WearSnapshot
 
@@ -39,6 +40,12 @@ enum class ActionOutcome {
 
     /** Server answered with a permanent 4xx (e.g. entry already stopped); dropped. */
     REJECTED_BY_SERVER,
+
+    /**
+     * The server predates this action (e.g. `bookmark` on an older `tracker-server`): dropped and acked like any
+     * permanent rejection, so the watch never resends it and the queue behind it keeps flowing.
+     */
+    REJECTED_UNSUPPORTED,
 }
 
 enum class BlockReason { NO_CREDENTIALS, NETWORK, AUTH, SERVER }
@@ -50,6 +57,8 @@ data class FlushResult(
     val blockedBy: BlockReason?,
     /** Snapshot JSON returned by the last successful `POST /wear/action`, if any. */
     val lastResponseBody: String?,
+    /** Subset of [rejectedIds] the server refused because it does not know the action (an older server). */
+    val unsupportedIds: List<String> = emptyList(),
 ) {
     val changedServerState: Boolean get() = delivered > 0 || rejectedIds.isNotEmpty()
 }
@@ -103,6 +112,7 @@ class WearSyncEngine(
         publishAfterFlush(flush, urgent = true)
 
         return when {
+            flush.unsupportedIds.contains(id) -> ActionOutcome.REJECTED_UNSUPPORTED
             flush.rejectedIds.contains(id) -> ActionOutcome.REJECTED_BY_SERVER
             queue.snapshot().any { it.clientActionId == id } -> ActionOutcome.QUEUED
             else -> ActionOutcome.FORWARDED
@@ -153,6 +163,7 @@ class WearSyncEngine(
         val api = apiFactory(creds)
         var delivered = 0
         val rejected = ArrayList<String>()
+        val unsupported = ArrayList<String>()
         var lastBody: String? = null
         var blocked: BlockReason? = null
 
@@ -176,7 +187,13 @@ class WearSyncEngine(
                 else -> {
                     // Permanent rejection: retrying the same request can never succeed.
                     val code = (result as ApiResult.HttpError).code
-                    logger.log("server rejected ${next.clientActionId} with HTTP $code; dropping", null)
+                    if (next.action == WearActionType.BOOKMARK && result.isUnsupportedAction) {
+                        // Older server: «bookmark» is unknown there. Drop it (never retried) and keep flushing.
+                        logger.log("server does not support ${next.action.wire} (${next.clientActionId}, HTTP $code); dropping", null)
+                        unsupported.add(next.clientActionId)
+                    } else {
+                        logger.log("server rejected ${next.clientActionId} with HTTP $code; dropping", null)
+                    }
                     queue.remove(next.clientActionId)
                     rejected.add(next.clientActionId)
                 }
@@ -184,7 +201,7 @@ class WearSyncEngine(
         }
 
         if (blocked == BlockReason.NETWORK || blocked == BlockReason.SERVER) scheduler.scheduleFlush()
-        return FlushResult(delivered, rejected, queue.size(), blocked, lastBody)
+        return FlushResult(delivered, rejected, queue.size(), blocked, lastBody, unsupported)
     }
 
     /** Publishes the freshest state we can get; never throws (watch link may be down). */

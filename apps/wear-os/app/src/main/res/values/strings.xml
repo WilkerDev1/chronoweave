@@ -158,4 +158,11 @@
     <string name="tags_empty">Sin etiquetas sincronizadas</string>
     <string name="start_target_gone">Ya no está disponible</string>
     <string name="a11y_start_target">Iniciar %1$s</string>
+    <!-- Wave 4 · «Empecé hace…» y «Marca este momento» -->
+    <string name="start_grace_hint">Desde %1$s · Gira para ajustar</string>
+    <string name="action_bookmark">Marca este momento</string>
+    <string name="bookmark_banner">Marca a las %1$s · +%2$dm</string>
+    <string name="bookmark_failed">No se pudo guardar la marca</string>
+    <string name="bookmark_unsupported">Marcas no compatibles: actualiza el servidor o el teléfono</string>
+    <string name="bookmark_rejected">Marca rechazada: el reloj no estaba en marcha</string>
 </resources>
