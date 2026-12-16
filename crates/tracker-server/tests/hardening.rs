@@ -201,8 +201,9 @@ async fn wear_contract_idempotency_refs_adjust_and_goals() {
     assert_ne!(again["entry_id"], eid.as_str());
     assert_eq!(again["client_ref"], "act-9");
     assert_eq!(snap["acked_action_ids"][0], "act-9", "newest first");
-    let (s, _) = wear(&t, tok, None, json!({"action": "start"})).await;
-    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    // A bare start is a free Quick Start (no project, no tags).
+    let (s, snap) = wear(&t, tok, None, json!({"action": "start"})).await;
+    assert_eq!(s, StatusCode::OK, "{snap}");
 }
 
 #[tokio::test]

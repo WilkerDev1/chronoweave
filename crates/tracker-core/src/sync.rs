@@ -30,6 +30,9 @@ pub enum SyncEntityType {
     TimeEntry,
     Goal,
     Settings,
+    /// Live-only notice for Pomodoro transitions (SSE). Never written to the
+    /// sync log nor accepted in a push, hence absent from [`Self::ALL`].
+    PomodoroSession,
 }
 
 impl SyncEntityType {
@@ -54,6 +57,7 @@ impl SyncEntityType {
             Self::TimeEntry => "time_entry",
             Self::Goal => "goal",
             Self::Settings => "settings",
+            Self::PomodoroSession => "pomodoro_session",
         }
     }
 
@@ -73,6 +77,7 @@ impl SyncEntityType {
             Self::QuickActivity => 5,
             Self::Goal => 6,
             Self::TimeEntry => 7,
+            Self::PomodoroSession => 8,
         }
     }
 }

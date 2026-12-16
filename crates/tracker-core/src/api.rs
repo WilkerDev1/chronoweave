@@ -8,7 +8,9 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::models::{EntryKind, GoalPeriod, GoalScope, Project, TimeEntry, TimerState, User};
+use crate::models::{
+    EntryKind, GoalPeriod, GoalScope, PomodoroSession, Project, TimeEntry, TimerState, User,
+};
 
 // ----------------------------------------------------------------- auth ----
 
@@ -456,6 +458,9 @@ pub struct TagInput {
     pub name: String,
     #[serde(default)]
     pub color: Option<String>,
+    /// Material icon key or a single emoji (see `models::normalize_icon`).
+    #[serde(default)]
+    pub icon: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -463,6 +468,9 @@ pub struct TagPatch {
     pub name: Option<String>,
     #[serde(default, with = "crate::double_option")]
     pub color: Option<Option<String>>,
+    /// Absent = unchanged, `null` = remove the badge.
+    #[serde(default, with = "crate::double_option")]
+    pub icon: Option<Option<String>>,
     pub archived: Option<bool>,
     pub expected_revision: Option<i64>,
 }
@@ -548,6 +556,84 @@ pub struct StartTimerResponse {
     pub started: TimeEntry,
     /// Timers stopped because the start was exclusive.
     pub stopped: Vec<TimeEntry>,
+}
+
+// ------------------------------------------------------------- pomodoro ----
+
+/// `POST /pomodoro/start`. The focus block is a normal timer described by
+/// `entry`; the top-level entry fields are accepted for convenience and only
+/// fill what `entry` leaves out.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StartPomodoroRequest {
+    /// Idempotency key: a retry with the same id returns the original block.
+    #[serde(default)]
+    pub block_id: Option<String>,
+    pub focus_seconds: i64,
+    pub short_seconds: i64,
+    pub long_seconds: i64,
+    /// Blocks per set before the long break (default: the current session's, else 4).
+    #[serde(default)]
+    pub cycles_per_long_break: Option<u32>,
+    #[serde(default)]
+    pub entry: Option<StartTimerRequest>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<Uuid>,
+    #[serde(default)]
+    pub task_id: Option<Uuid>,
+    #[serde(default)]
+    pub tag_ids: Option<Vec<Uuid>>,
+    #[serde(default)]
+    pub quick_activity_id: Option<Uuid>,
+    #[serde(default)]
+    pub exclusive: Option<bool>,
+}
+
+impl StartPomodoroRequest {
+    /// The timer request for the focus entry (`entry` wins over top-level fields).
+    pub fn entry_request(&self) -> StartTimerRequest {
+        let mut e = self.entry.clone().unwrap_or_default();
+        if e.description.is_none() {
+            e.description.clone_from(&self.description);
+        }
+        if e.notes.is_none() {
+            e.notes.clone_from(&self.notes);
+        }
+        if e.project_id.is_none() {
+            e.project_id = self.project_id;
+        }
+        if e.task_id.is_none() {
+            e.task_id = self.task_id;
+        }
+        if e.tag_ids.is_none() {
+            e.tag_ids.clone_from(&self.tag_ids);
+        }
+        if e.quick_activity_id.is_none() {
+            e.quick_activity_id = self.quick_activity_id;
+        }
+        if e.exclusive.is_none() {
+            e.exclusive = self.exclusive;
+        }
+        e
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StartPomodoroResponse {
+    pub session: PomodoroSession,
+    /// The linked focus entry (current state on an idempotent retry).
+    pub started: TimeEntry,
+    /// Timers stopped because the start was exclusive (empty on a retry).
+    pub stopped: Vec<TimeEntry>,
+}
+
+/// `GET /pomodoro` and the break / skip / reset transitions.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PomodoroStateResponse {
+    pub session: Option<PomodoroSession>,
 }
 
 // -------------------------------------------------------------- entries ----
@@ -722,6 +808,10 @@ pub struct SettingsUpdate {
 pub const WEAR_PROTOCOL_VERSION: u8 = 1;
 /// Goals included in a snapshot (keeps the payload well under 4 KB).
 pub const WEAR_MAX_GOALS: usize = 5;
+/// Projects offered by the watch's Quick Start picker (non-archived, by name).
+pub const WEAR_MAX_PROJECTS: usize = 12;
+/// Tags offered by the watch's Quick Start picker (non-archived, by name).
+pub const WEAR_MAX_TAGS: usize = 12;
 /// Recently acknowledged `client_action_id`s echoed in every snapshot.
 pub const WEAR_MAX_ACKED_IDS: usize = 20;
 /// Bezel scrubbing range (± one day).
@@ -752,6 +842,10 @@ pub struct WearTimer {
     /// `client_action_id` of the watch action that started this timer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_ref: Option<String>,
+    /// Badge of the timer: its quick activity's icon, else its project's.
+    /// Older watches ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -760,6 +854,27 @@ pub struct WearQuickActivity {
     pub name: String,
     pub color: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
+/// Compact project for the watch's Quick Start picker.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WearProject {
+    pub id: Uuid,
+    pub name: String,
+    pub color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
+/// Compact tag for the watch's Quick Start picker (`color` is always set:
+/// tags without one get the default project color).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WearTag {
+    pub id: Uuid,
+    pub name: String,
+    pub color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
 }
 
@@ -798,6 +913,230 @@ pub struct WearSnapshot {
     /// Most recent `client_action_id`s the server has applied (newest first).
     #[serde(default)]
     pub acked_action_ids: Vec<String>,
+    /// Resolved dark accent (`#RRGGBB`, ≥ 5:1 on black) for the active arc;
+    /// Copper Ember `#FFAF91` when the user's choice cannot pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent_dark_hex: Option<String>,
+    /// The account's guided Pomodoro session, when one exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pomodoro: Option<WearPomodoro>,
+    /// Non-archived projects for Quick Start (≤ [`WEAR_MAX_PROJECTS`], by
+    /// name). Omitted when empty; older watches ignore it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<WearProject>,
+    /// Non-archived tags for Quick Start (≤ [`WEAR_MAX_TAGS`], by name).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<WearTag>,
+}
+
+/// Compact Pomodoro summary for watches (`PomodoroSummary` in the bridge).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WearPomodoro {
+    /// `idle | focus | short_break | long_break`.
+    pub phase: crate::models::PomodoroPhase,
+    pub cycle_index: u32,
+    pub cycles_per_long_break: u32,
+    pub focus_seconds: i64,
+    pub short_seconds: i64,
+    pub long_seconds: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_id: Option<Uuid>,
+    pub block_id: String,
+    /// When the running block or break completes (epoch ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
+    /// Seconds left at `server_time_ms`.
+    pub remaining_seconds: i64,
+}
+
+impl WearPomodoro {
+    pub fn from_session(s: &PomodoroSession, now: DateTime<Utc>) -> Self {
+        let remaining_seconds = match (s.phase, s.due_at, s.paused) {
+            (crate::models::PomodoroPhase::Idle, _, _) | (_, None, _) | (_, _, true) => {
+                s.remaining_seconds
+            }
+            (_, Some(due), false) => ((due - now).num_milliseconds().max(0) + 999) / 1000,
+        };
+        Self {
+            phase: s.phase,
+            cycle_index: s.cycle_index,
+            cycles_per_long_break: s.cycles_per_long_break,
+            focus_seconds: s.focus_seconds,
+            short_seconds: s.short_seconds,
+            long_seconds: s.long_seconds,
+            entry_id: s.entry_id,
+            block_id: s.block_id.clone(),
+            due_at_ms: s.due_at.map(|d| d.timestamp_millis()),
+            paused: s.paused,
+            remaining_seconds: remaining_seconds.max(0),
+        }
+    }
+}
+
+// -------------------------------------------------- report attachments ----
+
+/// Default and maximum page size of `GET /reports/attachments`.
+pub const REPORT_ATTACHMENTS_DEFAULT_LIMIT: u32 = 12;
+pub const REPORT_ATTACHMENTS_MAX_LIMIT: u32 = 50;
+
+/// `GET /reports/attachments`: files of the entries a filtered report shows.
+///
+/// Same semantics as the Reports screen (`entriesBetween` + `filterEntries`):
+/// `from`/`to` are inclusive local dates in the user's timezone, an entry
+/// matches when it overlaps the range; `project_ids` (comma separated) and
+/// `include_unassigned` («Sin proyecto», also accepted as `__none__` in
+/// `project_ids`) restrict projects; `tag_ids` matches any of the tags.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReportAttachmentsQuery {
+    pub from: Option<NaiveDate>,
+    pub to: Option<NaiveDate>,
+    #[serde(default)]
+    pub project_ids: Option<String>,
+    #[serde(default)]
+    pub tag_ids: Option<String>,
+    #[serde(default)]
+    pub include_unassigned: Option<bool>,
+    /// Opaque `next_cursor` of the previous page.
+    #[serde(default)]
+    pub cursor: Option<String>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// Sentinel the web uses for «Sin proyecto» in project filters.
+pub const NO_PROJECT_FILTER: &str = "__none__";
+
+/// Parsed filters of [`ReportAttachmentsQuery`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ReportAttachmentsFilter {
+    pub project_ids: Vec<Uuid>,
+    pub include_unassigned: bool,
+    pub tag_ids: Vec<Uuid>,
+}
+
+impl ReportAttachmentsFilter {
+    /// `true` when the project filter is active (any id or «Sin proyecto»).
+    pub fn filters_projects(&self) -> bool {
+        !self.project_ids.is_empty() || self.include_unassigned
+    }
+
+    /// Mirrors `filterEntries` in `apps/web/src/lib/analytics.ts`.
+    pub fn matches(&self, e: &TimeEntry) -> bool {
+        if e.deleted_at.is_some() {
+            return false;
+        }
+        if self.filters_projects() {
+            let ok = match e.project_id {
+                Some(p) => self.project_ids.contains(&p),
+                None => self.include_unassigned,
+            };
+            if !ok {
+                return false;
+            }
+        }
+        self.tag_ids.is_empty() || e.tag_ids.iter().any(|t| self.tag_ids.contains(t))
+    }
+}
+
+impl ReportAttachmentsQuery {
+    pub fn filter(&self) -> crate::error::CoreResult<ReportAttachmentsFilter> {
+        let ids = |field: &str, raw: Option<&str>| -> crate::error::CoreResult<(Vec<Uuid>, bool)> {
+            let mut out = Vec::new();
+            let mut none = false;
+            for part in raw
+                .unwrap_or("")
+                .split(',')
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+            {
+                if part == NO_PROJECT_FILTER {
+                    none = true;
+                    continue;
+                }
+                let id = Uuid::parse_str(part).map_err(|_| {
+                    crate::error::CoreError::validation(field, "must be comma separated UUIDs")
+                })?;
+                if !out.contains(&id) {
+                    out.push(id);
+                }
+            }
+            if out.len() > 500 {
+                return Err(crate::error::CoreError::validation(
+                    field,
+                    "at most 500 ids",
+                ));
+            }
+            Ok((out, none))
+        };
+        let (project_ids, none) = ids("project_ids", self.project_ids.as_deref())?;
+        let (tag_ids, _) = ids("tag_ids", self.tag_ids.as_deref())?;
+        Ok(ReportAttachmentsFilter {
+            project_ids,
+            include_unassigned: none || self.include_unassigned.unwrap_or(false),
+            tag_ids,
+        })
+    }
+
+    /// Page size clamped to `1..=50` (default 12).
+    pub fn page_size(&self) -> u32 {
+        self.limit
+            .unwrap_or(REPORT_ATTACHMENTS_DEFAULT_LIMIT)
+            .clamp(1, REPORT_ATTACHMENTS_MAX_LIMIT)
+    }
+}
+
+/// One file in «Evidencias / Multimedia» with a reference to its entry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReportAttachmentItem {
+    /// Attachment id (download: `GET /attachments/{id}/content`).
+    pub id: Uuid,
+    pub entry_id: Uuid,
+    pub entry_description: String,
+    pub entry_start_at: DateTime<Utc>,
+    /// `logged` or `planned`.
+    pub entry_type: EntryKind,
+    pub project_id: Option<Uuid>,
+    pub filename: String,
+    pub mime_type: String,
+    pub size_bytes: i64,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReportAttachmentsPage {
+    pub items: Vec<ReportAttachmentItem>,
+    pub next_cursor: Option<String>,
+}
+
+/// Keyset cursor of [`ReportAttachmentsPage`]: `"<entry start ms>_<attachment id>"`.
+pub fn encode_attachment_cursor(start_ms: i64, attachment_id: Uuid) -> String {
+    format!("{start_ms}_{attachment_id}")
+}
+
+pub fn decode_attachment_cursor(cursor: &str) -> crate::error::CoreResult<(i64, Uuid)> {
+    let bad = || crate::error::CoreError::validation("cursor", "invalid cursor");
+    let (ms, id) = cursor.trim().split_once('_').ok_or_else(bad)?;
+    Ok((
+        ms.parse().map_err(|_| bad())?,
+        Uuid::parse_str(id).map_err(|_| bad())?,
+    ))
+}
+
+// -------------------------------------------------------- entry split ----
+
+/// `POST /entries/{id}/split`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SplitEntryRequest {
+    pub split_at: DateTime<Utc>,
+}
+
+/// The shortened original (`first`, keeps notes and files) and the new entry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SplitEntryResponse {
+    pub first: TimeEntry,
+    pub second: TimeEntry,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -836,10 +1175,18 @@ pub struct WearActionRequest {
     /// offline taps keep their real time.
     #[serde(default)]
     pub client_ts_ms: Option<i64>,
+    /// `start` only: start a new timer on this project (Quick Start).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<Uuid>,
+    /// `start` only: start a new timer with this tag (Quick Start).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag_id: Option<Uuid>,
 }
 
 impl WearActionRequest {
-    /// Validates field shapes (references are resolved by storage).
+    /// Validates field shapes (references are resolved by storage). `start`
+    /// needs no reference at all: without one it starts a free, untagged
+    /// timer.
     pub fn validate(&self) -> crate::error::CoreResult<()> {
         use crate::error::CoreError;
         for (field, v) in [
@@ -975,6 +1322,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(s.v, 1);
+        assert!(s.projects.is_empty() && s.tags.is_empty());
+        // Empty catalogs are omitted from the wire.
+        let v = serde_json::to_value(&s).unwrap();
+        assert!(v.get("projects").is_none() && v.get("tags").is_none());
+        // Quick Start: a bare `start` and a project/tag start are valid.
+        for body in [
+            r#"{"action":"start"}"#,
+            r#"{"action":"start","project_id":"00000000-0000-0000-0000-000000000001"}"#,
+            r#"{"action":"start","tag_id":"00000000-0000-0000-0000-000000000002"}"#,
+        ] {
+            let r: WearActionRequest = serde_json::from_str(body).unwrap();
+            r.validate().unwrap();
+        }
+        let r: WearActionRequest = serde_json::from_str(r#"{"action":"start"}"#).unwrap();
+        let v = serde_json::to_value(&r).unwrap();
+        assert!(v.get("project_id").is_none() && v.get("tag_id").is_none());
     }
 
     #[test]

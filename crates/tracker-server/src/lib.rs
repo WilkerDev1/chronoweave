@@ -27,7 +27,8 @@ use tracker_storage::Store;
 pub use config::{Config, GoogleConfig};
 use error::ApiError;
 use routes::{
-    account as acc, admin as adm, auth as a, catalog as c, entries as e, google as g, insights as i,
+    account as acc, admin as adm, auth as a, catalog as c, entries as e, google as g,
+    insights as i, pomodoro as p,
 };
 
 /// 25 MiB attachment + multipart overhead.
@@ -157,6 +158,12 @@ fn api_router(config: &Config) -> Router<AppState> {
         .route("/timers/{id}/pause", post(e::pause_timer))
         .route("/timers/{id}/resume", post(e::resume_timer))
         .route("/timers/{id}/stop", post(e::stop_timer))
+        // pomodoro (the focus block is a normal timer; breaks are not logged)
+        .route("/pomodoro", get(p::get_pomodoro))
+        .route("/pomodoro/start", post(p::start_pomodoro))
+        .route("/pomodoro/break", post(p::start_break))
+        .route("/pomodoro/skip", post(p::skip_break))
+        .route("/pomodoro/reset", post(p::reset))
         // entries
         .route("/entries", get(e::list_entries).post(e::create_entry))
         .route(
@@ -166,6 +173,7 @@ fn api_router(config: &Config) -> Router<AppState> {
                 .delete(e::delete_entry),
         )
         .route("/entries/{id}/restore", post(e::restore_entry))
+        .route("/entries/{id}/split", post(e::split_entry))
         .route(
             "/entries/{id}/attachments",
             get(e::list_attachments)
@@ -188,6 +196,7 @@ fn api_router(config: &Config) -> Router<AppState> {
         // reports & settings
         .route("/reports/analytics", get(i::analytics))
         .route("/reports/export.csv", get(i::export_csv))
+        .route("/reports/attachments", get(i::report_attachments))
         .route("/settings", get(i::get_settings).put(i::put_settings))
         // backup & sync
         .route("/backup", get(i::backup))
@@ -247,6 +256,16 @@ pub async fn bootstrap_admin(state: &AppState) -> Result<bool, String> {
         .await
         .map_err(|e| format!("cannot promote {email}: {e}"))?;
     Ok(user.is_some())
+}
+
+/// How often due Pomodoro blocks and breaks are closed.
+pub const POMODORO_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Resolves due Pomodoro sessions now (startup: the server may have been
+/// down when they expired) and then every [`POMODORO_SWEEP_INTERVAL`] until
+/// the store closes.
+pub fn spawn_pomodoro_sweeper(state: &AppState) -> tokio::task::JoinHandle<()> {
+    state.store.spawn_pomodoro_sweeper(POMODORO_SWEEP_INTERVAL)
 }
 
 /// Builds the complete application router.

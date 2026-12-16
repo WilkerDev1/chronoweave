@@ -17,6 +17,7 @@ mod catalog;
 mod entries;
 mod error;
 mod insights;
+mod pomodoro;
 mod record;
 mod seed;
 mod settings;
@@ -89,7 +90,34 @@ CREATE TABLE IF NOT EXISTS server_config (
 ";
 /// v3 → v4: browser Google-link flow (idempotent, like v3).
 const MIGRATION_V4_COLUMNS: [(&str, &str, &str); 1] = [("oauth_states", "link_user_id", "TEXT")];
-const SCHEMA_VERSION: i64 = 4;
+/// v4 → v5: server-side Pomodoro sessions (additive, idempotent).
+const MIGRATION_V5: &str = "
+CREATE TABLE IF NOT EXISTS pomodoro_sessions (
+    id                    TEXT PRIMARY KEY NOT NULL,
+    user_id               TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    block_id              TEXT NOT NULL,
+    cycle_index           INTEGER NOT NULL,
+    cycles_per_long_break INTEGER NOT NULL DEFAULT 4,
+    phase                 TEXT NOT NULL CHECK (phase IN ('idle', 'focus', 'short_break', 'long_break')),
+    entry_id              TEXT,
+    focus_seconds         INTEGER NOT NULL,
+    short_seconds         INTEGER NOT NULL,
+    long_seconds          INTEGER NOT NULL,
+    due_at                INTEGER,
+    paused                INTEGER NOT NULL DEFAULT 0,
+    remaining_seconds     INTEGER NOT NULL,
+    version               INTEGER NOT NULL,
+    updated_at            INTEGER NOT NULL,
+    UNIQUE (user_id, block_id)
+);
+CREATE INDEX IF NOT EXISTS pomodoro_due_idx ON pomodoro_sessions(phase, paused, due_at);
+CREATE INDEX IF NOT EXISTS pomodoro_user_idx ON pomodoro_sessions(user_id, updated_at);
+CREATE INDEX IF NOT EXISTS pomodoro_entry_idx ON pomodoro_sessions(user_id, entry_id) WHERE entry_id IS NOT NULL;
+";
+/// v5 → v6: optional badge on tags (additive, idempotent). The value also
+/// lives in the JSON `data`; the column keeps it queryable.
+const MIGRATION_V6_COLUMNS: [(&str, &str, &str); 1] = [("tags", "icon", "TEXT")];
+const SCHEMA_VERSION: i64 = 6;
 
 /// Broadcast after every committed change (one per sync-log row).
 #[derive(Debug, Clone, Serialize)]
@@ -209,6 +237,23 @@ async fn migrate(pool: &SqlitePool) -> StorageResult<()> {
     if version < 4 {
         add_missing_columns(&mut tx, &MIGRATION_V4_COLUMNS).await?;
     }
+    if version < 5 {
+        step(MIGRATION_V5)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| StorageError::Migration(e.to_string()))?;
+    }
+    if version < 6 {
+        add_missing_columns(&mut tx, &MIGRATION_V6_COLUMNS).await?;
+        // Backfill from the JSON payload (tags restored from newer backups).
+        sqlx::raw_sql(
+            "UPDATE tags SET icon = json_extract(data, '$.icon')
+             WHERE icon IS NULL AND json_valid(data) AND json_type(data, '$.icon') = 'text'",
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| StorageError::Migration(e.to_string()))?;
+    }
     if version > SCHEMA_VERSION {
         return Err(StorageError::Migration(format!(
             "database schema v{version} is newer than this build (v{SCHEMA_VERSION})"
@@ -278,5 +323,126 @@ impl WriteTx {
             let _ = self.events.send(n);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn user_version(store: &Store) -> i64 {
+        sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&store.read)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn v4_database_gains_pomodoro_sessions_idempotently() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let store = Store::open(&path).await.unwrap();
+        assert_eq!(user_version(&store).await, SCHEMA_VERSION);
+        // Simulate a v4 database (before Pomodoro).
+        sqlx::raw_sql("DROP TABLE pomodoro_sessions; PRAGMA user_version = 4;")
+            .execute(&store.write)
+            .await
+            .unwrap();
+        store.close().await;
+
+        let store = Store::open(&path).await.unwrap();
+        assert_eq!(user_version(&store).await, SCHEMA_VERSION);
+        let indexes: Vec<(String,)> = sqlx::query_as(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'pomodoro_sessions' ORDER BY name",
+        )
+        .fetch_all(&store.read)
+        .await
+        .unwrap();
+        let names: Vec<&str> = indexes.iter().map(|(n,)| n.as_str()).collect();
+        assert!(names.contains(&"pomodoro_due_idx"), "{names:?}");
+        store.close().await;
+        // Re-running the migration on an up-to-date database is a no-op.
+        let store = Store::open(&path).await.unwrap();
+        assert_eq!(user_version(&store).await, SCHEMA_VERSION);
+        store.close().await;
+    }
+
+    async fn has_column(store: &Store, table: &str, column: &str) -> bool {
+        let n: i64 = sqlx::query_scalar(&format!(
+            "SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = ?"
+        ))
+        .bind(column)
+        .fetch_one(&store.read)
+        .await
+        .unwrap();
+        n == 1
+    }
+
+    #[tokio::test]
+    async fn v5_database_gains_tag_icons_idempotently() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let store = Store::open(&path).await.unwrap();
+        assert_eq!(user_version(&store).await, 6);
+        assert!(has_column(&store, "tags", "icon").await);
+        let user = store
+            .create_user(crate::NewUser {
+                email: "v6@example.com".into(),
+                password_hash: Some("x".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        // Simulate a v5 database: no `icon` column, but a tag whose JSON
+        // carries one (restored from a newer backup) and an older plain tag.
+        let tag = store
+            .create_tag(
+                user.id,
+                tracker_core::api::TagInput {
+                    name: "Focus".into(),
+                    icon: Some("🎯".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let plain = store
+            .create_tag(
+                user.id,
+                tracker_core::api::TagInput {
+                    name: "Plain".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        sqlx::raw_sql("ALTER TABLE tags DROP COLUMN icon; PRAGMA user_version = 5;")
+            .execute(&store.write)
+            .await
+            .unwrap();
+        store.close().await;
+
+        let store = Store::open(&path).await.unwrap();
+        assert_eq!(user_version(&store).await, 6);
+        assert!(has_column(&store, "tags", "icon").await);
+        let icon: Option<String> = sqlx::query_scalar("SELECT icon FROM tags WHERE id = ?")
+            .bind(tag.id.to_string())
+            .fetch_one(&store.read)
+            .await
+            .unwrap();
+        assert_eq!(icon.as_deref(), Some("🎯"));
+        let none: Option<String> = sqlx::query_scalar("SELECT icon FROM tags WHERE id = ?")
+            .bind(plain.id.to_string())
+            .fetch_one(&store.read)
+            .await
+            .unwrap();
+        assert_eq!(none, None);
+        let tags = store.list_tags(user.id).await.unwrap();
+        assert_eq!(tags.len(), 2);
+        store.close().await;
+        // Idempotent on an up-to-date database.
+        let store = Store::open(&path).await.unwrap();
+        assert_eq!(user_version(&store).await, 6);
+        store.close().await;
     }
 }

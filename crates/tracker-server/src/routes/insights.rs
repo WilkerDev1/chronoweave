@@ -15,7 +15,8 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tracker_core::analytics::{AnalyticsReport, BackupBundle, ImportSummary};
 use tracker_core::api::{
-    GoalInput, GoalPatch, ReportQuery, SettingsUpdate, WearActionRequest, WearSnapshot,
+    GoalInput, GoalPatch, ReportAttachmentsPage, ReportAttachmentsQuery, ReportQuery,
+    SettingsUpdate, WearActionRequest, WearSnapshot,
 };
 use tracker_core::models::{Goal, GoalProgress, SettingsRecord};
 use tracker_core::sync::{SyncPullRequest, SyncPullResponse, SyncPushRequest, SyncPushResponse};
@@ -79,6 +80,15 @@ pub async fn analytics(
     ApiQuery(q): ApiQuery<ReportQuery>,
 ) -> ApiResult<Json<AnalyticsReport>> {
     Ok(Json(s.store.analytics(uid, q, Utc::now()).await?))
+}
+
+/// «Evidencias / Multimedia»: attachments of the filtered report, paginated.
+pub async fn report_attachments(
+    State(s): State<AppState>,
+    AuthUser(uid): AuthUser,
+    ApiQuery(q): ApiQuery<ReportAttachmentsQuery>,
+) -> ApiResult<Json<ReportAttachmentsPage>> {
+    Ok(Json(s.store.report_attachments(uid, q, Utc::now()).await?))
 }
 
 pub async fn export_csv(

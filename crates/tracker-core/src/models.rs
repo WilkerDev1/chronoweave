@@ -61,8 +61,94 @@ pub fn normalize_hex_color(field: &str, color: &str) -> CoreResult<String> {
     Ok(c.to_ascii_uppercase())
 }
 
-/// Validates a short emoji or icon key (e.g. `"🎯"` or `"code"`).
+/// `true` for a Material icon key such as `bolt`, `code` or `menu_book`
+/// (`^[a-z0-9_]{1,32}$`).
+pub fn is_material_icon_key(icon: &str) -> bool {
+    !icon.is_empty()
+        && icon.len() <= MAX_ICON_LEN
+        && icon
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// Code points that make a grapheme an emoji (pictographs, symbols, regional
+/// indicators, keycaps). Deliberately broad: the grapheme rule does the
+/// heavy lifting, this only rejects plain letters, digits and punctuation.
+fn is_emoji_code_point(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x00A9 | 0x00AE | 0x203C | 0x2049 | 0x2122 | 0x2139 | 0x20E3 | 0x3030 | 0x303D
+            | 0x3297 | 0x3299
+            | 0x2190..=0x21FF
+            | 0x2300..=0x23FF
+            | 0x24C2
+            | 0x25A0..=0x25FF
+            | 0x2600..=0x27BF
+            | 0x2934..=0x2935
+            | 0x2B00..=0x2BFF
+            | 0x1F000..=0x1FAFF
+    )
+}
+
+/// `true` when `icon` is exactly one extended grapheme cluster that is an
+/// emoji: accepts ZWJ sequences (👩🏽‍💻), flags (🇩🇴), keycaps (1️⃣) and
+/// variation selectors (❤️); rejects two emojis, words and control chars.
+pub fn is_single_emoji(icon: &str) -> bool {
+    use unicode_segmentation::UnicodeSegmentation;
+    if icon.is_empty()
+        || icon.chars().count() > MAX_ICON_LEN
+        || icon.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return false;
+    }
+    let mut graphemes = icon.graphemes(true);
+    graphemes.next().is_some()
+        && graphemes.next().is_none()
+        && icon.chars().any(is_emoji_code_point)
+}
+
+/// Validates a badge for a project, tag or quick activity: a Material icon
+/// key (`bolt`, `menu_book`) or a single emoji grapheme (`👩🏽‍💻`, `🇩🇴`,
+/// `❤️`). Blank means none. Used for every value a client sends.
 pub fn normalize_icon(field: &str, icon: Option<&str>) -> CoreResult<Option<String>> {
+    let Some(icon) = icon else { return Ok(None) };
+    let icon = icon.trim();
+    if icon.is_empty() {
+        return Ok(None);
+    }
+    if is_material_icon_key(icon) || is_single_emoji(icon) {
+        return Ok(Some(icon.to_string()));
+    }
+    Err(CoreError::validation(
+        field,
+        "must be a Material icon key (e.g. \"bolt\") or a single emoji",
+    ))
+}
+
+/// Icon carried by a sync push (or any full-record write from a client): a
+/// value identical to the stored one keeps the lenient legacy rules (older
+/// builds accepted any short token, so re-pushing an unchanged record never
+/// fails); any new or changed value must pass [`normalize_icon`].
+pub fn normalize_synced_icon(
+    field: &str,
+    incoming: Option<&str>,
+    existing: Option<&str>,
+) -> CoreResult<Option<String>> {
+    fn trimmed(v: Option<&str>) -> Option<&str> {
+        v.map(str::trim).filter(|v| !v.is_empty())
+    }
+    let incoming_t = trimmed(incoming);
+    if incoming_t.is_some() && incoming_t == trimmed(existing) {
+        normalize_stored_icon(field, incoming)
+    } else {
+        normalize_icon(field, incoming)
+    }
+}
+
+/// Lenient check for icons already stored (older builds accepted any short
+/// token): editing other fields of a record never invalidates its icon.
+/// New values go through [`normalize_icon`] first.
+pub fn normalize_stored_icon(field: &str, icon: Option<&str>) -> CoreResult<Option<String>> {
     let Some(icon) = icon else { return Ok(None) };
     let icon = icon.trim();
     if icon.is_empty() {
@@ -266,7 +352,7 @@ impl Project {
     pub fn validate(&mut self) -> CoreResult<()> {
         self.name = validate_name("name", &self.name)?;
         self.color = normalize_hex_color("color", &self.color)?;
-        self.icon = normalize_icon("icon", self.icon.as_deref())?;
+        self.icon = normalize_stored_icon("icon", self.icon.as_deref())?;
         Ok(())
     }
 }
@@ -308,6 +394,9 @@ pub struct Tag {
     pub name: String,
     #[serde(default)]
     pub color: Option<String>,
+    /// Optional badge: Material icon key or a single emoji (older JSON has none).
+    #[serde(default)]
+    pub icon: Option<String>,
     #[serde(default)]
     pub archived: bool,
     #[serde(default)]
@@ -325,6 +414,7 @@ impl Tag {
             .as_deref()
             .map(|c| normalize_hex_color("color", c))
             .transpose()?;
+        self.icon = normalize_stored_icon("icon", self.icon.as_deref())?;
         Ok(())
     }
 }
@@ -369,7 +459,7 @@ impl QuickActivity {
         self.name = validate_name("name", &self.name)?;
         validate_len("description", &self.description, MAX_DESCRIPTION_LEN)?;
         self.color = normalize_hex_color("color", &self.color)?;
-        self.icon = normalize_icon("icon", self.icon.as_deref())?;
+        self.icon = normalize_stored_icon("icon", self.icon.as_deref())?;
         validate_tag_ids("tag_ids", &self.tag_ids)?;
         if self.task_id.is_some() && self.project_id.is_none() {
             return Err(CoreError::validation(
@@ -920,6 +1010,76 @@ impl TimeEntry {
         }
         Ok(())
     }
+
+    /// Splits a completed entry at `at` («Dividir aquí»). Returns the
+    /// shortened original (keeps id, notes and attachments) and a new entry
+    /// `second_id` with the remaining segments and the same description,
+    /// project, task, tags, quick activity and kind (no notes, no files).
+    /// A segment that contains `at` is cut in two; pauses on either side are
+    /// preserved. `at` must lie strictly inside `(start, end)`.
+    pub fn split_at(
+        &self,
+        at: DateTime<Utc>,
+        second_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> CoreResult<(TimeEntry, TimeEntry)> {
+        if self.state != TimerState::Completed {
+            return Err(CoreError::validation(
+                "state",
+                "stop the timer before splitting it",
+            ));
+        }
+        let (Some(first_start), Some(last_end)) = (
+            self.segments.first().map(|s| s.started_at),
+            self.segments.last().and_then(|s| s.ended_at),
+        ) else {
+            return Err(CoreError::validation(
+                "segments",
+                "an entry needs at least one closed segment",
+            ));
+        };
+        if at <= first_start || at >= last_end {
+            return Err(CoreError::validation(
+                "split_at",
+                "must be strictly between the start and the end of the entry",
+            ));
+        }
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        for seg in &self.segments {
+            let end = seg.ended_at.unwrap_or(seg.started_at);
+            if end <= at {
+                before.push(*seg);
+            } else if seg.started_at >= at {
+                after.push(*seg);
+            } else {
+                before.push(TimerSegment::closed(seg.started_at, at));
+                after.push(TimerSegment::closed(at, end));
+            }
+        }
+        let mut first = self.clone();
+        first.segments = before;
+        first.normalize();
+        let mut second = TimeEntry::base(
+            second_id,
+            self.user_id,
+            EntryFields {
+                description: self.description.clone(),
+                notes: String::new(),
+                project_id: self.project_id,
+                task_id: self.task_id,
+                tag_ids: self.tag_ids.clone(),
+                quick_activity_id: self.quick_activity_id,
+            },
+            now,
+        );
+        second.kind = self.kind;
+        second.segments = after;
+        second.normalize();
+        first.validate()?;
+        second.validate()?;
+        Ok((first, second))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1124,6 +1284,16 @@ pub struct UserSettings {
     pub keyboard_shortcuts: bool,
     /// Warn when a timer runs longer than this (0 disables the warning).
     pub long_timer_hours: u16,
+    /// Accent palette: `copper_ember` (default when absent), `mineral_sage`,
+    /// `warm_ochre`, `deep_baltic`, `espresso_clay` or `custom`. `None` means
+    /// "not set" (older JSON): saving settings without it keeps the stored one.
+    pub accent_preset: Option<String>,
+    /// `#RRGGBB` seed used when `accent_preset == "custom"`.
+    pub custom_accent_hex: Option<String>,
+    /// `comfortable` (default when absent) or `compact`.
+    pub density: Option<String>,
+    /// Offer to review the interval after 10 idle minutes (off when absent).
+    pub idle_reminder_enabled: Option<bool>,
 }
 
 impl Default for UserSettings {
@@ -1144,6 +1314,10 @@ impl Default for UserSettings {
             planned_project_color: true,
             keyboard_shortcuts: true,
             long_timer_hours: 8,
+            accent_preset: None,
+            custom_accent_hex: None,
+            density: None,
+            idle_reminder_enabled: None,
         }
     }
 }
@@ -1173,7 +1347,67 @@ impl UserSettings {
                 "must be between 0 and 72",
             ));
         }
+        if let Some(p) = self.accent_preset.as_deref() {
+            crate::appearance::validate_accent_preset(p)?;
+        }
+        self.custom_accent_hex = self
+            .custom_accent_hex
+            .as_deref()
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+            .map(|h| normalize_hex_color("custom_accent_hex", h))
+            .transpose()?;
+        if self.accent_preset.as_deref() == Some(crate::appearance::ACCENT_CUSTOM)
+            && self.custom_accent_hex.is_none()
+        {
+            return Err(CoreError::validation(
+                "custom_accent_hex",
+                "required when accent_preset is custom",
+            ));
+        }
+        if let Some(d) = self.density.as_deref() {
+            crate::appearance::validate_density(d)?;
+        }
         Ok(())
+    }
+
+    /// Effective accent preset (`copper_ember` when unset).
+    pub fn accent_preset_or_default(&self) -> &str {
+        self.accent_preset
+            .as_deref()
+            .unwrap_or(crate::appearance::ACCENT_COPPER_EMBER)
+    }
+
+    /// Effective density (`comfortable` when unset).
+    pub fn density_or_default(&self) -> &str {
+        self.density
+            .as_deref()
+            .unwrap_or(crate::appearance::DENSITY_COMFORTABLE)
+    }
+
+    /// Dark accent for Wear OS (≥ 5:1 on black, Copper Ember fallback).
+    pub fn wear_accent_dark_hex(&self) -> String {
+        crate::appearance::resolve_wear_accent_dark_hex(
+            self.accent_preset.as_deref(),
+            self.custom_accent_hex.as_deref(),
+        )
+    }
+
+    /// Settings saved by a client that predates the appearance fields leave
+    /// them out: keep the stored values instead of resetting the look.
+    pub fn keep_unset_appearance_from(&mut self, stored: &UserSettings) {
+        if self.accent_preset.is_none() {
+            self.accent_preset = stored.accent_preset.clone();
+            if self.custom_accent_hex.is_none() {
+                self.custom_accent_hex = stored.custom_accent_hex.clone();
+            }
+        }
+        if self.density.is_none() {
+            self.density = stored.density.clone();
+        }
+        if self.idle_reminder_enabled.is_none() {
+            self.idle_reminder_enabled = stored.idle_reminder_enabled;
+        }
     }
 
     pub fn tz(&self) -> chrono_tz::Tz {
@@ -1200,6 +1434,304 @@ pub struct Catalog {
     pub tasks: Vec<Task>,
     pub tags: Vec<Tag>,
     pub quick_activities: Vec<QuickActivity>,
+}
+
+// ---------------------------------------------------------------------------
+// Pomodoro
+// ---------------------------------------------------------------------------
+
+/// Focus blocks per set before the long break.
+pub const DEFAULT_POMODORO_CYCLES: u32 = 4;
+pub const MAX_POMODORO_CYCLES: u32 = 12;
+/// Upper bound for one focus block or break (one day).
+pub const MAX_POMODORO_SECONDS: i64 = 86_400;
+pub const MAX_POMODORO_BLOCK_ID_LEN: usize = 64;
+
+/// Phase of the guided Pomodoro cycle. Breaks are never logged as time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PomodoroPhase {
+    #[default]
+    Idle,
+    Focus,
+    ShortBreak,
+    LongBreak,
+}
+
+impl PomodoroPhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Focus => "focus",
+            Self::ShortBreak => "short_break",
+            Self::LongBreak => "long_break",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        [Self::Idle, Self::Focus, Self::ShortBreak, Self::LongBreak]
+            .into_iter()
+            .find(|p| p.as_str() == s)
+    }
+
+    pub fn is_break(self) -> bool {
+        matches!(self, Self::ShortBreak | Self::LongBreak)
+    }
+}
+
+/// One guided focus block (`block_id`) and the breaks that follow it. The
+/// account's current session is its most recently started block.
+///
+/// State model (server is authoritative; clients mirror it in `timer.ts`):
+/// * `focus` — the linked `entry_id` is a normal timer. `due_at` = start of
+///   the open segment + (`focus_seconds` − closed segments); `null` and
+///   `paused = true` while the entry is paused. `remaining_seconds` is a
+///   snapshot; clients compute `max(0, focus − elapsed(entry))`.
+/// * focus reaches `due_at` → the entry is stopped **at** `due_at`,
+///   `cycle_index` advances once (wrapping `cycles_per_long_break` → 1) and
+///   the phase becomes `idle` with `remaining_seconds = 0`: **break ready**.
+///   The break that follows is long when `cycle_index == 1` (the set wrapped).
+/// * stopping early or deleting the entry cancels the block: `idle`,
+///   `remaining_seconds = focus_seconds`, cycle unchanged.
+/// * `short_break` / `long_break` run for their seconds (`due_at`) and end in
+///   `idle` with `remaining_seconds = focus_seconds` (ready for the next
+///   focus, which always needs an explicit start).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PomodoroSession {
+    pub id: Uuid,
+    /// Owner (never serialised; storage sets it).
+    #[serde(skip)]
+    pub user_id: Uuid,
+    /// Client idempotency key of the focus block.
+    pub block_id: String,
+    /// 1-based index of the current (or next) focus block in the set.
+    pub cycle_index: u32,
+    pub cycles_per_long_break: u32,
+    pub phase: PomodoroPhase,
+    pub entry_id: Option<Uuid>,
+    pub focus_seconds: i64,
+    pub short_seconds: i64,
+    pub long_seconds: i64,
+    /// When the running focus block or break completes.
+    pub due_at: Option<DateTime<Utc>>,
+    pub paused: bool,
+    pub remaining_seconds: i64,
+    pub version: i64,
+    pub updated_at: DateTime<Utc>,
+}
+
+fn ceil_secs(ms: i64) -> i64 {
+    (ms.max(0) + 999) / 1000
+}
+
+impl PomodoroSession {
+    /// Validates durations, cycles and the block id.
+    pub fn validate_config(
+        block_id: &str,
+        focus_seconds: i64,
+        short_seconds: i64,
+        long_seconds: i64,
+        cycles: u32,
+    ) -> CoreResult<()> {
+        let id = block_id.trim();
+        if id.is_empty()
+            || id.len() > MAX_POMODORO_BLOCK_ID_LEN
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(CoreError::validation(
+                "block_id",
+                "must be 1-64 characters of [A-Za-z0-9_-]",
+            ));
+        }
+        for (field, v) in [
+            ("focus_seconds", focus_seconds),
+            ("short_seconds", short_seconds),
+            ("long_seconds", long_seconds),
+        ] {
+            if !(1..=MAX_POMODORO_SECONDS).contains(&v) {
+                return Err(CoreError::validation(
+                    field,
+                    "must be a positive number of seconds up to one day",
+                ));
+            }
+        }
+        if !(1..=MAX_POMODORO_CYCLES).contains(&cycles) {
+            return Err(CoreError::validation(
+                "cycles_per_long_break",
+                "must be between 1 and 12",
+            ));
+        }
+        Ok(())
+    }
+
+    /// A focus block just completed and its break has not started or been skipped.
+    pub fn break_ready(&self) -> bool {
+        self.phase == PomodoroPhase::Idle && self.remaining_seconds == 0
+    }
+
+    /// The break offered after the block that just completed.
+    pub fn break_phase(&self) -> PomodoroPhase {
+        if self.cycle_index <= 1 {
+            PomodoroPhase::LongBreak
+        } else {
+            PomodoroPhase::ShortBreak
+        }
+    }
+
+    /// When a running focus entry reaches `focus_seconds` of worked time.
+    pub fn focus_due_at(&self, entry: &TimeEntry) -> Option<DateTime<Utc>> {
+        let since = entry.running_since()?;
+        let left = self.focus_seconds * 1000 - entry.accumulated_ms();
+        Some(since + chrono::Duration::milliseconds(left))
+    }
+
+    fn touch(&mut self, now: DateTime<Utc>) {
+        self.version += 1;
+        self.updated_at = now;
+    }
+
+    /// Focus reached its target: advance the cycle once, break ready.
+    pub fn complete_focus(&mut self, now: DateTime<Utc>) {
+        self.cycle_index = if self.cycle_index >= self.cycles_per_long_break {
+            1
+        } else {
+            self.cycle_index + 1
+        };
+        self.phase = PomodoroPhase::Idle;
+        self.due_at = None;
+        self.paused = false;
+        self.remaining_seconds = 0;
+        self.touch(now);
+    }
+
+    /// Back to "ready for the next focus" without touching the cycle.
+    fn settle_idle(&mut self, now: DateTime<Utc>) {
+        self.phase = PomodoroPhase::Idle;
+        self.due_at = None;
+        self.paused = false;
+        self.remaining_seconds = self.focus_seconds;
+        self.touch(now);
+    }
+
+    /// Early stop or discard of the focus entry: no cycle is counted.
+    pub fn cancel_focus(&mut self, now: DateTime<Utc>) {
+        self.settle_idle(now);
+    }
+
+    /// Undoes [`Self::complete_focus`]: the user's real stop came before
+    /// `due_at` (e.g. an offline stop synced after the sweeper closed the
+    /// block). The cycle steps back once and no break is offered.
+    pub fn revert_completion(&mut self, now: DateTime<Utc>) {
+        self.cycle_index = if self.cycle_index <= 1 {
+            self.cycles_per_long_break.max(1)
+        } else {
+            self.cycle_index - 1
+        };
+        self.settle_idle(now);
+    }
+
+    /// A break ended (or was superseded by a new focus block).
+    pub fn finish_break(&mut self, now: DateTime<Utc>) {
+        self.settle_idle(now);
+    }
+
+    /// Mirrors the linked focus entry after any change to it. Returns whether
+    /// the session changed. Never edits the entry.
+    pub fn sync_with_entry(&mut self, entry: &TimeEntry, now: DateTime<Utc>) -> bool {
+        if self.phase != PomodoroPhase::Focus || self.entry_id != Some(entry.id) {
+            return false;
+        }
+        if entry.deleted_at.is_some() {
+            self.cancel_focus(now);
+            return true;
+        }
+        let focus_ms = self.focus_seconds * 1000;
+        let elapsed = entry.elapsed_ms(now);
+        match entry.state {
+            TimerState::Completed => {
+                if elapsed >= focus_ms {
+                    self.complete_focus(now);
+                } else {
+                    self.cancel_focus(now);
+                }
+                true
+            }
+            TimerState::Paused => {
+                let remaining = ceil_secs(focus_ms - elapsed);
+                let changed =
+                    !self.paused || self.due_at.is_some() || self.remaining_seconds != remaining;
+                if changed {
+                    self.paused = true;
+                    self.due_at = None;
+                    self.remaining_seconds = remaining;
+                    self.touch(now);
+                }
+                changed
+            }
+            TimerState::Running => {
+                let due = self.focus_due_at(entry);
+                let remaining = ceil_secs(focus_ms - elapsed);
+                let changed = self.paused || self.due_at != due;
+                if changed {
+                    self.paused = false;
+                    self.due_at = due;
+                    self.remaining_seconds = remaining;
+                    self.touch(now);
+                }
+                changed
+            }
+        }
+    }
+
+    /// Starts the break offered after a completed focus block.
+    pub fn start_break(&mut self, now: DateTime<Utc>) -> CoreResult<()> {
+        if self.phase.is_break() {
+            return Ok(());
+        }
+        if !self.break_ready() {
+            return Err(CoreError::InvalidState(
+                "a break can only start after a completed focus block".into(),
+            ));
+        }
+        let phase = self.break_phase();
+        let secs = if phase == PomodoroPhase::LongBreak {
+            self.long_seconds
+        } else {
+            self.short_seconds
+        };
+        self.phase = phase;
+        self.paused = false;
+        self.remaining_seconds = secs;
+        self.due_at = Some(now + chrono::Duration::seconds(secs));
+        self.touch(now);
+        Ok(())
+    }
+
+    /// Skips the pending or running break. Returns whether anything changed.
+    pub fn skip_break(&mut self, now: DateTime<Utc>) -> CoreResult<bool> {
+        match self.phase {
+            PomodoroPhase::Focus => Err(CoreError::InvalidState(
+                "a focus block is running; stop it instead".into(),
+            )),
+            PomodoroPhase::ShortBreak | PomodoroPhase::LongBreak => {
+                self.finish_break(now);
+                Ok(true)
+            }
+            PomodoroPhase::Idle if self.break_ready() => {
+                self.finish_break(now);
+                Ok(true)
+            }
+            PomodoroPhase::Idle => Ok(false),
+        }
+    }
+
+    /// Back to the first block of the set (the caller stops a running focus entry).
+    pub fn reset(&mut self, now: DateTime<Utc>) {
+        self.cycle_index = 1;
+        self.settle_idle(now);
+    }
 }
 
 #[cfg(test)]
@@ -1405,6 +1937,338 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&GoalScope::Project(id)).unwrap(),
             format!(r#"{{"type":"project","id":"{id}"}}"#)
+        );
+    }
+    fn pomodoro(entry: &TimeEntry) -> PomodoroSession {
+        let mut s = PomodoroSession {
+            id: Uuid::new_v4(),
+            user_id: entry.user_id,
+            block_id: "b1".into(),
+            cycle_index: 1,
+            cycles_per_long_break: 4,
+            phase: PomodoroPhase::Focus,
+            entry_id: Some(entry.id),
+            focus_seconds: 25 * 60,
+            short_seconds: 5 * 60,
+            long_seconds: 20 * 60,
+            due_at: None,
+            paused: false,
+            remaining_seconds: 25 * 60,
+            version: 1,
+            updated_at: t(9, 0),
+        };
+        s.sync_with_entry(entry, t(9, 0));
+        s
+    }
+
+    #[test]
+    fn pomodoro_due_follows_pauses_and_completion_advances_once() {
+        let mut e = running();
+        let mut s = pomodoro(&e);
+        assert_eq!(s.due_at, Some(t(9, 25)));
+        e.pause(t(9, 10)).unwrap();
+        assert!(s.sync_with_entry(&e, t(9, 10)));
+        assert!(s.paused && s.due_at.is_none());
+        assert_eq!(s.remaining_seconds, 15 * 60);
+        e.resume(t(9, 20)).unwrap();
+        assert!(s.sync_with_entry(&e, t(9, 20)));
+        assert_eq!(s.due_at, Some(t(9, 35)));
+        // Unchanged entry: no version churn.
+        let v = s.version;
+        assert!(!s.sync_with_entry(&e, t(9, 21)));
+        assert_eq!(s.version, v);
+        e.stop(t(9, 35)).unwrap();
+        assert!(s.sync_with_entry(&e, t(9, 35)));
+        assert!(s.break_ready());
+        assert_eq!(s.cycle_index, 2);
+        assert_eq!(s.break_phase(), PomodoroPhase::ShortBreak);
+        s.start_break(t(9, 36)).unwrap();
+        assert_eq!(s.phase, PomodoroPhase::ShortBreak);
+        assert_eq!(s.due_at, Some(t(9, 41)));
+        s.finish_break(t(9, 41));
+        assert_eq!(s.phase, PomodoroPhase::Idle);
+        assert_eq!(s.cycle_index, 2);
+        assert!(!s.break_ready());
+    }
+
+    #[test]
+    fn pomodoro_early_stop_and_delete_cancel_without_counting() {
+        let mut e = running();
+        let mut s = pomodoro(&e);
+        e.stop(t(9, 10)).unwrap();
+        assert!(s.sync_with_entry(&e, t(9, 10)));
+        assert_eq!(s.phase, PomodoroPhase::Idle);
+        assert_eq!(s.cycle_index, 1);
+        assert!(!s.break_ready());
+        assert!(s.start_break(t(9, 11)).is_err());
+
+        let mut e = running();
+        let mut s = pomodoro(&e);
+        e.deleted_at = Some(t(9, 5));
+        assert!(s.sync_with_entry(&e, t(9, 5)));
+        assert_eq!(s.cycle_index, 1);
+        assert_eq!(s.remaining_seconds, 25 * 60);
+    }
+
+    #[test]
+    fn pomodoro_fourth_block_wraps_to_a_long_break() {
+        let mut e = running();
+        let mut s = pomodoro(&e);
+        s.cycle_index = 4;
+        e.stop(t(9, 25)).unwrap();
+        s.sync_with_entry(&e, t(9, 25));
+        assert_eq!(s.cycle_index, 1);
+        assert_eq!(s.break_phase(), PomodoroPhase::LongBreak);
+        s.start_break(t(9, 25)).unwrap();
+        assert_eq!(s.phase, PomodoroPhase::LongBreak);
+        assert_eq!(s.due_at, Some(t(9, 45)));
+        assert!(s.skip_break(t(9, 30)).unwrap());
+        assert_eq!(s.phase, PomodoroPhase::Idle);
+        assert!(
+            PomodoroSession::validate_config("bad id!", 60, 60, 60, 4).is_err()
+                && PomodoroSession::validate_config("ok-1", 0, 60, 60, 4).is_err()
+                && PomodoroSession::validate_config("ok-1", 60, 60, 60, 4).is_ok()
+        );
+        let json = serde_json::to_value(&s).unwrap();
+        assert!(json.get("user_id").is_none());
+        assert_eq!(json["phase"], "idle");
+    }
+}
+
+#[cfg(test)]
+mod badge_and_split_tests {
+    use super::*;
+    use chrono::{Duration, TimeZone};
+
+    #[test]
+    fn synced_icons_are_strict_unless_unchanged() {
+        // Unchanged legacy token: kept.
+        assert_eq!(
+            normalize_synced_icon("icon", Some("legacy-tok"), Some("legacy-tok"))
+                .unwrap()
+                .as_deref(),
+            Some("legacy-tok")
+        );
+        // New or changed values must be a Material key or a single emoji.
+        assert!(normalize_synced_icon("icon", Some("legacy-tok"), None).is_err());
+        assert!(normalize_synced_icon("icon", Some("two words"), Some("bolt")).is_err());
+        assert!(normalize_synced_icon("icon", Some("🎯🎯"), Some("bolt")).is_err());
+        assert_eq!(
+            normalize_synced_icon("icon", Some("bolt"), Some("legacy-tok"))
+                .unwrap()
+                .as_deref(),
+            Some("bolt")
+        );
+        assert_eq!(
+            normalize_synced_icon("icon", None, Some("bolt")).unwrap(),
+            None
+        );
+        assert_eq!(
+            normalize_synced_icon("icon", Some(" "), None).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn pomodoro_revert_completion_steps_the_cycle_back() {
+        let t = |h: u32, m: u32| Utc.with_ymd_and_hms(2026, 3, 2, h, m, 0).unwrap();
+        let mut s = PomodoroSession {
+            id: Uuid::new_v4(),
+            user_id: Uuid::new_v4(),
+            block_id: "b".into(),
+            cycle_index: 1,
+            cycles_per_long_break: 4,
+            phase: PomodoroPhase::Focus,
+            entry_id: None,
+            focus_seconds: 1500,
+            short_seconds: 300,
+            long_seconds: 900,
+            due_at: Some(t(9, 25)),
+            paused: false,
+            remaining_seconds: 1500,
+            version: 1,
+            updated_at: t(9, 0),
+        };
+        s.complete_focus(t(9, 25));
+        assert_eq!(s.cycle_index, 2);
+        assert!(s.break_ready());
+        s.revert_completion(t(9, 40));
+        assert_eq!(s.cycle_index, 1);
+        assert_eq!(s.phase, PomodoroPhase::Idle);
+        assert_eq!(s.remaining_seconds, 1500);
+        assert!(!s.break_ready());
+        // Wrapped after the last block of the set: back to the last block.
+        s.cycle_index = 4;
+        s.complete_focus(t(10, 0));
+        assert_eq!(s.cycle_index, 1);
+        s.revert_completion(t(10, 1));
+        assert_eq!(s.cycle_index, 4);
+    }
+
+    #[test]
+    fn normalize_icon_accepts_material_keys_and_single_emoji() {
+        for ok in [
+            "bolt",
+            "code",
+            "menu_book",
+            "a1_b2",
+            "🎯",
+            "👩🏽‍💻",
+            "🇩🇴",
+            "❤️",
+            "1️⃣",
+            "🗣️",
+            "👨‍👩‍👧‍👦",
+            "☕",
+        ] {
+            assert_eq!(
+                normalize_icon("icon", Some(ok)).unwrap().as_deref(),
+                Some(ok),
+                "{ok}"
+            );
+        }
+        assert_eq!(normalize_icon("icon", Some("  ")).unwrap(), None);
+        assert_eq!(normalize_icon("icon", None).unwrap(), None);
+        assert_eq!(
+            normalize_icon("icon", Some(" 🎯 ")).unwrap().as_deref(),
+            Some("🎯")
+        );
+        for bad in [
+            "🎯🎯",
+            "🇩🇴🇺🇸",
+            "deep work",
+            "Bolt",
+            "menu-book",
+            "a",
+            "é",
+            "字",
+            "\u{7}",
+            "🎯\u{0}",
+            "😀\u{200B}",
+            "x😀",
+            &"a".repeat(33),
+        ] {
+            let bad = if bad == "a" { "A" } else { bad };
+            assert!(normalize_icon("icon", Some(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn stored_icons_from_older_builds_survive_edits() {
+        // Older builds accepted any short token without whitespace.
+        let mut tag = Tag {
+            id: Uuid::new_v4(),
+            user_id: Uuid::new_v4(),
+            name: "Legacy".into(),
+            color: None,
+            icon: Some("🎯🎯".into()),
+            archived: false,
+            revision: 1,
+            updated_at: Utc::now(),
+            deleted_at: None,
+        };
+        tag.validate().unwrap();
+        assert_eq!(tag.icon.as_deref(), Some("🎯🎯"));
+        let old: Tag = serde_json::from_str(&format!(
+            r#"{{"id":"{}","name":"x","updated_at":"2026-01-01T00:00:00Z"}}"#,
+            Uuid::new_v4()
+        ))
+        .unwrap();
+        assert_eq!(old.icon, None);
+    }
+
+    fn at(h: u32, m: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 12, 15, h, m, 0).unwrap()
+    }
+
+    fn paused_entry() -> TimeEntry {
+        // 09:00–10:00, pause, 10:30–11:00, pause, 11:15–12:00.
+        let mut e = TimeEntry::completed(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            EntryFields {
+                description: "Write".into(),
+                notes: "keep me".into(),
+                project_id: Some(Uuid::new_v4()),
+                tag_ids: vec![Uuid::new_v4()],
+                ..Default::default()
+            },
+            EntryKind::Logged,
+            at(9, 0),
+            at(12, 0),
+            at(12, 0),
+        )
+        .unwrap();
+        e.segments = vec![
+            TimerSegment::closed(at(9, 0), at(10, 0)),
+            TimerSegment::closed(at(10, 30), at(11, 0)),
+            TimerSegment::closed(at(11, 15), at(12, 0)),
+        ];
+        e.normalize();
+        e.validate().unwrap();
+        e
+    }
+
+    #[test]
+    fn split_inside_a_segment_keeps_pauses_on_both_sides() {
+        let e = paused_entry();
+        let total = e.elapsed_ms(at(13, 0));
+        let id2 = Uuid::new_v4();
+        let (a, b) = e.split_at(at(10, 45), id2, at(13, 0)).unwrap();
+        assert_eq!(a.id, e.id);
+        assert_eq!(a.notes, "keep me");
+        assert_eq!(
+            a.segments,
+            vec![
+                TimerSegment::closed(at(9, 0), at(10, 0)),
+                TimerSegment::closed(at(10, 30), at(10, 45)),
+            ]
+        );
+        assert_eq!(a.end_time, Some(at(10, 45)));
+        assert_eq!(b.id, id2);
+        assert_eq!(b.notes, "");
+        assert_eq!(b.description, "Write");
+        assert_eq!(b.project_id, e.project_id);
+        assert_eq!(b.tag_ids, e.tag_ids);
+        assert_eq!(b.kind, EntryKind::Logged);
+        assert_eq!(
+            b.segments,
+            vec![
+                TimerSegment::closed(at(10, 45), at(11, 0)),
+                TimerSegment::closed(at(11, 15), at(12, 0)),
+            ]
+        );
+        assert_eq!(b.start_time, at(10, 45));
+        assert_eq!(a.elapsed_ms(at(13, 0)) + b.elapsed_ms(at(13, 0)), total);
+    }
+
+    #[test]
+    fn split_in_a_pause_moves_whole_segments() {
+        let e = paused_entry();
+        let (a, b) = e.split_at(at(10, 10), Uuid::new_v4(), at(13, 0)).unwrap();
+        assert_eq!(a.segments.len(), 1);
+        assert_eq!(a.end_time, Some(at(10, 0)));
+        assert_eq!(b.segments.len(), 2);
+        assert_eq!(b.start_time, at(10, 30));
+    }
+
+    #[test]
+    fn split_rejects_edges_and_active_timers() {
+        let e = paused_entry();
+        assert!(e.split_at(at(9, 0), Uuid::new_v4(), at(13, 0)).is_err());
+        assert!(e.split_at(at(12, 0), Uuid::new_v4(), at(13, 0)).is_err());
+        assert!(e.split_at(at(8, 0), Uuid::new_v4(), at(13, 0)).is_err());
+        let running = TimeEntry::start_running(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            EntryFields::default(),
+            at(9, 0),
+            at(9, 0),
+        );
+        assert!(
+            running
+                .split_at(at(9, 0) + Duration::minutes(1), Uuid::new_v4(), at(10, 0))
+                .is_err()
         );
     }
 }

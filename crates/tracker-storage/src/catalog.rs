@@ -7,7 +7,7 @@ use tracker_core::api::{
     TagInput, TagPatch, TaskInput, TaskPatch,
 };
 use tracker_core::models::{
-    Catalog, Client, DEFAULT_PROJECT_COLOR, Project, QuickActivity, Tag, Task,
+    Catalog, Client, DEFAULT_PROJECT_COLOR, Project, QuickActivity, Tag, Task, normalize_icon,
 };
 use uuid::Uuid;
 
@@ -146,7 +146,7 @@ impl Store {
             client_id: input.client_id,
             name: input.name,
             color: input.color.unwrap_or_else(|| DEFAULT_PROJECT_COLOR.into()),
-            icon: input.icon,
+            icon: normalize_icon("icon", input.icon.as_deref())?,
             pinned: input.pinned,
             archived: false,
             revision: 0,
@@ -173,7 +173,7 @@ impl Store {
                 r.color = v;
             }
             if let Some(v) = p.icon {
-                r.icon = v;
+                r.icon = normalize_icon("icon", v.as_deref())?;
             }
             if let Some(v) = p.pinned {
                 r.pinned = v;
@@ -246,6 +246,7 @@ impl Store {
             user_id,
             name: input.name,
             color: input.color,
+            icon: normalize_icon("icon", input.icon.as_deref())?,
             archived: false,
             revision: 0,
             updated_at: Utc::now(),
@@ -261,6 +262,9 @@ impl Store {
             }
             if let Some(v) = p.color {
                 r.color = v;
+            }
+            if let Some(v) = p.icon {
+                r.icon = normalize_icon("icon", v.as_deref())?;
             }
             if let Some(v) = p.archived {
                 r.archived = v;
@@ -316,7 +320,7 @@ impl Store {
             task_id: input.task_id,
             tag_ids: input.tag_ids,
             color: input.color.unwrap_or_else(|| DEFAULT_PROJECT_COLOR.into()),
-            icon: input.icon,
+            icon: normalize_icon("icon", input.icon.as_deref())?,
             sort_order,
             pinned_to_wear: input.pinned_to_wear,
             archived: false,
@@ -353,7 +357,7 @@ impl Store {
                 r.color = v;
             }
             if let Some(v) = p.icon {
-                r.icon = v;
+                r.icon = normalize_icon("icon", v.as_deref())?;
             }
             if let Some(v) = p.sort_order {
                 r.sort_order = v;

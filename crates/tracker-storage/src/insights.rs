@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use sqlx::sqlite::SqliteConnection;
 use tracker_core::analytics::{
     AnalyticsOptions, AnalyticsReport, STREAK_HISTORY_DAYS, build_report, clipped_intervals,
@@ -10,20 +10,21 @@ use tracker_core::analytics::{
 };
 use tracker_core::api::{
     GoalInput, GoalPatch, ReportQuery, StartTimerRequest, WEAR_MAX_ACKED_IDS, WEAR_MAX_GOALS,
-    WEAR_PROTOCOL_VERSION, WearAction, WearActionRequest, WearGoalSummary, WearQuickActivity,
-    WearSnapshot, WearTimer, wear_action_time,
+    WEAR_MAX_PROJECTS, WEAR_MAX_TAGS, WEAR_PROTOCOL_VERSION, WearAction, WearActionRequest,
+    WearGoalSummary, WearPomodoro, WearProject, WearQuickActivity, WearSnapshot, WearTag,
+    WearTimer, wear_action_time,
 };
 use tracker_core::models::{
     DEFAULT_PROJECT_COLOR, EntryKind, Goal, GoalPeriod, GoalProgress, GoalScope, Project,
-    QuickActivity, TimeEntry, TimerState,
+    QuickActivity, Tag, TimeEntry, TimerState,
 };
-use tracker_core::time::{day_bounds, local_date, range_bounds};
+use tracker_core::time::{day_bounds, days_after, days_before, local_date, range_bounds};
 use uuid::Uuid;
 
 use crate::catalog::load_catalog;
 use crate::entries::{
     TimerOp, active_entries, commit_entry, entries_overlapping, live_entry, start_timer_in,
-    timer_transition_in,
+    stop_timer_in, timer_transition_in,
 };
 use crate::record::{fetch, fetch_all};
 use crate::settings::load_settings;
@@ -101,8 +102,8 @@ impl Store {
             return Ok(Vec::new());
         }
         let today = local_date(now, tz);
-        let (from, _) = day_bounds(today - Duration::days(STREAK_HISTORY_DAYS), tz);
-        let (_, to) = day_bounds(today + Duration::days(31), tz);
+        let (from, _) = day_bounds(days_before(today, STREAK_HISTORY_DAYS), tz);
+        let (_, to) = day_bounds(days_after(today, 31), tz);
         let entries = entries_overlapping(&mut c, user_id, from, to).await?;
         Ok(goals
             .iter()
@@ -124,7 +125,7 @@ impl Store {
         let tz = settings.tz();
         let today = local_date(now, tz);
         let to_date = q.to.unwrap_or(today);
-        let from_date = q.from.unwrap_or(to_date - Duration::days(6));
+        let from_date = q.from.unwrap_or_else(|| days_before(to_date, 6));
         if from_date > to_date {
             return Err(StorageError::invalid("from", "must not be after `to`"));
         }
@@ -139,7 +140,7 @@ impl Store {
             opts.deep_work_threshold_seconds = v.max(60);
         }
         // Load the report window plus history for streaks and goals.
-        let history_start = from_date.min(today) - Duration::days(STREAK_HISTORY_DAYS);
+        let history_start = days_before(from_date.min(today), STREAK_HISTORY_DAYS);
         let (from, _) = range_bounds(history_start, to_date, tz);
         let (_, to) = range_bounds(from_date, to_date.max(today), tz);
         let entries = entries_overlapping(&mut c, user_id, from, to).await?;
@@ -165,7 +166,7 @@ impl Store {
         let tz = load_settings(&mut c, user_id).await?.settings.tz();
         let today = local_date(now, tz);
         let to_date = q.to.unwrap_or(today);
-        let from_date = q.from.unwrap_or(to_date - Duration::days(30));
+        let from_date = q.from.unwrap_or_else(|| days_before(to_date, 30));
         if from_date > to_date {
             return Err(StorageError::invalid("from", "must not be after `to`"));
         }
@@ -254,6 +255,21 @@ impl Store {
                     )
                     .await?;
                     (Some(r.started.id), Some(r.started.id))
+                } else if req.project_id.is_some() || req.tag_id.is_some() {
+                    // Quick Start on a project and/or a tag.
+                    let r = start_timer_in(
+                        &mut tx,
+                        user_id,
+                        StartTimerRequest {
+                            project_id: req.project_id,
+                            tag_ids: req.tag_id.map(|t| vec![t]),
+                            started_at: Some(at),
+                            ..Default::default()
+                        },
+                        now,
+                    )
+                    .await?;
+                    (Some(r.started.id), Some(r.started.id))
                 } else if let Some(id) = target {
                     let e = live_entry(tx.conn(), user_id, id).await?;
                     match e.state {
@@ -298,22 +314,38 @@ impl Store {
                         }
                     }
                 } else {
-                    return Err(StorageError::invalid(
-                        "quick_activity_id",
-                        "quick_activity_id or entry_id is required to start",
-                    ));
+                    // Free Quick Start: an untagged timer without project.
+                    let r = start_timer_in(
+                        &mut tx,
+                        user_id,
+                        StartTimerRequest {
+                            started_at: Some(at),
+                            ..Default::default()
+                        },
+                        now,
+                    )
+                    .await?;
+                    (Some(r.started.id), Some(r.started.id))
                 }
             }
-            WearAction::Pause | WearAction::Resume | WearAction::Stop => {
+            WearAction::Stop => {
+                let id = required()?;
+                // An offline stop (`client_ts_ms`) before a Pomodoro block's
+                // due time wins, even after the sweep closed it at `due_at`.
+                if live_entry(tx.conn(), user_id, id).await?.is_active() {
+                    stop_timer_in(&mut tx, user_id, id, Some(at), now).await?;
+                } else {
+                    crate::pomodoro::early_stop(&mut tx, user_id, id, at, now).await?;
+                }
+                (Some(id), None)
+            }
+            WearAction::Pause | WearAction::Resume => {
                 let id = required()?;
                 let e = live_entry(tx.conn(), user_id, id).await?;
                 let op: Option<(TimerOp, bool)> = match (req.action, e.state) {
                     (WearAction::Pause, TimerState::Running) => Some((TimeEntry::pause, false)),
                     (WearAction::Resume, TimerState::Paused | TimerState::Completed) => {
                         Some((TimeEntry::resume_or_reopen, true))
-                    }
-                    (WearAction::Stop, TimerState::Running | TimerState::Paused) => {
-                        Some((TimeEntry::stop, false))
                     }
                     _ => None,
                 };
@@ -392,6 +424,11 @@ async fn wear_snapshot_in(
         .into_iter()
         .map(|p| (p.id, p))
         .collect();
+    let tags: HashMap<Uuid, Tag> = fetch_all::<Tag>(&mut *c, user_id, true)
+        .await?
+        .into_iter()
+        .map(|t| (t.id, t))
+        .collect();
     let quick: Vec<QuickActivity> = fetch_all(&mut *c, user_id, false).await?;
     let quick_by_id: HashMap<Uuid, &QuickActivity> = quick.iter().map(|q| (q.id, q)).collect();
 
@@ -419,19 +456,34 @@ async fn wear_snapshot_in(
         .map(|e| {
             let project = e.project_id.and_then(|id| projects.get(&id));
             let qa = e.quick_activity_id.and_then(|id| quick_by_id.get(&id));
+            // A tag-only Quick Start timer is shown by its first tag.
+            let tag = e.tag_ids.first().and_then(|id| tags.get(id));
             let name = if !e.description.trim().is_empty() {
                 e.description.clone()
             } else if let Some(p) = project {
                 p.name.clone()
             } else if let Some(q) = qa {
                 q.name.clone()
+            } else if let Some(t) = tag {
+                format!("#{}", t.name)
             } else {
-                "Timer".into()
+                // A free (unfiltered) timer: the watch shows its own label.
+                String::new()
             };
+            let tag_color = tag
+                .and_then(|t| t.color.clone())
+                .filter(|c| !c.trim().is_empty());
             let color = project
                 .map(|p| p.color.clone())
                 .or_else(|| qa.map(|q| q.color.clone()))
+                .or(tag_color)
                 .unwrap_or_else(|| DEFAULT_PROJECT_COLOR.into());
+            // Badge: the quick activity's first, then the project's, then
+            // the first tag's.
+            let icon = qa
+                .and_then(|q| q.icon.clone())
+                .or_else(|| project.and_then(|p| p.icon.clone()))
+                .or_else(|| tag.and_then(|t| t.icon.clone()));
             WearTimer {
                 entry_id: e.id,
                 id: e.id,
@@ -444,6 +496,7 @@ async fn wear_snapshot_in(
                 running_since_ms: e.running_since().map(|t| t.timestamp_millis()),
                 quick_activity_id: e.quick_activity_id,
                 client_ref: client_refs.get(&e.id).cloned(),
+                icon,
             }
         })
         .collect();
@@ -542,5 +595,49 @@ async fn wear_snapshot_in(
             .collect(),
         goals_summary,
         acked_action_ids,
+        projects: wear_projects(projects.into_values()),
+        tags: wear_tags(tags.into_values()),
+        accent_dark_hex: Some(settings.wear_accent_dark_hex()),
+        pomodoro: crate::pomodoro::latest_session(&mut *c, user_id)
+            .await?
+            .map(|s| WearPomodoro::from_session(&s, now)),
     })
+}
+
+/// Quick Start projects: live and non-archived, by name, capped.
+fn wear_projects(all: impl Iterator<Item = Project>) -> Vec<WearProject> {
+    let mut v: Vec<Project> = all
+        .filter(|p| p.deleted_at.is_none() && !p.archived)
+        .collect();
+    v.sort_by_cached_key(|p| (p.name.to_lowercase(), p.id));
+    v.truncate(WEAR_MAX_PROJECTS);
+    v.into_iter()
+        .map(|p| WearProject {
+            id: p.id,
+            name: p.name,
+            color: p.color,
+            icon: p.icon,
+        })
+        .collect()
+}
+
+/// Quick Start tags: live and non-archived, by name, capped. Tags without a
+/// color get the default project color.
+fn wear_tags(all: impl Iterator<Item = Tag>) -> Vec<WearTag> {
+    let mut v: Vec<Tag> = all
+        .filter(|t| t.deleted_at.is_none() && !t.archived)
+        .collect();
+    v.sort_by_cached_key(|t| (t.name.to_lowercase(), t.id));
+    v.truncate(WEAR_MAX_TAGS);
+    v.into_iter()
+        .map(|t| WearTag {
+            id: t.id,
+            name: t.name,
+            color: t
+                .color
+                .filter(|c| !c.trim().is_empty())
+                .unwrap_or_else(|| DEFAULT_PROJECT_COLOR.into()),
+            icon: t.icon,
+        })
+        .collect()
 }

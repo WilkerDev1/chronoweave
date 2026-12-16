@@ -127,6 +127,8 @@ impl Store {
                 current: serde_json::to_value(&rec).ok(),
             });
         }
+        // Clients that predate the appearance fields omit them: keep the look.
+        settings.keep_unset_appearance_from(&rec.settings);
         rec.settings = settings;
         rec.revision += 1;
         rec.updated_at = Utc::now();

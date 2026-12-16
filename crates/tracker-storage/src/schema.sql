@@ -1,4 +1,4 @@
--- tracker schema (latest, currently v3; SQLite, WAL). Fresh databases run this
+-- tracker schema (latest, currently v6; SQLite, WAL). Fresh databases run this
 -- file; older ones are upgraded step by step in `lib.rs::migrate`. All timestamps are INTEGER milliseconds since
 -- the Unix epoch (UTC). UUIDs are stored as canonical hyphenated TEXT.
 --
@@ -115,7 +115,8 @@ CREATE TABLE IF NOT EXISTS tags (
     revision   INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     deleted_at INTEGER,
-    data       TEXT NOT NULL
+    data       TEXT NOT NULL,
+    icon       TEXT -- v6: Material key or single emoji (mirrors data.icon)
 );
 CREATE INDEX IF NOT EXISTS tags_user_idx ON tags(user_id);
 
@@ -242,3 +243,29 @@ CREATE TABLE IF NOT EXISTS server_config (
     value      TEXT NOT NULL,
     updated_at INTEGER NOT NULL
 );
+
+-- Guided Pomodoro (v5). One row per focus block; the user's most recently
+-- updated row is the current session. `(user_id, block_id)` is the
+-- idempotency key of a start. Breaks never create time entries. Timestamps
+-- are ms; `due_at` is NULL while idle or paused.
+CREATE TABLE IF NOT EXISTS pomodoro_sessions (
+    id                    TEXT PRIMARY KEY NOT NULL,
+    user_id               TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    block_id              TEXT NOT NULL,
+    cycle_index           INTEGER NOT NULL,
+    cycles_per_long_break INTEGER NOT NULL DEFAULT 4,
+    phase                 TEXT NOT NULL CHECK (phase IN ('idle', 'focus', 'short_break', 'long_break')),
+    entry_id              TEXT,
+    focus_seconds         INTEGER NOT NULL,
+    short_seconds         INTEGER NOT NULL,
+    long_seconds          INTEGER NOT NULL,
+    due_at                INTEGER,
+    paused                INTEGER NOT NULL DEFAULT 0,
+    remaining_seconds     INTEGER NOT NULL,
+    version               INTEGER NOT NULL,
+    updated_at            INTEGER NOT NULL,
+    UNIQUE (user_id, block_id)
+);
+CREATE INDEX IF NOT EXISTS pomodoro_due_idx ON pomodoro_sessions(phase, paused, due_at);
+CREATE INDEX IF NOT EXISTS pomodoro_user_idx ON pomodoro_sessions(user_id, updated_at);
+CREATE INDEX IF NOT EXISTS pomodoro_entry_idx ON pomodoro_sessions(user_id, entry_id) WHERE entry_id IS NOT NULL;

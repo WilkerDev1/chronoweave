@@ -8,9 +8,11 @@
 //! * [`sync`] – the revision based delta-sync protocol and conflict resolution.
 //! * [`attachments`] – magic-byte MIME sniffing, filename safety, SHA-256.
 //! * [`api`] – request/response DTOs shared by server and clients.
+//! * [`appearance`] – accent palettes, density and WCAG contrast helpers.
 
 pub mod analytics;
 pub mod api;
+pub mod appearance;
 pub mod attachments;
 pub mod error;
 pub mod models;

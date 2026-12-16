@@ -46,6 +46,7 @@ async fn apply_record<R: Record>(
     client_id: &str,
     change: &SyncChange,
     now: DateTime<Utc>,
+    strict: bool,
 ) -> StorageResult<Outcome> {
     let mut current: Option<R> = fetch(tx.conn(), user_id, change.entity_id).await?;
     // Conflict payloads must be the full API representation.
@@ -87,8 +88,12 @@ async fn apply_record<R: Record>(
                     .payload
                     .clone()
                     .ok_or_else(|| StorageError::invalid("payload", "required unless deleted"))?;
-                serde_json::from_value(payload)
-                    .map_err(|e| StorageError::invalid("payload", e.to_string()))?
+                let mut rec: R = serde_json::from_value(payload)
+                    .map_err(|e| StorageError::invalid("payload", e.to_string()))?;
+                if strict {
+                    rec.check_incoming(current.as_ref())?;
+                }
+                rec
             };
             // Never move `updated_at` backwards (clamped client clocks).
             let at = server.map_or(ts, |s| ts.max(s.updated_at));
@@ -188,6 +193,7 @@ async fn apply_one(
     client_id: &str,
     change: &SyncChange,
     now: DateTime<Utc>,
+    strict: bool,
 ) -> StorageResult<Outcome> {
     if change.entity_type == SyncEntityType::Settings && change.entity_id != user_id {
         return Err(StorageError::invalid(
@@ -196,24 +202,43 @@ async fn apply_one(
         ));
     }
     match change.entity_type {
-        SyncEntityType::Client => apply_record::<Client>(tx, user_id, client_id, change, now).await,
+        SyncEntityType::Client => {
+            apply_record::<Client>(tx, user_id, client_id, change, now, strict).await
+        }
         SyncEntityType::Project => {
-            apply_record::<Project>(tx, user_id, client_id, change, now).await
+            apply_record::<Project>(tx, user_id, client_id, change, now, strict).await
         }
-        SyncEntityType::Task => apply_record::<Task>(tx, user_id, client_id, change, now).await,
-        SyncEntityType::Tag => apply_record::<Tag>(tx, user_id, client_id, change, now).await,
+        SyncEntityType::Task => {
+            apply_record::<Task>(tx, user_id, client_id, change, now, strict).await
+        }
+        SyncEntityType::Tag => {
+            apply_record::<Tag>(tx, user_id, client_id, change, now, strict).await
+        }
         SyncEntityType::QuickActivity => {
-            apply_record::<QuickActivity>(tx, user_id, client_id, change, now).await
+            apply_record::<QuickActivity>(tx, user_id, client_id, change, now, strict).await
         }
-        SyncEntityType::Goal => apply_record::<Goal>(tx, user_id, client_id, change, now).await,
+        SyncEntityType::Goal => {
+            apply_record::<Goal>(tx, user_id, client_id, change, now, strict).await
+        }
         SyncEntityType::TimeEntry => {
-            let outcome = apply_record::<TimeEntry>(tx, user_id, client_id, change, now).await?;
-            if outcome.0.status == SyncApplyStatus::Applied && !change.deleted {
-                enforce_single_timer(tx, user_id, change.entity_id, now).await?;
+            let outcome =
+                apply_record::<TimeEntry>(tx, user_id, client_id, change, now, strict).await?;
+            if outcome.0.status == SyncApplyStatus::Applied {
+                if !change.deleted {
+                    enforce_single_timer(tx, user_id, change.entity_id, now).await?;
+                }
+                // A linked Pomodoro focus block follows the pushed entry.
+                if let Some(e) = fetch::<TimeEntry>(tx.conn(), user_id, change.entity_id).await? {
+                    crate::pomodoro::on_entry_committed(tx, &e, now).await?;
+                }
             }
             Ok(outcome)
         }
         SyncEntityType::Settings => apply_settings(tx, user_id, client_id, change, now).await,
+        SyncEntityType::PomodoroSession => Err(StorageError::invalid(
+            "entity_type",
+            "pomodoro sessions are not synchronised",
+        )),
     }
 }
 
@@ -314,7 +339,31 @@ impl Store {
         &self,
         user_id: Uuid,
         client_id: &str,
+        changes: Vec<SyncChange>,
+    ) -> StorageResult<SyncPushResponse> {
+        self.push_changes_inner(user_id, client_id, changes, true)
+            .await
+    }
+
+    /// Mirrors records already accepted by a `tracker-server` into this
+    /// (local) store. Same protocol as [`Store::push_changes`], but values the
+    /// server validated (e.g. legacy icons) are trusted as-is.
+    pub async fn apply_server_changes(
+        &self,
+        user_id: Uuid,
+        client_id: &str,
+        changes: Vec<SyncChange>,
+    ) -> StorageResult<SyncPushResponse> {
+        self.push_changes_inner(user_id, client_id, changes, false)
+            .await
+    }
+
+    async fn push_changes_inner(
+        &self,
+        user_id: Uuid,
+        client_id: &str,
         mut changes: Vec<SyncChange>,
+        strict: bool,
     ) -> StorageResult<SyncPushResponse> {
         let client_id = client_id.trim();
         if client_id.is_empty() || client_id.len() > 128 {
@@ -352,7 +401,7 @@ impl Store {
             sqlx::query("SAVEPOINT sync_change")
                 .execute(tx.conn())
                 .await?;
-            match apply_one(&mut tx, user_id, client_id, change, now).await {
+            match apply_one(&mut tx, user_id, client_id, change, now, strict).await {
                 Ok((a, conflict)) => {
                     sqlx::query("RELEASE SAVEPOINT sync_change")
                         .execute(tx.conn())

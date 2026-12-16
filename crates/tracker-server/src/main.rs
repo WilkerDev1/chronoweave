@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 
 use tracing_subscriber::EnvFilter;
-use tracker_server::{AppState, Config, bootstrap_admin, build_app};
+use tracker_server::{AppState, Config, bootstrap_admin, build_app, spawn_pomodoro_sweeper};
 use tracker_storage::Store;
 
 #[tokio::main]
@@ -72,6 +72,14 @@ async fn run() -> Result<(), String> {
     if bootstrap_admin(&state).await? {
         tracing::info!("CHRONOWEAVE_ADMIN_EMAIL account is administrator");
     }
+    // Close Pomodoro blocks that expired while the server was down, then keep
+    // sweeping every second.
+    match store.resolve_due_pomodoros().await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(sessions = n, "resolved due Pomodoro sessions at startup"),
+        Err(e) => tracing::warn!(error = %e, "startup Pomodoro sweep failed"),
+    }
+    let sweeper = spawn_pomodoro_sweeper(&state);
     let app = build_app(state);
     axum::serve(
         listener,
@@ -80,6 +88,7 @@ async fn run() -> Result<(), String> {
     .with_graceful_shutdown(shutdown())
     .await
     .map_err(|e| e.to_string())?;
+    sweeper.abort();
     store.close().await;
     tracing::info!("bye");
     Ok(())

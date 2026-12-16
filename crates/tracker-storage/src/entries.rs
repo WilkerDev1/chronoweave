@@ -8,7 +8,9 @@ use sqlx::Row;
 use sqlx::sqlite::{SqliteArguments, SqliteConnection, SqliteRow};
 use tracker_core::api::{
     DescriptionSuggestion, EntryInput, EntryPatch, EntryQuery, JournalDay, JournalQuery,
-    ProjectJournal, StartTimerRequest, StartTimerResponse,
+    ProjectJournal, ReportAttachmentItem, ReportAttachmentsPage, ReportAttachmentsQuery,
+    SplitEntryResponse, StartTimerRequest, StartTimerResponse, decode_attachment_cursor,
+    encode_attachment_cursor,
 };
 use tracker_core::attachments::{
     AttachmentMeta, sha256_hex, sniff_mime, validate_filename, validate_size,
@@ -16,7 +18,7 @@ use tracker_core::attachments::{
 use tracker_core::models::{
     EntryFields, EntryKind, Project, QuickActivity, TimeEntry, TimerSegment, TimerState,
 };
-use tracker_core::time::{local_date, local_midnight};
+use tracker_core::time::{days_before, local_date, local_midnight, range_bounds};
 use uuid::Uuid;
 
 use crate::record::{commit_update, fetch, fetch_required, from_ms, ms, push_arg, uuid_of};
@@ -98,13 +100,17 @@ async fn fetch_live_entry(
 }
 
 /// Refreshes attachments (they are part of the logged payload) and commits.
+/// A Pomodoro focus block linked to the entry follows the change in the
+/// same transaction (pause, resume, correction, early stop, deletion).
 pub(crate) async fn commit_entry(
     tx: &mut WriteTx,
     entry: &mut TimeEntry,
     now: DateTime<Utc>,
     client_id: Option<&str>,
 ) -> StorageResult<i64> {
-    commit_update(tx, entry, now, client_id).await
+    let seq = commit_update(tx, entry, now, client_id).await?;
+    crate::pomodoro::on_entry_committed(tx, entry, now).await?;
+    Ok(seq)
 }
 
 async fn query_entries(
@@ -186,8 +192,8 @@ impl Store {
         op: TimerOp,
         stop_others: bool,
     ) -> StorageResult<TimeEntry> {
-        let now = Utc::now();
         let mut tx = self.begin().await?;
+        let now = Utc::now();
         let entry = timer_transition_in(&mut tx, user_id, id, at, op, stop_others, now).await?;
         tx.commit().await?;
         Ok(entry)
@@ -216,14 +222,20 @@ impl Store {
             .await
     }
 
+    /// Stops a timer at `at` (default: now). An explicit `at` earlier than a
+    /// linked Pomodoro block's due time is honoured even when the block was
+    /// already closed at `due_at` (see `pomodoro::early_stop`).
     pub async fn stop_timer(
         &self,
         user_id: Uuid,
         id: Uuid,
         at: Option<DateTime<Utc>>,
     ) -> StorageResult<TimeEntry> {
-        self.timer_transition(user_id, id, at, TimeEntry::stop, false)
-            .await
+        let mut tx = self.begin().await?;
+        let now = Utc::now();
+        let entry = stop_timer_in(&mut tx, user_id, id, at, now).await?;
+        tx.commit().await?;
+        Ok(entry)
     }
 
     /// Active attachments of a live entry.
@@ -348,6 +360,7 @@ impl Store {
     ) -> StorageResult<TimeEntry> {
         let now = Utc::now();
         let mut tx = self.begin().await?;
+        crate::pomodoro::resolve_due_for_entry(&mut tx, user_id, id, now).await?;
         let mut e = fetch_live_entry(tx.conn(), user_id, id).await?;
         crate::record::check_revision(&e, p.expected_revision)?;
         if let Some(v) = p.description {
@@ -417,6 +430,9 @@ impl Store {
     ) -> StorageResult<TimeEntry> {
         let now = Utc::now();
         let mut tx = self.begin().await?;
+        if deleted {
+            crate::pomodoro::resolve_due_for_entry(&mut tx, user_id, id, now).await?;
+        }
         let mut e = fetch_entry(tx.conn(), user_id, id)
             .await?
             .ok_or(StorageError::NotFound("time entry"))?;
@@ -831,6 +847,14 @@ pub(crate) async fn timer_transition_in(
     stop_others: bool,
     now: DateTime<Utc>,
 ) -> StorageResult<TimeEntry> {
+    // A Pomodoro focus block that is already due closes first, at its due
+    // time; the late pause/stop then finds the entry completed and keeps it.
+    if crate::pomodoro::resolve_due_for_entry(tx, user_id, id, now).await? {
+        let done = fetch_live_entry(tx.conn(), user_id, id).await?;
+        if !done.is_active() {
+            return Ok(done);
+        }
+    }
     let mut entry = fetch_live_entry(tx.conn(), user_id, id).await?;
     let t = entry.clamp_action_time(at.unwrap_or(now), now);
     op(&mut entry, t)?;
@@ -845,6 +869,24 @@ pub(crate) async fn timer_transition_in(
     }
     commit_entry(tx, &mut entry, now, None).await?;
     Ok(entry)
+}
+
+/// Stop inside an existing transaction: an explicit earlier stop of a
+/// Pomodoro focus block wins over its due time (before or after the sweep);
+/// everything else is a regular [`TimeEntry::stop`] transition.
+pub(crate) async fn stop_timer_in(
+    tx: &mut WriteTx,
+    user_id: Uuid,
+    id: Uuid,
+    at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> StorageResult<TimeEntry> {
+    if let Some(at) = at
+        && let Some(stopped) = crate::pomodoro::early_stop(tx, user_id, id, at, now).await?
+    {
+        return Ok(stopped);
+    }
+    timer_transition_in(tx, user_id, id, at, TimeEntry::stop, false, now).await
 }
 
 /// Loads a non-deleted entry (with attachments) inside a transaction.
@@ -877,4 +919,150 @@ pub(crate) async fn insert_attachment_meta(
     .execute(conn)
     .await?;
     Ok(())
+}
+
+// ------------------------------------------- report evidence & entry split
+
+impl Store {
+    /// Page of «Evidencias / Multimedia»: attachments of the entries the
+    /// filtered report shows, newest entry first (`start_time DESC, attachment
+    /// id DESC`), scoped to the user, without deleted entries or files.
+    pub async fn report_attachments(
+        &self,
+        user_id: Uuid,
+        q: ReportAttachmentsQuery,
+        now: DateTime<Utc>,
+    ) -> StorageResult<ReportAttachmentsPage> {
+        let filter = q.filter()?;
+        let limit = q.page_size();
+        let cursor = q
+            .cursor
+            .as_deref()
+            .filter(|c| !c.trim().is_empty())
+            .map(decode_attachment_cursor)
+            .transpose()?;
+        let mut c = self.reader().await?;
+        let tz = load_settings(&mut c, user_id).await?.settings.tz();
+        let today = local_date(now, tz);
+        let to_date = q.to.unwrap_or(today);
+        let from_date = q.from.unwrap_or_else(|| days_before(to_date, 6));
+        if from_date > to_date {
+            return Err(StorageError::invalid("from", "must not be after `to`"));
+        }
+        if (to_date - from_date).num_days() > 3 * 366 {
+            return Err(StorageError::invalid("from", "range is limited to 3 years"));
+        }
+        let (from, to) = range_bounds(from_date, to_date, tz);
+
+        // Same overlap rule as `entries_overlapping` / the web `entriesBetween`;
+        // the inner join on blobs drops attachments whose content is missing.
+        let mut sql = String::from(
+            "SELECT a.id, a.entry_id, a.name, a.mime_type, a.size, a.created_at,
+                    t.description, t.start_time, t.kind, t.project_id
+             FROM attachments a
+             JOIN time_entries t ON t.id = a.entry_id AND t.user_id = a.user_id
+             JOIN attachment_blobs b ON b.sha256 = a.sha256
+             WHERE a.user_id = ? AND a.deleted_at IS NULL AND t.deleted_at IS NULL
+               AND t.start_time < ? AND (t.end_time IS NULL OR t.end_time > ?)",
+        );
+        let mut args = SqliteArguments::default();
+        push_arg(&mut args, user_id.to_string())?;
+        push_arg(&mut args, ms(to))?;
+        push_arg(&mut args, ms(from))?;
+        if filter.filters_projects() {
+            let mut parts = Vec::new();
+            if !filter.project_ids.is_empty() {
+                parts.push(format!(
+                    "t.project_id IN ({})",
+                    vec!["?"; filter.project_ids.len()].join(", ")
+                ));
+                for p in &filter.project_ids {
+                    push_arg(&mut args, p.to_string())?;
+                }
+            }
+            if filter.include_unassigned {
+                parts.push("t.project_id IS NULL".into());
+            }
+            sql.push_str(&format!(" AND ({})", parts.join(" OR ")));
+        }
+        if !filter.tag_ids.is_empty() {
+            sql.push_str(&format!(
+                " AND EXISTS (SELECT 1 FROM json_each(t.data, '$.tag_ids') j WHERE j.value IN ({}))",
+                vec!["?"; filter.tag_ids.len()].join(", ")
+            ));
+            for t in &filter.tag_ids {
+                push_arg(&mut args, t.to_string())?;
+            }
+        }
+        if let Some((start_ms, att_id)) = cursor {
+            sql.push_str(" AND (t.start_time < ? OR (t.start_time = ? AND a.id < ?))");
+            push_arg(&mut args, start_ms)?;
+            push_arg(&mut args, start_ms)?;
+            push_arg(&mut args, att_id.to_string())?;
+        }
+        sql.push_str(&format!(
+            " ORDER BY t.start_time DESC, a.id DESC LIMIT {}",
+            limit + 1
+        ));
+        let rows = sqlx::query_with(&sql, args).fetch_all(&mut *c).await?;
+        let mut items = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let kind: String = row.try_get("kind")?;
+            let project: Option<String> = row.try_get("project_id")?;
+            items.push(ReportAttachmentItem {
+                id: uuid_of(row, "id")?,
+                entry_id: uuid_of(row, "entry_id")?,
+                entry_description: row.try_get("description")?,
+                entry_start_at: from_ms(row.try_get("start_time")?),
+                entry_type: if kind == "planned" {
+                    EntryKind::Planned
+                } else {
+                    EntryKind::Logged
+                },
+                project_id: project.and_then(|p| Uuid::parse_str(&p).ok()),
+                filename: row.try_get("name")?,
+                mime_type: row.try_get("mime_type")?,
+                size_bytes: row.try_get("size")?,
+                created_at: from_ms(row.try_get("created_at")?),
+            });
+        }
+        let next_cursor = if items.len() > limit as usize {
+            items.truncate(limit as usize);
+            items
+                .last()
+                .map(|i| encode_attachment_cursor(ms(i.entry_start_at), i.id))
+        } else {
+            None
+        };
+        Ok(ReportAttachmentsPage { items, next_cursor })
+    }
+
+    /// «Dividir aquí»: splits a completed entry at `split_at` in one
+    /// `BEGIN IMMEDIATE` transaction. The original keeps its id, notes and
+    /// attachments; the second entry gets the remaining segments (pauses
+    /// preserved) and the same description, project, task, tags and kind.
+    /// Both changes are logged for sync / SSE.
+    pub async fn split_entry(
+        &self,
+        user_id: Uuid,
+        id: Uuid,
+        split_at: DateTime<Utc>,
+    ) -> StorageResult<SplitEntryResponse> {
+        let now = Utc::now();
+        let mut tx = self.begin().await?;
+        crate::pomodoro::resolve_due_for_entry(&mut tx, user_id, id, now).await?;
+        let entry = fetch_live_entry(tx.conn(), user_id, id).await?;
+        if entry.is_active() {
+            return Err(StorageError::invalid(
+                "state",
+                "stop the timer before splitting it",
+            ));
+        }
+        let (mut first, mut second) = entry.split_at(split_at, Uuid::new_v4(), now)?;
+        second.revision = 0;
+        commit_entry(&mut tx, &mut first, now, None).await?;
+        commit_entry(&mut tx, &mut second, now, None).await?;
+        tx.commit().await?;
+        Ok(SplitEntryResponse { first, second })
+    }
 }

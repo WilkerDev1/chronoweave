@@ -1,6 +1,6 @@
 //! Timezone-aware calendar helpers (DST-safe day/hour splitting).
 
-use chrono::{DateTime, Datelike, Duration, LocalResult, NaiveDate, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, Days, Duration, LocalResult, NaiveDate, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
 
 /// Half-open UTC interval `[start, end)`.
@@ -36,6 +36,27 @@ pub fn range_bounds(
     tz: Tz,
 ) -> (DateTime<Utc>, DateTime<Utc>) {
     (local_midnight(from_date, tz), day_bounds(to_date, tz).1)
+}
+
+/// `date - days` (negative `days` go forward), saturating at the
+/// representable calendar range instead of panicking on extreme dates.
+pub fn days_before(date: NaiveDate, days: i64) -> NaiveDate {
+    let n = Days::new(days.unsigned_abs());
+    if days >= 0 {
+        date.checked_sub_days(n).unwrap_or(NaiveDate::MIN)
+    } else {
+        date.checked_add_days(n).unwrap_or(NaiveDate::MAX)
+    }
+}
+
+/// `date + days` (negative `days` go back), saturating like [`days_before`].
+pub fn days_after(date: NaiveDate, days: i64) -> NaiveDate {
+    let n = Days::new(days.unsigned_abs());
+    if days >= 0 {
+        date.checked_add_days(n).unwrap_or(NaiveDate::MAX)
+    } else {
+        date.checked_sub_days(n).unwrap_or(NaiveDate::MIN)
+    }
 }
 
 pub fn local_date(instant: DateTime<Utc>, tz: Tz) -> NaiveDate {
@@ -170,6 +191,24 @@ pub fn format_hms(ms: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn day_arithmetic_saturates_instead_of_panicking() {
+        let d = NaiveDate::from_ymd_opt(2026, 3, 10).unwrap();
+        assert_eq!(
+            days_before(d, 6),
+            NaiveDate::from_ymd_opt(2026, 3, 4).unwrap()
+        );
+        assert_eq!(
+            days_after(d, 31),
+            NaiveDate::from_ymd_opt(2026, 4, 10).unwrap()
+        );
+        assert_eq!(days_before(d, -1), days_after(d, 1));
+        assert_eq!(days_before(NaiveDate::MIN, 800), NaiveDate::MIN);
+        assert_eq!(days_after(NaiveDate::MAX, 31), NaiveDate::MAX);
+        assert_eq!(days_after(NaiveDate::MIN, -1), NaiveDate::MIN);
+        assert_eq!(days_before(NaiveDate::MAX, i64::MIN), NaiveDate::MAX);
+    }
+
     use super::*;
 
     fn utc(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> DateTime<Utc> {

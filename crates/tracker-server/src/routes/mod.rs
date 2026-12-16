@@ -8,6 +8,7 @@ pub mod catalog;
 pub mod entries;
 pub mod google;
 pub mod insights;
+pub mod pomodoro;
 
 use std::net::{IpAddr, SocketAddr};
 

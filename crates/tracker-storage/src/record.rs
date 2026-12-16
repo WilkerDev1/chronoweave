@@ -7,7 +7,9 @@ use serde::de::DeserializeOwned;
 use sqlx::sqlite::{SqliteArguments, SqliteConnection, SqliteRow};
 use sqlx::{Arguments, Row};
 use tracker_core::attachments::AttachmentMeta;
-use tracker_core::models::{Client, Goal, GoalScope, Project, QuickActivity, Tag, Task, TimeEntry};
+use tracker_core::models::{
+    Client, Goal, GoalScope, Project, QuickActivity, Tag, Task, TimeEntry, normalize_synced_icon,
+};
 use tracker_core::sync::{SyncEntity, SyncEntityType};
 use uuid::Uuid;
 
@@ -72,6 +74,17 @@ pub(crate) trait Record:
     fn set_attachments(&mut self, _attachments: Vec<AttachmentMeta>) {}
     /// Hook run before a (possibly soft-deleted) record from sync is saved.
     fn before_soft_delete(&mut self, _now: DateTime<Utc>) {}
+    /// Validates client-sent values of a sync push against the stored row
+    /// (`current`): e.g. new or changed icons must pass `normalize_icon`.
+    fn check_incoming(&mut self, _current: Option<&Self>) -> StorageResult<()> {
+        Ok(())
+    }
+}
+
+/// Strict icon check for sync pushes; an unchanged legacy icon is kept.
+fn check_synced_icon(icon: &mut Option<String>, existing: Option<&str>) -> StorageResult<()> {
+    *icon = normalize_synced_icon("icon", icon.as_deref(), existing)?;
+    Ok(())
 }
 
 impl Record for Client {
@@ -88,6 +101,9 @@ impl Record for Client {
 impl Record for Project {
     const TABLE: &'static str = "projects";
     const LABEL: &'static str = "project";
+    fn check_incoming(&mut self, current: Option<&Self>) -> StorageResult<()> {
+        check_synced_icon(&mut self.icon, current.and_then(|c| c.icon.as_deref()))
+    }
     fn projections(&self) -> Vec<(&'static str, Val)> {
         vec![
             ("client_id", uuid_val(self.client_id)),
@@ -125,10 +141,14 @@ impl Record for Task {
 impl Record for Tag {
     const TABLE: &'static str = "tags";
     const LABEL: &'static str = "tag";
+    fn check_incoming(&mut self, current: Option<&Self>) -> StorageResult<()> {
+        check_synced_icon(&mut self.icon, current.and_then(|c| c.icon.as_deref()))
+    }
     fn projections(&self) -> Vec<(&'static str, Val)> {
         vec![
             ("name", Val::Text(Some(self.name.clone()))),
             ("archived", bool_val(self.archived)),
+            ("icon", Val::Text(self.icon.clone())),
         ]
     }
 }
@@ -136,6 +156,9 @@ impl Record for Tag {
 impl Record for QuickActivity {
     const TABLE: &'static str = "quick_activities";
     const LABEL: &'static str = "quick activity";
+    fn check_incoming(&mut self, current: Option<&Self>) -> StorageResult<()> {
+        check_synced_icon(&mut self.icon, current.and_then(|c| c.icon.as_deref()))
+    }
     fn projections(&self) -> Vec<(&'static str, Val)> {
         vec![
             ("project_id", uuid_val(self.project_id)),

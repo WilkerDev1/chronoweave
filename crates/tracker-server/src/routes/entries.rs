@@ -10,7 +10,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tracker_core::api::{
     DescriptionSuggestion, EntryInput, EntryPatch, EntryQuery, JournalQuery, ProjectJournal,
-    StartTimerRequest, StartTimerResponse, TimerActionRequest,
+    SplitEntryRequest, SplitEntryResponse, StartTimerRequest, StartTimerResponse,
+    TimerActionRequest,
 };
 use tracker_core::attachments::{AttachmentMeta, MAX_ATTACHMENT_BYTES, is_inline_safe};
 use tracker_core::models::TimeEntry;
@@ -124,6 +125,16 @@ pub async fn delete_entry(
     ApiPath(id): ApiPath<Uuid>,
 ) -> ApiResult<Json<TimeEntry>> {
     Ok(Json(s.store.delete_entry(uid, id).await?))
+}
+
+/// «Dividir aquí»: splits a completed entry at `split_at`.
+pub async fn split_entry(
+    State(s): State<AppState>,
+    AuthUser(uid): AuthUser,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiJson(req): ApiJson<SplitEntryRequest>,
+) -> ApiResult<Json<SplitEntryResponse>> {
+    Ok(Json(s.store.split_entry(uid, id, req.split_at).await?))
 }
 
 pub async fn restore_entry(

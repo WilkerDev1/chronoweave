@@ -1065,6 +1065,151 @@ async fn wear_snapshot_and_single_round_trip_actions() {
     assert!(since >= now_ms);
 }
 
+#[tokio::test]
+async fn wear_quick_start_free_project_and_tag() {
+    let t = TestApp::new().await;
+    let sess = t.register("quickstart@example.com", "UTC").await;
+    let tok = sess.access.as_str();
+    let (s, project) = t
+        .post(
+            "/api/v1/projects",
+            tok,
+            json!({"name": "Tesis", "color": "#165879", "icon": "🎓"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{project}");
+    let pid = project["id"].as_str().unwrap().to_string();
+    let (_, archived) = t
+        .post("/api/v1/projects", tok, json!({"name": "Viejo"}))
+        .await;
+    let (s, _) = t
+        .call(
+            "PATCH",
+            &format!("/api/v1/projects/{}", archived["id"].as_str().unwrap()),
+            Some(tok),
+            Some(json!({"archived": true})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, tag) = t
+        .post(
+            "/api/v1/tags",
+            tok,
+            json!({"name": "foco", "color": "#943B20", "icon": "🎯"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{tag}");
+    let tid = tag["id"].as_str().unwrap().to_string();
+
+    // The snapshot carries the non-archived catalog for the picker.
+    let (_, snap) = t.get("/api/v1/wear/snapshot", tok).await;
+    let projects = snap["projects"].as_array().unwrap();
+    let p = projects.iter().find(|p| p["id"] == pid.as_str()).unwrap();
+    assert_eq!(p["name"], "Tesis");
+    assert_eq!(p["color"], "#165879");
+    assert_eq!(p["icon"], "🎓");
+    assert!(
+        projects.iter().all(|p| p["name"] != "Viejo"),
+        "archived hidden"
+    );
+    let tags = snap["tags"].as_array().unwrap();
+    let tg = tags.iter().find(|x| x["id"] == tid.as_str()).unwrap();
+    assert_eq!(tg["name"], "foco");
+    assert_eq!(tg["color"], "#943B20");
+    assert_eq!(tg["icon"], "🎯");
+    assert!(snap.to_string().len() < 4096);
+
+    // Free Quick Start: no quick activity, project, tag or entry.
+    let (s, snap) = t
+        .post("/api/v1/wear/action", tok, json!({"action": "start"}))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{snap}");
+    let timers = snap["active_timers"].as_array().unwrap();
+    assert_eq!(timers.len(), 1);
+    let free = timers[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(timers[0]["state"], "running");
+    assert!(timers[0].get("icon").is_none());
+    let (_, entry) = t.get(&format!("/api/v1/entries/{free}"), tok).await;
+    assert!(entry["project_id"].is_null(), "{entry}");
+    assert!(entry["tag_ids"].as_array().unwrap().is_empty());
+    assert!(entry["quick_activity_id"].is_null());
+
+    // Project Quick Start.
+    let (s, snap) = t
+        .post(
+            "/api/v1/wear/action",
+            tok,
+            json!({"action": "start", "project_id": pid}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{snap}");
+    let timer = snap["active_timers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] != free.as_str() && x["state"] == "running")
+        .unwrap()
+        .clone();
+    assert_eq!(timer["name"], "Tesis");
+    assert_eq!(timer["color"], "#165879");
+    assert_eq!(timer["icon"], "🎓");
+    let (_, entry) = t
+        .get(
+            &format!("/api/v1/entries/{}", timer["id"].as_str().unwrap()),
+            tok,
+        )
+        .await;
+    assert_eq!(entry["project_id"], pid.as_str());
+
+    // Tag Quick Start: the timer shows its tag.
+    let (s, snap) = t
+        .post(
+            "/api/v1/wear/action",
+            tok,
+            json!({"action": "start", "tag_id": tid, "client_action_id": "qs-tag-1"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{snap}");
+    let timer = snap["active_timers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["client_ref"] == "qs-tag-1")
+        .unwrap()
+        .clone();
+    assert_eq!(timer["state"], "running");
+    assert_eq!(timer["name"], "#foco");
+    assert_eq!(timer["title"], "#foco");
+    assert_eq!(timer["color"], "#943B20");
+    assert_eq!(timer["icon"], "🎯");
+    let (_, entry) = t
+        .get(
+            &format!("/api/v1/entries/{}", timer["id"].as_str().unwrap()),
+            tok,
+        )
+        .await;
+    assert_eq!(entry["tag_ids"], json!([tid]));
+    assert!(entry["project_id"].is_null());
+
+    // Unknown references are rejected.
+    let (s, _) = t
+        .post(
+            "/api/v1/wear/action",
+            tok,
+            json!({"action": "start", "project_id": Uuid::new_v4()}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let (s, _) = t
+        .post(
+            "/api/v1/wear/action",
+            tok,
+            json!({"action": "start", "tag_id": Uuid::new_v4()}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
 // ------------------------------------------------------- catalog & settings
 
 #[tokio::test]
