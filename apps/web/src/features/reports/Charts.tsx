@@ -55,12 +55,15 @@ export function StackedBars({
   df,
   granularity = 'day',
   onPick,
+  height = 212,
 }: {
   days: DayBucket[]
   lk: Lookup
   df: DurationFormat
   granularity?: 'day' | 'month'
   onPick?: (key: string) => void
+  /** SVG height in px; the wide desktop Resumen aligns it with the distribution column. */
+  height?: number
 }) {
   const monthly = granularity === 'month'
   const longLabel = (key: string) => (monthly ? fmtMonth(key) : fmtLongDay(key))
@@ -68,7 +71,6 @@ export function StackedBars({
   const c = colors[theme]
   const [ref, width] = useWidth<HTMLDivElement>()
   const [hover, setHover] = useState<number | null>(null)
-  const height = 212
   // The hour scale sits on the right, so the bars start flush with the total above.
   const pad = { l: 0, r: 40, t: 10, b: monthly ? 24 : 38 }
   const innerW = width - pad.l - pad.r
@@ -253,6 +255,42 @@ export function Donut({
         })}
       </svg>
       <div className="donut-center">{children}</div>
+    </div>
+  )
+}
+
+/**
+ * 12px proportion bar for a breakdown dominated by one slice (more than 85 %), where a
+ * donut would be a single ring. Solid flexible segments separated by the card's own
+ * surface; no space reserved for a circle. Pointer only, like the donut: the rows under
+ * it are the buttons that expose the same selection to everyone.
+ */
+export function ProportionBar({
+  slices,
+  activeId,
+  label,
+  onActive,
+  onPick,
+}: {
+  slices: DonutSlice[]
+  activeId: string | null
+  label: string
+  onActive: (id: string | null) => void
+  onPick: (id: string) => void
+}) {
+  const shown = slices.filter((s) => s.value > 0)
+  return (
+    <div className="pbar" role="img" aria-label={label} onMouseLeave={() => onActive(null)}>
+      {shown.map((s) => (
+        <span
+          key={s.id}
+          className="pbar-seg"
+          data-active={shown.length > 1 && s.id === activeId ? 'true' : undefined}
+          style={{ flexGrow: s.value, background: s.ink }}
+          onMouseEnter={() => onActive(s.id)}
+          onClick={() => onPick(s.id)}
+        />
+      ))}
     </div>
   )
 }

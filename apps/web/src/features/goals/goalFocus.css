@@ -1,0 +1,48 @@
+/* «Completar con X min de enfoque» (Ola 4 · §2). Copper marks the action; ochre
+   explains a pause. Solid surfaces, no gradients, no endless motion. */
+
+.page.goals .goal-focus { display: grid; gap: 4px; margin-block-start: 4px; min-inline-size: 0; }
+.page.goals .goal-focus[data-variant="hero"] { flex: 1 1 100%; order: 3; justify-items: start; margin: 0; }
+.page.goals .goal-focus-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 8px;
+  max-inline-size: 100%;
+  min-block-size: 44px;
+  padding: 8px 16px 8px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--cw-shape-md);
+  background: var(--cw-primary-container);
+  color: var(--cw-on-primary-container);
+  font: var(--cw-type-label-large);
+  text-align: start;
+  cursor: pointer;
+  transition: border-radius var(--cw-spatial-fast, 200ms ease), background-color var(--cw-effect-fast, 120ms ease);
+}
+.page.goals .goal-focus-chip:hover { border-color: var(--cw-primary); }
+.page.goals .goal-focus-chip:active { border-radius: var(--cw-shape-sm); }
+.page.goals .goal-focus-chip > .cw-icon { flex: none; }
+.page.goals .goal-focus-msg:empty { display: none; }
+.page.goals .goal-focus-msg {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  max-inline-size: 68ch;
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--cw-shape-md);
+  background: var(--cw-tertiary-container);
+  color: var(--cw-on-tertiary-container);
+  font: var(--cw-type-body-medium);
+}
+.page.goals .goal-focus-msg > .cw-icon { flex: none; margin-block-start: 1px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .page.goals .goal-focus-chip { transition: none; }
+}
+
+@media (forced-colors: active) {
+  .page.goals .goal-focus-chip { border-color: ButtonText; }
+  .page.goals .goal-focus-msg { border: 1px solid CanvasText; }
+}

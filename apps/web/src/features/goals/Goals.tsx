@@ -10,6 +10,8 @@ import { Sheet } from '../../components/Sheet'
 import { dirtyAttr } from '../../components/dirty'
 import { GoalTargetField } from '../../components/dials/GoalTargetField'
 import { useCompact } from '../deck/useMedia'
+import { GoalFocusChip } from './GoalFocusChip'
+import './goalFocus.css'
 
 const PERIOD_LABEL: Record<GoalPeriod, string> = { daily: 'Diario', weekly: 'Semanal', monthly: 'Mensual', custom: 'Personalizado' }
 
@@ -254,6 +256,7 @@ function GoalRow({ g, p, lk, df, onOpen }: { g: Goal; p?: GoalProgress; lk: Look
         )}
         <Icon name="chevron_right" size={20} className="goal-row-chevron" />
       </button>
+      <GoalFocusChip goal={g} progress={p} />
     </li>
   )
 }
@@ -301,6 +304,7 @@ function GoalHero({ g, p, lk, df, onEdit }: { g: Goal; p?: GoalProgress; lk: Loo
             </p>
           </>
         )}
+        <GoalFocusChip goal={g} progress={p} variant="hero" />
         <button type="button" className="cw-button goal-hero-edit" data-tone="tonal" onClick={onEdit} aria-label={`Editar ${g.name}`}>
           <Icon name="edit" size={20} /> Editar
         </button>

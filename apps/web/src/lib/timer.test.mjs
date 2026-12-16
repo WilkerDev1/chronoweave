@@ -51,6 +51,50 @@ function entry(segments, state) {
   }
 }
 
+// ---------------------------------------------------------------- ghost timers
+
+const R = await import('./reconcile.ts')
+const withId = (e, id, extra = {}) => ({ ...e, id, ...extra })
+
+test('full refresh prunes active entries the server no longer lists (stopped + deleted elsewhere)', () => {
+  const ghost = withId(entry([[t0, null]], 'running'), 'ghost')
+  const pausedGhost = withId(entry([[t0, t0 + 5 * MIN]], 'paused'), 'paused-ghost')
+  const live = withId(entry([[t0 + MIN, null]], 'running'), 'live')
+  const done = withId(entry([[t0, t0 + 10 * MIN]], 'completed'), 'done')
+  const tmp = withId(entry([[t0 + 2 * MIN, null]], 'running'), 'tmp-1', { _pending: true })
+  const cache = { ghost, 'paused-ghost': pausedGhost, live, done, 'tmp-1': tmp }
+  const fresh = { ...live, description: 'Desde el servidor' }
+
+  const out = R.reconcileActiveEntries(cache, [fresh], new Set(['tmp-1']))
+  assert.deepEqual(Object.keys(out).sort(), ['done', 'live', 'tmp-1'])
+  assert.equal(out.live.description, 'Desde el servidor')
+  // Without anything backing it, an optimistic timer the server never saw also goes.
+  assert.equal(R.reconcileActiveEntries(cache, [fresh]).hasOwnProperty('tmp-1'), false)
+})
+
+test('range load drops an active ghost the server did not return; keeps live timers and optimistic work', () => {
+  const now = t0 + 60 * MIN
+  const from = t0 - 60 * MIN
+  const to = t0 + 120 * MIN
+  const ghost = withId(entry([[t0, null]], 'running'), 'ghost')
+  const live = withId(entry([[t0 + MIN, null]], 'running'), 'live')
+  const pending = withId(entry([[t0 + 2 * MIN, null]], 'running'), 'tmp-2', { _pending: true })
+  const outside = withId(entry([[t0 - 5 * 60 * MIN, null]], 'paused'), 'old')
+  outside.segments[0].ended_at = at(t0 - 4 * 60 * MIN)
+  const staleRunning = withId(entry([[t0, null]], 'running'), 'stopped-elsewhere')
+  const serverCopy = withId(entry([[t0, t0 + 20 * MIN]], 'completed'), 'stopped-elsewhere')
+  const deleted = withId(entry([[t0, t0 + 5 * MIN]], 'completed'), 'gone', { deleted_at: at(t0 + 30 * MIN) })
+  const cache = { ghost, live, 'tmp-2': pending, old: outside, 'stopped-elsewhere': staleRunning, gone: { ...deleted, deleted_at: null } }
+
+  const out = R.reconcileRange(cache, [serverCopy, deleted], from, to, [live], new Set(), now)
+  assert.equal(out.ghost, undefined, 'the ghost is pruned')
+  assert.equal(out.gone, undefined, 'a deleted entry is removed')
+  assert.equal(out['stopped-elsewhere'].state, 'completed', 'the server copy overwrites the stale running one')
+  assert.ok(out.live, 'a timer the server still lists stays')
+  assert.ok(out['tmp-2'], 'an optimistic create stays')
+  assert.ok(out.old, 'entries outside the window are untouched')
+})
+
 // ---------------------------------------------------------------- stopTimer(at)
 
 test('stop at an explicit instant closes the open segment there', () => {

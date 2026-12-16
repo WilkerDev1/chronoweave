@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type KeyboardEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { api, errorMessage, type ProjectJournal } from '../../lib/api'
 import { haptic } from '../../lib/haptics'
 import { useLookup } from '../../lib/lookup'
@@ -17,6 +17,9 @@ import { Icon } from '../../components/Icon'
 import { ProjectLabel, ProjectMark } from '../../components/ProjectMark'
 import { Sheet } from '../../components/Sheet'
 import { AttachmentStrip, AttachmentViewer, fileIcon, useBlobUrl } from './Attachments'
+import { DayClosing } from './DayClosing'
+import { DayThread } from './DayThread'
+import { journalDays, sliceByDay, type DayRow } from './dayThread'
 
 /** "Todo" scope looks this many days ahead for upcoming planned blocks. */
 const UPCOMING_DAYS = 14
@@ -24,6 +27,11 @@ const UPCOMING_DAYS = 14
 const UPCOMING_PREVIEW = 2
 /** Notes longer than this (or with more than two lines) start collapsed to a two-line excerpt. */
 const NOTE_PREVIEW_CHARS = 160
+/** How long a located row keeps its outline. */
+const LOCATE_MS = 1200
+
+/** DOM id of the row of `entryId` on local day `day` (an entry can span two days). */
+const rowDomId = (day: string, entryId: string) => `journal-row-${day}-${entryId}`
 
 /**
  * Planned blocks share the timeline with logged work but never count as done.
@@ -142,14 +150,26 @@ export function Journal() {
   const upcomingMs = upcoming.reduce((sum, e) => sum + elapsedMs(e), 0)
   const upcomingShown = upcomingOpen ? upcoming : upcoming.slice(0, UPCOMING_PREVIEW)
 
-  const groups = (() => {
-    const m = new Map<string, TimeEntry[]>()
-    for (const e of timeline) {
-      const k = dayKey(Date.parse(e.start_time), tz)
-      m.set(k, [...(m.get(k) ?? []), e])
-    }
-    return [...m.entries()]
-  })()
+  // One row per entry and local day it touches, with the clipped duration; the thread
+  // and the day's closing read the same visible (filtered) intervals.
+  const groups = journalDays(timeline, tz, now)
+  const slicesByDay = sliceByDay(timeline, tz, now)
+  const byId = new Map(timeline.map((e) => [e.id, e]))
+
+  const [located, setLocated] = useState<string | null>(null)
+  const locateTimer = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(locateTimer.current), [])
+  /** Centres the row, focuses its button without another jump and outlines it for 1.2 s. */
+  const locate = (entryId: string, day: string) => {
+    const el = document.getElementById(rowDomId(day, entryId))
+    if (!el) return
+    window.clearTimeout(locateTimer.current)
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    el.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' })
+    el.querySelector<HTMLButtonElement>('.journal-edit')?.focus({ preventScroll: true })
+    setLocated(rowDomId(day, entryId))
+    locateTimer.current = window.setTimeout(() => setLocated(null), LOCATE_MS)
+  }
 
   const project = lk.project(projectId)
   const projects = lk.projects.filter((p) => !p.archived)
@@ -352,6 +372,7 @@ export function Journal() {
                 {groups.map(([k, list]) => {
                   const y = parseKey(k).y
                   const full = `${fmtLongDay(k)} de ${y}`
+                  const daySlices = slicesByDay.get(k) ?? []
                   return (
                     <section key={k} className="journal-day" aria-label={full}>
                       <h2 className="journal-date">
@@ -359,7 +380,34 @@ export function Journal() {
                           {y === thisYear ? fmtLongDay(k) : full}
                         </time>
                       </h2>
-                      <ul className="journal-entries">{list.map((e) => renderEntry(e))}</ul>
+                      {daySlices.length > 0 && (
+                        <DayThread
+                          day={k}
+                          dayLabel={full}
+                          tz={tz}
+                          slices={daySlices}
+                          entries={byId}
+                          lk={lk}
+                          now={now}
+                          filtering={filtering}
+                          timeFormat={app.settings.time_format}
+                          durationFormat={app.settings.duration_format}
+                          onLocate={locate}
+                        />
+                      )}
+                      <ul className="journal-entries">{list.map((r) => renderEntry(r))}</ul>
+                      {k === today && daySlices.length > 0 && (
+                        <DayClosing
+                          slices={daySlices}
+                          entries={byId}
+                          tz={tz}
+                          now={now}
+                          filtering={filtering}
+                          timeFormat={app.settings.time_format}
+                          durationFormat={app.settings.duration_format}
+                          onAddNote={openEntry}
+                        />
+                      )}
                     </section>
                   )
                 })}
@@ -515,17 +563,41 @@ export function Journal() {
     )
   }
 
-  function renderEntry(e: TimeEntry) {
+  function renderEntry(row: DayRow) {
+    const e = row.entry
+    const domId = rowDomId(row.day, e.id)
     const edited = Date.parse(e.updated_at) - Date.parse(e.created_at) > 60_000
     const notesHtml = e.notes ? renderMarkdown(e.notes) : ''
     const title = e.description || 'Sin descripción'
     const planned = e.kind === 'planned'
     const long = e.notes.length > NOTE_PREVIEW_CHARS || e.notes.trim().split('\n').length > 2
-    const expanded = openNotes.has(e.id)
+    const expanded = openNotes.has(domId)
+    const notesId = `notes-${row.day}-${e.id}`
+    // Logged rows show the part of the entry inside this day; plans keep their own span.
+    const clockMs = planned || row.ms === 0 ? elapsedMs(e, now) : row.ms
+    const dayEnd = endOfDay(row.day, tz)
+    const fromLabel = fmtTime(row.clipped ? row.start : Date.parse(e.start_time), tz, app.settings.time_format)
+    const live = e.state === 'running' && row.end >= now
+    const toLabel = live
+      ? 'ahora'
+      : row.clipped
+        ? row.end >= dayEnd
+          ? '24:00'
+          : fmtTime(row.end, tz, app.settings.time_format)
+        : e.end_time
+          ? fmtTime(Date.parse(e.end_time), tz, app.settings.time_format)
+          : 'ahora'
     const mark = markFor(lk, e)
     const canContinue = !planned && e.state === 'completed'
     return (
-      <li key={e.id} className="journal-entry" data-kind={e.kind} style={{ ['--ink' as string]: swatchVar(lk.swatch(e.project_id)) }}>
+      <li
+        key={domId}
+        id={domId}
+        className="journal-entry"
+        data-kind={e.kind}
+        data-located={located === domId ? 'true' : undefined}
+        style={{ ['--ink' as string]: swatchVar(lk.swatch(e.project_id)) }}
+      >
         <div className="journal-entry-meta">
           {planned && (
             <span className="journal-planned-pill">
@@ -534,21 +606,25 @@ export function Journal() {
           )}
           {e.state === 'paused' ? (
             <span className="journal-entry-when">
-              <time>{fmtTime(Date.parse(e.start_time), tz, app.settings.time_format)}</time>
+              <time>{fromLabel}</time>
               <span className="state-pill journal-state" data-state="paused">
                 <Icon name="pause" size={16} /> En pausa
               </span>
             </span>
           ) : (
             <span className="journal-entry-when">
-              <time>{fmtTime(Date.parse(e.start_time), tz, app.settings.time_format)}</time>–
-              <time>{e.end_time ? fmtTime(Date.parse(e.end_time), tz, app.settings.time_format) : 'ahora'}</time>
+              <time>{fromLabel}</time>–<time>{toLabel}</time>
             </span>
           )}
           <span className="cw-metric journal-entry-dur">
-            {fmtDuration(elapsedMs(e), app.settings.duration_format)}
+            {fmtDuration(clockMs, app.settings.duration_format)}
             {planned && <span className="sr-only"> planificado, no registrado</span>}
           </span>
+          {row.clipped && (
+            <span className="tag-pill">
+              <Icon name="nights_stay" size={14} /> Cruza medianoche
+            </span>
+          )}
           {edited && <span className="tag-pill">Editado</span>}
           {canContinue && (
             <button
@@ -590,9 +666,9 @@ export function Journal() {
         )}
         {notesHtml && (
           <div className="journal-notes" data-clamped={long && !expanded ? 'true' : undefined}>
-            <div className="markdown" id={`notes-${e.id}`} dangerouslySetInnerHTML={{ __html: notesHtml }} />
+            <div className="markdown" id={notesId} dangerouslySetInnerHTML={{ __html: notesHtml }} />
             {long && (
-              <button type="button" className="text-btn journal-notes-toggle" aria-expanded={expanded} aria-controls={`notes-${e.id}`} onClick={() => toggleNote(e.id)}>
+              <button type="button" className="text-btn journal-notes-toggle" aria-expanded={expanded} aria-controls={notesId} onClick={() => toggleNote(domId)}>
                 <Icon name={expanded ? 'expand_less' : 'expand_more'} size={20} />
                 {expanded ? 'Ver menos' : 'Ver nota completa'}
               </button>

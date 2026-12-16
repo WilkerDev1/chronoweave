@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { useLookup, type Lookup } from '../../lib/lookup'
 import { haptic } from '../../lib/haptics'
 import { storage } from '../../lib/storage'
@@ -30,8 +30,10 @@ import { Icon } from '../../components/Icon'
 import { ActivityMark, markFor } from '../../components/ActivityMark'
 import { ProjectLabel, ProjectMark } from '../../components/ProjectMark'
 import { Sheet } from '../../components/Sheet'
-import { useCompact } from '../deck/useMedia'
+import { useCompact, useMedia } from '../deck/useMedia'
 import { WeekGrid } from './WeekGrid'
+import { CalendarGoalsAside } from './CalendarGoalsAside'
+import { DESKTOP_QUERY, GOALS_QUERY, goalsFit, isoWeek, relativeDay, relativeWeek } from './desktop'
 
 /** How the range is drawn. «Plan y real» is an independent option of the grid. */
 type ViewMode = 'grid' | 'list' | 'timesheet'
@@ -48,6 +50,15 @@ const SPANS: Array<{ id: Span; label: string }> = [
   { id: 7, label: 'Semana' },
 ]
 const ZOOMS = [48, 64, 80] as const
+/** Wide Agenda (≥960px): one row of presentations over the same view / span / split state. */
+type DeskSeg = 'week' | 'day' | 'split' | 'list' | 'table'
+const DESK_SEGS: Array<{ id: DeskSeg; label: string; icon: string }> = [
+  { id: 'week', label: 'Semana', icon: 'view_week' },
+  { id: 'day', label: 'Día', icon: 'calendar_view_day' },
+  { id: 'split', label: 'Split', icon: 'view_column_2' },
+  { id: 'list', label: 'Lista', icon: 'view_agenda' },
+  { id: 'table', label: 'Tabla', icon: 'table_view' },
+]
 /** Weekday initials, Sunday first (Date#getUTCDay order). */
 const WD_INITIAL = ['D', 'L', 'M', 'X', 'J', 'V', 'S']
 
@@ -70,16 +81,20 @@ function fmtTotal(msValue: number): string {
   return `${Math.floor(s / 3600)}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}`
 }
 
-function initialView(defaultView: DefaultView): { view: ViewMode; split: boolean } {
+function initialView(defaultView: DefaultView, desktop: boolean): { view: ViewMode; split: boolean } {
   // Older builds stored one combined mode (week | split | list | timesheet).
   const legacy = storage.getUi<string | null>('cal.mode', null)
   const view = storage.getUi<ViewMode | null>('cal.view', null)
   const split = storage.getUi<boolean | null>('cal.split', null)
-  if (view && VIEWS.some((v) => v.id === view)) return { view, split: split ?? legacy === 'split' }
+  if (view && VIEWS.some((v) => v.id === view)) return { view, split: split ?? (!desktop && legacy === 'split') }
   const base = legacy ?? (defaultView === 'calendar' ? 'week' : defaultView)
   if (base === 'list' || base === 'timesheet') return { view: base, split: split ?? false }
-  return { view: 'grid', split: split ?? base === 'split' }
+  // Desktop opens in the clean 7-column «Semana» (all days fit beside «Metas»); «Split»
+  // stays one click away and is remembered once chosen.
+  return { view: 'grid', split: split ?? (!desktop && base === 'split') }
 }
+
+const isDesktopNow = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(DESKTOP_QUERY).matches
 
 /** Unique logged time (overlaps counted once) inside [from, to). Ticks every second only while a clock runs. */
 function RangeTotal({ entries, from, to, label }: { entries: TimeEntry[]; from: number; to: number; label: string }) {
@@ -108,12 +123,14 @@ export function Calendar() {
   const app = useApp()
   const lk = useLookup(app.catalog)
   const compact = useCompact()
+  const desktop = useMedia(DESKTOP_QUERY)
+  const goalsWide = useMedia(GOALS_QUERY)
   const tz = app.settings.timezone
   const weekStartSetting = app.settings.week_start
   const today = todayKey(tz)
   const now = useNow(30_000)
 
-  const [{ view, split: splitWide }, setViewState] = useState(() => initialView(app.settings.default_view))
+  const [{ view, split: splitWide }, setViewState] = useState(() => initialView(app.settings.default_view, isDesktopNow()))
   // Compact windows default to clean single-column timeline (Plan y real is 1 tap away in Vista).
   const [splitCompact, setSplitCompact] = useState<boolean>(() => storage.getUi<boolean>('cal.split.compact', false))
   const split = compact ? splitCompact : splitWide
@@ -199,12 +216,71 @@ export function Calendar() {
 
   const entries = useMemo(() => entriesBetween(app, from, to), [app, from, to])
 
+  // Wide: «Total semanal» covers the whole week of the anchor whatever the span (plans never count).
+  const weekFrom = startOfDay(week[0], tz)
+  const weekTo = endOfDay(week[6], tz)
+  const weekOutside = weekFrom < from || weekTo > to
+  useEffect(() => {
+    if (desktop && weekOutside) void loadEntries(weekFrom, weekTo)
+  }, [desktop, weekOutside, weekFrom, weekTo, app.dataVersion])
+  const weekEntries = useMemo(() => (desktop ? entriesBetween(app, weekFrom, weekTo) : []), [desktop, app, weekFrom, weekTo])
+
+  // Metas beside the grid from 1180px, only while the axis and days keep ≥728px; the choice is remembered.
+  const deskBodyRef = useRef<HTMLDivElement>(null)
+  const [deskW, setDeskW] = useState(0)
+  const [goalsOpen, setGoalsOpen] = useState<boolean>(() => storage.getUi<boolean>('cal.desk.goals', true))
+  useLayoutEffect(() => {
+    const el = deskBodyRef.current
+    if (!desktop || !el) return
+    const measure = () => setDeskW(el.clientWidth)
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [desktop])
+  const goalsRoom = desktop && goalsWide && goalsFit(deskW)
+  const showGoals = goalsRoom && goalsOpen
+  const toggleGoals = () => {
+    const next = !goalsOpen
+    setGoalsOpen(next)
+    storage.setUi('cal.desk.goals', next)
+    haptic.light()
+  }
+
   const grid = view === 'grid'
   const viewInfo = VIEWS.find((v) => v.id === view) ?? VIEWS[0]
   const viewSummary = `${SPANS.find((s) => s.id === span)?.label ?? ''}${grid ? (split ? ' · Plan y real' : '') : ` · ${viewInfo.label}`}`
   const label = rangeLabel(days[0], days[days.length - 1])
   const weekLabel = rangeLabel(week[0], week[6])
   const shiftWeek = (dir: -1 | 1) => setAnchor(addDays(anchor, dir * 7))
+
+  const deskSeg: DeskSeg = view === 'list' ? 'list' : view === 'timesheet' ? 'table' : split ? 'split' : span === 1 ? 'day' : 'week'
+  const pickDeskSeg = (id: DeskSeg) => {
+    if (id === deskSeg && !(id === 'week' && span !== 7)) return
+    const nextView: ViewMode = id === 'list' ? 'list' : id === 'table' ? 'timesheet' : 'grid'
+    const nextSplit = id === 'split' ? true : id === 'week' || id === 'day' ? false : splitWide
+    setViewState({ view: nextView, split: nextSplit })
+    storage.setUi('cal.view', nextView)
+    storage.setUi('cal.split', nextSplit)
+    const nextSpan: Span | null = id === 'week' ? 7 : id === 'day' ? 1 : null
+    if (nextSpan && nextSpan !== spanWide) {
+      setSpanWide(nextSpan)
+      storage.setUi('cal.span', nextSpan)
+    }
+    haptic.light()
+  }
+  /** Arrows step by the span shown: a week, three days or a day. */
+  const shiftDesk = (dir: -1 | 1) => setAnchor(addDays(anchor, dir * span))
+  const todayWeekStart = weekStartKey(today, weekStartSetting)
+  const deskLabel =
+    span === 7
+      ? `${relativeWeek(weekStart, todayWeekStart) ?? weekLabel} · S${isoWeek(addDays(weekStart, 3))}`
+      : span === 1
+        ? `${relativeDay(anchor, today) ?? dayTitle(anchor)} · S${isoWeek(anchor)}`
+        : `${label} · S${isoWeek(anchor)}`
+  const deskDates = span === 1 ? fmtLongDay(anchor) : `${rangeLabel(days[0], days[days.length - 1])} ${parseKey(days[days.length - 1]).y}`
+  const stepName = span === 7 ? 'Semana' : span === 1 ? 'Día' : 'Tramo'
   /** Today: the hour that just ended. Any other selected day: 09:00–10:00 of that day, as a plan when it is ahead. */
   const newEntry = () => {
     if (anchor === today) return openEditor({ draft: { start: Date.now() - 3_600_000, end: Date.now(), kind: 'logged' } })
@@ -359,8 +435,107 @@ export function Calendar() {
     </div>
   )
 
+  const deskBar = (
+    <div className="cal-deskbar">
+      <div className="cal-desk-nav">
+        <button type="button" className="icon-btn" aria-label={`${stepName} anterior`} onClick={() => shiftDesk(-1)}>
+          <Icon name="chevron_left" />
+        </button>
+        <div className="cal-desk-when">
+          <h2 className="cal-desk-label" aria-live="polite">
+            {deskLabel}
+          </h2>
+          <span className="cal-desk-dates">{deskDates}</span>
+        </div>
+        <button type="button" className="icon-btn" aria-label={`${stepName} siguiente`} onClick={() => shiftDesk(1)}>
+          <Icon name="chevron_right" />
+        </button>
+        <button type="button" className="cw-button cal-today" data-tone="tonal" onClick={() => setAnchor(today)} disabled={anchor === today}>
+          Hoy
+        </button>
+      </div>
+      <div className="cal-desk-total">
+        <span className="cal-desk-total-label">Total semanal</span>
+        <RangeTotal entries={weekEntries} from={weekFrom} to={weekTo} label="Total semanal registrado" />
+      </div>
+      <div className="cal-desk-tools">
+        <div className="cw-segments cw-segments--sm cal-desk-segs" role="group" aria-label="Vista">
+          {DESK_SEGS.map((sg) => (
+            <button key={sg.id} type="button" aria-pressed={deskSeg === sg.id} aria-controls="cal-panel" onClick={() => pickDeskSeg(sg.id)}>
+              <Icon name={sg.icon} size={18} filled={deskSeg === sg.id} />
+              {sg.label}
+            </button>
+          ))}
+        </div>
+        {grid && zoomGroup}
+        {dateInput('cal-date-desk')}
+        {goalsRoom && (
+          <button
+            type="button"
+            className="cw-button cal-desk-goals-toggle"
+            data-tone={goalsOpen ? 'tonal' : undefined}
+            aria-expanded={goalsOpen}
+            aria-controls="cal-goals-aside"
+            onClick={toggleGoals}
+          >
+            <Icon name="flag" size={20} filled={goalsOpen} /> Metas
+          </button>
+        )}
+      </div>
+    </div>
+  )
+
+  const panel = (
+    <div
+      id="cal-panel"
+      role={compact || desktop ? 'region' : 'tabpanel'}
+      aria-label={compact ? viewInfo.label : desktop ? `Agenda · ${DESK_SEGS.find((sg) => sg.id === deskSeg)?.label ?? ''}` : undefined}
+      aria-labelledby={compact || desktop ? undefined : `cal-tab-${view}`}
+      className="cal-panel"
+    >
+      {grid && (
+        <>
+          <WeekGrid
+            days={days}
+            split={split}
+            entries={entries}
+            pxPerHour={zoom}
+            tz={tz}
+            timeFormat={app.settings.time_format}
+            lk={lk}
+            now={now}
+            today={today}
+            plannedProjectColor={app.settings.planned_project_color}
+            selectedDay={anchor}
+            compact={compact}
+            desktop={desktop}
+          />
+          {!compact && (
+            <details className="cal-help">
+              <summary>
+                <Icon name="keyboard" size={18} /> Gestos y teclado
+              </summary>
+              <p className="muted">
+                {desktop
+                  ? 'Clic en un hueco para marcarlo (15 min de precisión, 1 h o el hueco libre entre dos registros) y ajusta sus bordes; clic o Intro sobre el hueco o sobre un bloque abre el editor contextual junto a él (descripción, proyecto, etiquetas y horas al minuto; Intro guarda, Escape cierra). Arrastra un bloque para moverlo y tira de sus bordes para cambiar la duración. '
+                  : 'Toca un hueco para marcarlo (15 min de precisión, 1 h o el hueco libre entre dos registros), ajusta sus bordes y tócalo otra vez para registrar; Mayús+clic, doble clic o mantener pulsado lo abren al instante. Arrastra un bloque para moverlo y tira de sus bordes para cambiar la duración. '}
+                Con teclado: el tabulador llega al hueco del día elegido; flechas cambian hora y día, Intro crea ahí. Sobre un bloque, Espacio lo toma, flechas lo mueven, Mayús+flechas cambian el fin, Intro confirma, Escape cancela.
+              </p>
+            </details>
+          )}
+        </>
+      )}
+      {view === 'list' && <ListView days={days} entries={entries} lk={lk} />}
+      {view === 'timesheet' && <Timesheet days={days} entries={entries} lk={lk} durationFormat={app.settings.duration_format} />}
+    </div>
+  )
+
   return (
-    <div className="page page--wide calendar" data-mode={grid ? (split ? 'split' : 'week') : view} data-span={span}>
+    <div
+      className={`page page--wide calendar${desktop ? ' cal-desktop' : ''}`}
+      data-mode={grid ? (split ? 'split' : 'week') : view}
+      data-span={span}
+    >
       <header className="page-head">
         <div>
           <h1 className="page-title">Agenda</h1>
@@ -375,80 +550,53 @@ export function Calendar() {
         )}
       </header>
 
-      <div className="cal-top">
-        {dayHead}
-        {strip}
-        {!compact && (
-          <div className="cal-toolbar">
-            {weekNav}
-            {dateInput('cal-date')}
-            {spanGroup}
-            <div className="cw-segments cw-segments--sm cal-tabs" role="tablist" aria-label="Presentación" onKeyDown={onViewTabsKey}>
-              {VIEWS.map((v) => (
-                <button
-                  key={v.id}
-                  id={`cal-tab-${v.id}`}
-                  type="button"
-                  role="tab"
-                  aria-selected={view === v.id}
-                  aria-controls="cal-panel"
-                  tabIndex={view === v.id ? 0 : -1}
-                  onClick={() => setView(v.id)}
-                >
-                  <Icon name={v.icon} size={20} filled={view === v.id} />
-                  <span>{v.label}</span>
-                </button>
-              ))}
-            </div>
-            {grid && (
-              <div className="cal-opts">
-                {splitToggle}
-                {zoomGroup}
+      {desktop ? (
+        <>
+          <div className="cal-top">{deskBar}</div>
+          <div className="cal-desk-body" ref={deskBodyRef} data-goals={showGoals ? 'open' : undefined}>
+            {panel}
+            {showGoals && <CalendarGoalsAside id="cal-goals-aside" />}
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="cal-top">
+            {dayHead}
+            {strip}
+            {!compact && (
+              <div className="cal-toolbar">
+                {weekNav}
+                {dateInput('cal-date')}
+                {spanGroup}
+                <div className="cw-segments cw-segments--sm cal-tabs" role="tablist" aria-label="Presentación" onKeyDown={onViewTabsKey}>
+                  {VIEWS.map((v) => (
+                    <button
+                      key={v.id}
+                      id={`cal-tab-${v.id}`}
+                      type="button"
+                      role="tab"
+                      aria-selected={view === v.id}
+                      aria-controls="cal-panel"
+                      tabIndex={view === v.id ? 0 : -1}
+                      onClick={() => setView(v.id)}
+                    >
+                      <Icon name={v.icon} size={20} filled={view === v.id} />
+                      <span>{v.label}</span>
+                    </button>
+                  ))}
+                </div>
+                {grid && (
+                  <div className="cal-opts">
+                    {splitToggle}
+                    {zoomGroup}
+                  </div>
+                )}
               </div>
             )}
           </div>
-        )}
-      </div>
-
-      <div
-        id="cal-panel"
-        role={compact ? 'region' : 'tabpanel'}
-        aria-label={compact ? viewInfo.label : undefined}
-        aria-labelledby={compact ? undefined : `cal-tab-${view}`}
-        className="cal-panel"
-      >
-        {grid && (
-          <>
-            <WeekGrid
-              days={days}
-              split={split}
-              entries={entries}
-              pxPerHour={zoom}
-              tz={tz}
-              timeFormat={app.settings.time_format}
-              lk={lk}
-              now={now}
-              today={today}
-              plannedProjectColor={app.settings.planned_project_color}
-              selectedDay={anchor}
-              compact={compact}
-            />
-            {!compact && (
-              <details className="cal-help">
-                <summary>
-                  <Icon name="keyboard" size={18} /> Gestos y teclado
-                </summary>
-                <p className="muted">
-                  Toca un hueco para marcarlo (15 min de precisión, 1 h o el hueco libre entre dos registros), ajusta sus bordes y tócalo otra vez para registrar; Mayús+clic, doble clic o mantener pulsado lo abren al instante. Arrastra un bloque para moverlo y tira de sus bordes para cambiar la duración.
-                  Con teclado: el tabulador llega al hueco del día elegido; flechas cambian hora y día, Intro crea ahí. Sobre un bloque, Espacio lo toma, flechas lo mueven, Mayús+flechas cambian el fin, Intro confirma, Escape cancela.
-                </p>
-              </details>
-            )}
-          </>
-        )}
-        {view === 'list' && <ListView days={days} entries={entries} lk={lk} />}
-        {view === 'timesheet' && <Timesheet days={days} entries={entries} lk={lk} durationFormat={app.settings.duration_format} />}
-      </div>
+          {panel}
+        </>
+      )}
 
       {compact && (
         <Sheet

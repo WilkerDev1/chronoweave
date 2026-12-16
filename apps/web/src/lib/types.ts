@@ -29,6 +29,20 @@ export interface AuthProviders {
   email_enabled: boolean
   /** `false` when the server only admits invited accounts; undefined on older servers (treated as open). */
   registration_open?: boolean
+  /**
+   * Supabase Auth (GoTrue) project, when the server delegates sign-in to it: the web
+   * talks to GoTrue directly and trades its token for a ChronoWeave session. Absent on
+   * servers that only use the built-in accounts.
+   */
+  supabase?: SupabaseAuthConfig | null
+}
+
+/** Public Supabase settings from `/auth/providers` (the anon key is meant to be public). */
+export interface SupabaseAuthConfig {
+  url: string
+  anon_key: string
+  /** Google sign-in is enabled in the Supabase project. */
+  google: boolean
 }
 
 // Account management ---------------------------------------------------------

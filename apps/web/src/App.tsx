@@ -4,7 +4,7 @@ import { api, auth, serverHost } from './lib/api'
 import { isWearBridgeAvailable, listConnectedWatches, pushWearPairConfig } from './lib/wearBridge'
 import { getWatchStatus, refreshWatch, useWatchStatus } from './lib/watch'
 import { useLookup } from './lib/lookup'
-import { flushBeforeSignOut, flushOutbox, getState, getThemeMode, logout, pauseTimer, pendingChanges, refreshAll, refreshMe, resumeTimer, setThemeMode, showSnack, takeGoogleReturn, useApp, useNow } from './lib/store'
+import { flushBeforeSignOut, flushOutbox, getState, type AppState, getThemeMode, logout, pauseTimer, pendingChanges, refreshAll, refreshMe, resumeTimer, setThemeMode, showSnack, takeGoogleReturn, useApp, useNow } from './lib/store'
 import { storage } from './lib/storage'
 import { applyAppearance, loadCachedAppearance, saveCachedAppearance } from './lib/theme'
 import { elapsedMs } from './lib/timer'
@@ -18,13 +18,15 @@ import { EntryEditorHost, openEditor } from './components/EntryEditor'
 import { CommandPalette, type PaletteCommand } from './components/CommandPalette'
 import { ActivityMark, markFor } from './components/ActivityMark'
 import { ErrorBoundary } from './components/ErrorBoundary'
-import { AuthScreen } from './features/auth/AuthScreen'
+import { AuthScreen, finishSupabaseLogin, supabaseFailure, type SupabaseCallbackView } from './features/auth/AuthScreen'
+import { clearPending, exchangePkceCode, extractOAuthCallback, hasPending, MSG as SB_MSG, stripCallbackParams, takePending, type OAuthCallback } from './lib/supabaseAuth'
 import { WearPairDialog, type WearView } from './features/auth/WearPair'
 import { Deck, storedDeckTab, type DeckTab } from './features/deck/Deck'
 import { ExpressBar } from './features/deck/ExpressBar'
 import { ActiveTimerSheetHost } from './features/deck/ActiveTimerSheet'
 import { PomodoroWatcher } from './features/deck/Pomodoro'
-import { useCompact } from './features/deck/useMedia'
+import { useCompact, useMedia } from './features/deck/useMedia'
+import { DESKTOP_QUERY, DesktopTimerBar, focusDesktopTimerBar } from './components/DesktopTimerBar'
 import { Calendar } from './features/calendar/Calendar'
 import { Journal } from './features/journal/Journal'
 import { Goals } from './features/goals/Goals'
@@ -45,6 +47,41 @@ const NAV: Array<{ id: NavRoute; hash: string; label: string; icon: string }> = 
   { id: 'goals', hash: '#/objetivos', label: 'Metas', icon: 'flag' },
   { id: 'reports', hash: '#/reportes', label: 'Reportes', icon: 'insights' },
 ]
+
+/** Desktop sidebar (≥960 px): the same destinations grouped by intent, plus Ajustes. */
+type SideItem = { id: NavRoute | 'settings'; label: string; icon: string; hash?: string }
+const SIDE_GROUPS: Array<{ id: string; label: string; items: SideItem[] }> = [
+  {
+    id: 'registro',
+    label: 'Registro',
+    items: [
+      { id: 'deck', label: 'Timers', icon: 'timer', hash: '#/temporizadores' },
+      { id: 'calendar', label: 'Agenda', icon: 'calendar_month', hash: '#/calendario' },
+      { id: 'journal', label: 'Bitácora', icon: 'menu_book', hash: '#/bitacora' },
+    ],
+  },
+  {
+    id: 'analisis',
+    label: 'Análisis',
+    items: [
+      { id: 'reports', label: 'Reportes', icon: 'insights', hash: '#/reportes' },
+      { id: 'goals', label: 'Metas', icon: 'flag', hash: '#/objetivos' },
+    ],
+  },
+  {
+    id: 'gestion',
+    label: 'Gestión',
+    items: [
+      { id: 'catalog', label: 'Catálogo', icon: 'folder', hash: '#/proyectos' },
+      { id: 'settings', label: 'Ajustes', icon: 'settings' },
+      { id: 'account', label: 'Cuenta', icon: 'manage_accounts', hash: '#/cuenta' },
+    ],
+  },
+]
+
+/** storage.getUi key of the desktop sidebar choice ('expanded' | 'collapsed'); absent = by width. */
+const SIDE_PREF = 'desktop.sidebar'
+type SidePref = 'expanded' | 'collapsed'
 
 const SHORT_TITLE: Record<NavRoute, string> = {
   deck: 'Timers',
@@ -95,6 +132,117 @@ try {
   if (cached) applyAppearance({ themeMode: getThemeMode(), accentPreset: cached.accentPreset, customAccentHex: cached.customAccentHex, density: cached.density })
 } catch {
   /* never block startup on a cosmetic cache */
+}
+
+// ---------------------------------------------------------------------------
+// Supabase sign-in callbacks
+// ---------------------------------------------------------------------------
+// Captured at module load, before boot() reads the fragment: a Supabase return
+// (`?code=`, `#access_token=…&expires_at=…`, `error_description`) must never reach the
+// sync server's own Google handler. The Android shell delivers `chronoweave://auth/callback?…`
+// as a `cw-oauth-callback` event (and `window.__cwPendingOAuthUrl` if the page was not ready).
+
+declare global {
+  interface Window {
+    __cwPendingOAuthUrl?: string | null
+    __cwOAuthReady?: boolean
+  }
+}
+
+const CALLBACK_EXPIRED = 'El acceso caducó o empezó en otro dispositivo. Vuelve a intentarlo desde aquí.'
+let queuedCallback: OAuthCallback | null = null
+const seenCallbacks = new Set<string>()
+const callbackSubs = new Set<() => void>()
+
+function queueCallback(cb: OAuthCallback | null) {
+  if (!cb) return
+  const key = cb.kind === 'code' ? `c:${cb.code}` : cb.kind === 'token' ? `t:${cb.accessToken.slice(-32)}` : ''
+  if (key) {
+    if (seenCallbacks.has(key)) return
+    seenCallbacks.add(key)
+  }
+  queuedCallback = cb
+  callbackSubs.forEach((f) => f())
+}
+
+function takeNativeCallback() {
+  const url = window.__cwPendingOAuthUrl
+  if (typeof url !== 'string' || !url) return
+  window.__cwPendingOAuthUrl = null
+  queueCallback(extractOAuthCallback(url))
+}
+
+try {
+  const cb = extractOAuthCallback(location.href, { acceptCode: hasPending() })
+  if (cb) {
+    history.replaceState(history.state, '', stripCallbackParams(location.href))
+    queueCallback(cb)
+  }
+  window.addEventListener('cw-oauth-callback', (e) => {
+    const url = (e as CustomEvent<unknown>).detail
+    if (typeof url !== 'string') return
+    window.__cwPendingOAuthUrl = null
+    queueCallback(extractOAuthCallback(url))
+  })
+  takeNativeCallback()
+  window.__cwOAuthReady = true
+} catch {
+  /* never block startup on a sign-in callback */
+}
+
+/** Runs one Supabase callback: PKCE code or implicit token → ChronoWeave session; recovery → new-password form. */
+async function processCallback(cb: OAuthCallback): Promise<SupabaseCallbackView> {
+  if (cb.kind === 'error') {
+    clearPending()
+    return { status: 'error', message: cb.message }
+  }
+  const pending = takePending()
+  try {
+    if (pending) storage.setServerUrl(pending.serverUrl)
+    if (cb.kind === 'code') {
+      if (!pending) return { status: 'error', message: CALLBACK_EXPIRED }
+      const { access_token } = await exchangePkceCode(pending.supabase, cb.code, pending.verifier)
+      await finishSupabaseLogin(access_token)
+      return { status: 'idle' }
+    }
+    if (cb.type === 'recovery') {
+      const cfg = pending?.supabase ?? (await api.providers()).supabase
+      if (!cfg) return { status: 'error', message: SB_MSG.generic }
+      return { status: 'recovery', cfg: { url: cfg.url, anon_key: cfg.anon_key }, accessToken: cb.accessToken }
+    }
+    await finishSupabaseLogin(cb.accessToken)
+    return { status: 'idle' }
+  } catch (e) {
+    return { status: 'error', message: supabaseFailure(e) }
+  }
+}
+
+/** Waits for boot to settle, then completes a queued callback on the sign-in screen. */
+function useSupabaseCallback(phase: AppState['phase']): [SupabaseCallbackView, () => void] {
+  const [view, setView] = useState<SupabaseCallbackView>(() => (queuedCallback ? { status: 'working' } : { status: 'idle' }))
+  const [tick, setTick] = useState(0)
+  useEffect(() => {
+    const bump = () => setTick((t) => t + 1)
+    callbackSubs.add(bump)
+    takeNativeCallback()
+    return () => {
+      callbackSubs.delete(bump)
+    }
+  }, [])
+  useEffect(() => {
+    if (phase === 'boot' || !queuedCallback) return
+    const cb = queuedCallback
+    queuedCallback = null
+    if (phase !== 'auth') {
+      // Already signed in: nothing to complete.
+      clearPending()
+      setView({ status: 'idle' })
+      return
+    }
+    setView({ status: 'working' })
+    void processCallback(cb).then(setView)
+  }, [phase, tick])
+  return [view, () => setView({ status: 'idle' })]
 }
 
 /**
@@ -333,6 +481,7 @@ function useFabYield(main: RefObject<HTMLElement>, route: Route) {
 
 export function App() {
   const app = useApp()
+  const [callback, dismissCallback] = useSupabaseCallback(app.phase)
   // Signed out: back to the default look (each account brings its own on sign-in).
   useEffect(() => {
     if (app.phase === 'auth') applyAppearance({ themeMode: getThemeMode() })
@@ -349,7 +498,7 @@ export function App() {
   if (app.phase === 'auth')
     return (
       <>
-        <AuthScreen />
+        <AuthScreen callback={callback} onCallbackDone={dismissCallback} />
         <Snackbar />
       </>
     )
@@ -384,13 +533,27 @@ function Shell() {
   const moreCurrent = overflow.find((n) => n.id === navRoute)
   useFabYield(mainRef, route)
   const compact = useCompact()
+  // ≥960 px: grouped sidebar + command timer bar. Below, the DOM stays exactly as before.
+  const desktop = useMedia(DESKTOP_QUERY)
+  const wide = useMedia('(min-width: 1200px)')
+  const [sidePref, setSidePref] = useState<SidePref | null>(() => {
+    const v = storage.getUi<string | null>(SIDE_PREF, null)
+    return v === 'expanded' || v === 'collapsed' ? v : null
+  })
+  const sideExpanded = sidePref ? sidePref === 'expanded' : wide
+  const toggleSide = () => {
+    const next: SidePref = sideExpanded ? 'collapsed' : 'expanded'
+    setSidePref(next)
+    storage.setUi(SIDE_PREF, next)
+  }
   const active = app.timers.length
   // Phones, Timers and Agenda: one Express bar replaces the FAB and the live dock.
   const expressRoute = route === 'deck' || route === 'calendar'
   // Pomodoro has its own primary action: the bar's ▶ would compete with it.
   const [deckTab, setDeckTab] = useState<DeckTab>(storedDeckTab)
   const express = compact && expressRoute && !(route === 'deck' && deckTab === 'pomodoro')
-  const dock = !expressRoute && active > 0
+  // The desktop timer bar already shows the active timers: no live dock there.
+  const dock = !desktop && !expressRoute && active > 0
   const userId = app.user?.id
   const mustChange = app.user?.must_change_password === true
 
@@ -569,6 +732,11 @@ function Shell() {
   }
 
   const startNewTimer = () => {
+    // Desktop: the command bar is on every route; open a fresh draft there.
+    if (desktop) {
+      focusDesktopTimerBar()
+      return
+    }
     navigate('deck')
     window.dispatchEvent(new Event('cw-deck-show-list'))
     if (compact) {
@@ -610,7 +778,7 @@ function Shell() {
       goTo('account', 'Cuenta', 'manage_accounts', () => openAccount(), 'perfil sesiones dispositivos'),
     ]
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [themeMode, compact, route])
+  }, [themeMode, compact, desktop, route])
 
   /** «+N» in the Express bar: Timers › Lista, scrolled to the active timers. */
   const showAllTimers = () => {
@@ -671,29 +839,54 @@ function Shell() {
   }
 
   return (
-    <div className="shell" data-dock={dock ? 'true' : undefined}>
+    <div
+      className="shell"
+      data-dock={dock ? 'true' : undefined}
+      data-desktop={desktop ? 'true' : undefined}
+      data-side={desktop ? (sideExpanded ? 'expanded' : 'collapsed') : undefined}
+    >
       <a className="skip-link" href="#main" onClick={(e) => (e.preventDefault(), mainRef.current?.focus())}>
         Saltar al contenido
       </a>
-      <nav className="cw-rail shell-rail shell-nav" aria-label="Principal">
-        <span className="rail-brand" aria-hidden="true">
-          <Icon name="avg_pace" size={28} filled />
-        </span>
-        {NAV.map(navItem)}
-        <span className="rail-spacer" aria-hidden="true" />
-        {navItem({ id: 'catalog', hash: '#/proyectos', label: 'Proyectos', icon: 'folder' })}
-      </nav>
-
-      <div className="shell-body">
-        <TopBar
-          title={SHORT_TITLE[navRoute]}
+      {desktop ? (
+        <SideNav
+          expanded={sideExpanded}
+          onToggle={toggleSide}
+          navRoute={navRoute}
+          active={active}
+          onNavigate={navigate}
+          settingsOpen={settingsOpen}
           onSettings={() => setSettingsOpen(true)}
           onWear={() => void openWear()}
           onProjects={() => navigate('catalog')}
           onSignOut={requestSignOut}
           onAccount={openAccount}
-          accountCurrent={route === 'account'}
         />
+      ) : (
+        <nav className="cw-rail shell-rail shell-nav" aria-label="Principal">
+          <span className="rail-brand" aria-hidden="true">
+            <Icon name="avg_pace" size={28} filled />
+          </span>
+          {NAV.map(navItem)}
+          <span className="rail-spacer" aria-hidden="true" />
+          {navItem({ id: 'catalog', hash: '#/proyectos', label: 'Proyectos', icon: 'folder' })}
+        </nav>
+      )}
+
+      <div className="shell-body">
+        {desktop ? (
+          <DesktopTimerBar onPomodoro={showPomodoro} />
+        ) : (
+          <TopBar
+            title={SHORT_TITLE[navRoute]}
+            onSettings={() => setSettingsOpen(true)}
+            onWear={() => void openWear()}
+            onProjects={() => navigate('catalog')}
+            onSignOut={requestSignOut}
+            onAccount={openAccount}
+            accountCurrent={route === 'account'}
+          />
+        )}
         <main id="main" ref={mainRef} className="shell-main" tabIndex={-1}>
           <ErrorBoundary variant="section" resetKey={route} label="esta sección">
             {route === 'deck' && <Deck onManage={() => navigate('catalog-quick')} onGoals={() => navigate('goals')} onTab={setDeckTab} />}
@@ -840,6 +1033,157 @@ function Shell() {
       />
       <Snackbar />
     </div>
+  )
+}
+
+/**
+ * Desktop sidebar (≥960 px). Grouped destinations; 216 px with names or an 88 px rail
+ * with icons, names kept as accessible text and shown in a tooltip on hover or focus.
+ * The TopBar utilities (sync, Wear, account menu) live in its footer.
+ */
+function SideNav({
+  expanded,
+  onToggle,
+  navRoute,
+  active,
+  onNavigate,
+  settingsOpen,
+  onSettings,
+  onWear,
+  onProjects,
+  onSignOut,
+  onAccount,
+}: {
+  expanded: boolean
+  onToggle: () => void
+  navRoute: NavRoute
+  active: number
+  onNavigate: (r: Route) => void
+  settingsOpen: boolean
+  onSettings: () => void
+  onWear: () => void
+  onProjects: () => void
+  onSignOut: () => void
+  onAccount: () => void
+}) {
+  const app = useApp()
+  const watch = useWatchStatus()
+  const wearLabel = watch.linked ? (watch.name ? `Reloj conectado: ${watch.name}` : 'Reloj conectado') : 'Vincular reloj Wear OS'
+  const toggleLabel = expanded ? 'Contraer navegación' : 'Expandir navegación'
+  // Rail tooltips are fixed-positioned so the scrolling list never clips them.
+  const [tip, setTip] = useState<{ text: string; top: number; left: number } | null>(null)
+  useEffect(() => {
+    if (expanded) setTip(null)
+  }, [expanded])
+  const tipProps = (text: string) =>
+    expanded
+      ? {}
+      : {
+          onPointerEnter: (e: { currentTarget: HTMLElement }) => showTip(e.currentTarget, text),
+          onPointerLeave: () => setTip(null),
+          onFocus: (e: { currentTarget: HTMLElement }) => showTip(e.currentTarget, text),
+          onBlur: () => setTip(null),
+        }
+  const showTip = (el: HTMLElement, text: string) => {
+    const r = el.getBoundingClientRect()
+    setTip({ text, top: Math.round(r.top + r.height / 2), left: Math.round(r.right + 8) })
+  }
+
+  const item = (n: SideItem) => {
+    const inner = (current: boolean, count: number) => (
+      <>
+        <span className="side-icon">
+          <Icon name={n.icon} filled={current} />
+          {count > 0 && (
+            <span className="nav-badge cw-metric" aria-hidden="true">
+              {badgeText(count)}
+            </span>
+          )}
+        </span>
+        <span className="side-label">{n.label}</span>
+        {count > 0 && <span className="sr-only">, {count === 1 ? '1 activo' : `${count} activos`}</span>}
+      </>
+    )
+    if (n.id === 'settings')
+      return (
+        <li key={n.id}>
+          <button type="button" className="side-item" aria-haspopup="dialog" aria-expanded={settingsOpen} onClick={onSettings} {...tipProps(n.label)}>
+            {inner(settingsOpen, 0)}
+          </button>
+        </li>
+      )
+    const id = n.id
+    const current = navRoute === id
+    const count = id === 'deck' ? active : 0
+    return (
+      <li key={id}>
+        <a
+          className="side-item"
+          href={n.hash}
+          aria-current={current ? 'page' : undefined}
+          onClick={(e) => {
+            e.preventDefault()
+            if (id === 'account') onAccount()
+            else onNavigate(id)
+          }}
+          {...tipProps(n.label)}
+        >
+          {inner(current, count)}
+        </a>
+      </li>
+    )
+  }
+
+  return (
+    <nav id="cw-side" className="side-nav" aria-label="Principal" data-expanded={expanded ? 'true' : 'false'}>
+      <div className="side-head">
+        <span className="side-brand" aria-hidden="true">
+          <Icon name="avg_pace" size={24} filled />
+        </span>
+        <span className="side-brand-text">
+          <span className="topbar-brand">ChronoWeave</span>
+          {app.settings.workspace_name && <span className="topbar-ws">{app.settings.workspace_name}</span>}
+        </span>
+      </div>
+      <div className="side-groups" id="cw-side-groups">
+        {SIDE_GROUPS.map((g) => (
+          <section key={g.id} className="side-group" aria-labelledby={`side-${g.id}`}>
+            <h2 className="side-heading" id={`side-${g.id}`}>
+              {g.label}
+            </h2>
+            <ul className="side-list">{g.items.map(item)}</ul>
+          </section>
+        ))}
+      </div>
+      <div className="side-foot">
+        <SyncStatus onSettings={onSettings} />
+        <div className="side-foot-row">
+          <button
+            type="button"
+            className="icon-btn side-toggle"
+            aria-expanded={expanded}
+            aria-controls="cw-side-groups"
+            aria-label={toggleLabel}
+            onClick={onToggle}
+            {...tipProps(toggleLabel)}
+          >
+            <Icon name={expanded ? 'left_panel_close' : 'left_panel_open'} />
+          </button>
+          <button type="button" className="icon-btn topbar-wear" onClick={onWear} aria-label={wearLabel} data-linked={watch.linked ? 'true' : undefined} {...tipProps(wearLabel)}>
+            <span className="topbar-wear-glyph">
+              <Icon name="watch" filled={watch.linked} />
+              {watch.linked && <span className="watch-dot" aria-hidden="true" />}
+            </span>
+          </button>
+          <AccountMenu onSettings={onSettings} onProjects={onProjects} onWear={onWear} onAccount={onAccount} onSignOut={onSignOut} accountCurrent={navRoute === 'account'} />
+        </div>
+      </div>
+      {tip && (
+        <span className="side-tip" aria-hidden="true" style={{ top: tip.top, left: tip.left }}>
+          {tip.text}
+        </span>
+      )}
+    </nav>
   )
 }
 

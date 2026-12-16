@@ -26,6 +26,7 @@ import type {
   AdminUserSummary,
   AttachmentMeta,
   AuthProviders,
+  SupabaseAuthConfig,
   DeviceInfo,
   DeviceKind,
   PasswordChangeInput,
@@ -545,7 +546,59 @@ function parseProviders(data: unknown): AuthProviders {
   if (typeof google !== 'boolean' || typeof email !== 'boolean') throw unexpectedResponse()
   const out: AuthProviders = { google_enabled: google, email_enabled: email }
   if (typeof d.registration_open === 'boolean') out.registration_open = d.registration_open
+  out.supabase = parseSupabase(d.supabase)
   return out
+}
+
+/** `supabase: { url, anon_key, google }`; anything malformed means "not configured". */
+function parseSupabase(raw: unknown): SupabaseAuthConfig | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const s = raw as Record<string, unknown>
+  if (typeof s.url !== 'string' || typeof s.anon_key !== 'string' || !s.anon_key) return null
+  let url: URL
+  try {
+    url = new URL(s.url)
+  } catch {
+    return null
+  }
+  if (url.protocol !== 'https:' && !/^(localhost|127\.0\.0\.1)$/.test(url.hostname)) return null
+  return { url: s.url.replace(/\/+$/, ''), anon_key: s.anon_key, google: s.google === true }
+}
+
+/** Inside the native Android app (Tauri on Android), not an Android browser. */
+export const isNativeAndroid = () => isTauri() && typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)
+
+/**
+ * Opens a URL outside the app: the system browser in the desktop/Android shell (Google
+ * refuses embedded WebViews), a new tab in a browser. Resolves false if nothing opened.
+ */
+export async function openExternalUrl(url: string): Promise<boolean> {
+  const t = tauri()
+  if (t) {
+    try {
+      await t.invoke('plugin:shell|open', { path: url })
+      return true
+    } catch {
+      /* shell plugin unavailable: try the WebView's own handler */
+    }
+  }
+  try {
+    // `noopener` makes window.open return null even when the tab opened.
+    window.open(url, '_blank', 'noopener')
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Public web address of the sync server, where e-mail links (recovery, confirmation)
+ * land: this origin in a browser; inside the shell, the server's https address.
+ */
+export function webAppUrl(): string {
+  if (!isTauri() && typeof location !== 'undefined' && /^https?:$/.test(location.protocol)) return `${location.origin}/`
+  const base = serverBase() || DEFAULT_SERVER_URL
+  return /^https?:\/\//i.test(base) ? `${base.replace(/\/+$/, '')}/` : `${DEFAULT_SERVER_URL.replace(/\/+$/, '')}/`
 }
 
 // ---------------------------------------------------------------------------
@@ -698,6 +751,12 @@ export const api = {
     }),
   login: (email: string, password: string) =>
     remoteRequest<AuthSession>('POST', '/auth/login', { body: { email, password, ...deviceInfo() }, auth: false }),
+  /** Trades a Supabase (GoTrue) access token for a ChronoWeave session. */
+  supabaseExchange: (access_token: string) =>
+    remoteRequest<AuthSession>('POST', '/auth/supabase/exchange', {
+      body: { access_token, timezone: browserTimeZone(), ...deviceInfo() },
+      auth: false,
+    }),
   logout: () => remoteRequest<void>('POST', '/auth/logout', { body: { refresh_token: session?.refresh_token } }),
   me: async () => unwrap<User>(await request<unknown>('GET', '/auth/me'), 'user'),
   /** Google sign-in (signed out). The server only accepts same-origin relative paths as `redirect_to`. */

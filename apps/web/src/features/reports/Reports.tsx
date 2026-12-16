@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { buildReport, entriesToCsv, filterEntries, monthBuckets, NO_PROJECT, type Report } from '../../lib/analytics'
 import { api, downloadBlob, errorMessage } from '../../lib/api'
 import { haptic } from '../../lib/haptics'
@@ -15,8 +15,18 @@ import { EmptyState } from '../../components/EmptyState'
 import { Icon } from '../../components/Icon'
 import { ProjectMark } from '../../components/ProjectMark'
 import { Sheet } from '../../components/Sheet'
-import { useCompact } from '../deck/useMedia'
-import { ActivityGrid, Donut, Heatmap, StackedBars, type DonutSlice } from './Charts'
+import { useCompact, useMedia } from '../deck/useMedia'
+import { onTablistKey } from '../../components/tabs'
+import { ActivityGrid, Donut, Heatmap, ProportionBar, StackedBars, type DonutSlice } from './Charts'
+import { ReportHint } from './ReportHint'
+import { prefersBar } from './reportHint'
+import './reportActions.css'
+import './reports-desktop.css'
+import { BreakdownTable } from './BreakdownTable'
+import { DescriptionSearch, FilterMenu } from './DesktopToolbar'
+import { DetailedTable } from './DetailedTable'
+import { WeeklyMatrix } from './WeeklyMatrix'
+import { detailRows, filterByDescription, matchesDescription, normalizeQuery, weekNumberOf, weeklyMatrices } from './desktopReports'
 import { AttachmentViewer, AudioPill, isAudio, Thumb } from '../journal/Attachments'
 
 type Period = 'week' | 'month' | 'year' | 'custom'
@@ -31,6 +41,14 @@ const ACTIVITY_WEEKS = 14
 const LEGEND_MAX = 4
 const FOCUS = [25, 30, 45, 60, 90] as const
 const DEFAULT_FOCUS = 30
+
+/** Wide desktop Reportes (D3): same reactive query as the other desktop fronts. */
+const DESKTOP_QUERY = '(min-width: 960px)'
+type DeskTab = 'summary' | 'detail' | 'matrix'
+const DESK_TABS: readonly DeskTab[] = ['summary', 'detail', 'matrix']
+const DESK_TAB_LABEL: Record<DeskTab, string> = { summary: 'Resumen', detail: 'Detallado', matrix: 'Matriz semanal' }
+/** Distribution rows shown beside the bars before «+N más»; the breakdown table lists all. */
+const DESK_LEGEND_MAX = 6
 
 interface FilterDraft {
   projectIds: string[]
@@ -99,7 +117,19 @@ export function Reports() {
   const [periodOpen, setPeriodOpen] = useState(false)
   const [group, setGroupState] = useState<'projects' | 'tags'>(() => (storage.getUi<string>('reports.group', 'projects') === 'tags' ? 'tags' : 'projects'))
   const compact = useCompact()
+  const desktop = useMedia(DESKTOP_QUERY)
   const pageRef = useRef<HTMLDivElement>(null)
+  // Desktop-only state lives here, so resizing across 960 px keeps tab, search and filters.
+  const [deskTab, setDeskTabState] = useState<DeskTab>(() => {
+    const v = storage.getUi<string>('reports.desktop.tab', 'summary')
+    return (DESK_TABS as readonly string[]).includes(v) ? (v as DeskTab) : 'summary'
+  })
+  const [visited, setVisited] = useState<ReadonlySet<DeskTab>>(() => new Set([deskTab]))
+  const tabScroll = useRef<Partial<Record<DeskTab, number>>>({})
+  const [query, setQuery] = useState('')
+  // Below 960 px the search is not shown, so it does not filter either (mobile stays as it was).
+  const deferredQuery = useDeferredValue(query)
+  const q = desktop ? normalizeQuery(deferredQuery) : ''
 
   const setPeriod = (p: Period, nextOffset = 0) => {
     setPeriodState(p)
@@ -206,16 +236,63 @@ export function Reports() {
     return () => window.clearInterval(id)
   }, [counting])
 
-  const entries = useMemo(() => entriesBetween(app, from, to), [app, from, to, beat])
+  // One filtered source: the description search applies before buildReport, the activity
+  // grid, «Detallado», the matrices and the export.
+  const entries = useMemo(() => filterByDescription(entriesBetween(app, from, to), q), [app, from, to, beat, q])
+  // One shared instant per recompute: the hero «Total registrado» and the «Detallado» footer
+  // clip a running timer at the same `now`, so they always agree to the second.
+  const tickNow = useMemo(() => Date.now(), [entries])
   const report = useMemo(
-    () => buildReport(entries, { fromKey, toKey, tz, focusMins, projectIds, tagIds }),
-    [entries, fromKey, toKey, tz, focusMins, projectIds, tagIds],
+    () => buildReport(entries, { fromKey, toKey, tz, focusMins, projectIds, tagIds, now: tickNow }),
+    [entries, fromKey, toKey, tz, focusMins, projectIds, tagIds, tickNow],
   )
   const activity = useMemo(
-    () => buildReport(entriesBetween(app, gridFrom, gridTo), { fromKey: gridFromKey, toKey: gridToKey, tz, focusMins: DEFAULT_FOCUS, projectIds, tagIds }),
-    [app, gridFrom, gridTo, gridFromKey, gridToKey, tz, projectIds, tagIds, beat],
+    () =>
+      buildReport(filterByDescription(entriesBetween(app, gridFrom, gridTo), q), {
+        fromKey: gridFromKey,
+        toKey: gridToKey,
+        tz,
+        focusMins: DEFAULT_FOCUS,
+        projectIds,
+        tagIds,
+      }),
+    [app, gridFrom, gridTo, gridFromKey, gridToKey, tz, projectIds, tagIds, beat, q],
   )
   const bars = useMemo(() => (period === 'year' ? monthBuckets(report.days) : report.days), [period, report.days])
+
+  // «Detallado» and «Matriz semanal» derive from the same filtered entries (computed once visited).
+  const detail = useMemo(
+    () => (desktop && visited.has('detail') ? detailRows(entries, { from, to, projectIds, tagIds, now: tickNow }) : []),
+    [desktop, visited, entries, from, to, projectIds, tagIds, tickNow],
+  )
+  const matrices = useMemo(
+    () => (desktop && visited.has('matrix') ? weeklyMatrices(entries, { fromKey, toKey, tz, weekStart, projectIds, tagIds }) : []),
+    [desktop, visited, entries, fromKey, toKey, tz, weekStart, projectIds, tagIds],
+  )
+
+  const scroller = () => pageRef.current?.closest<HTMLElement>('.shell-main') ?? null
+  const setDeskTab = (t: DeskTab) => {
+    if (t === deskTab) return
+    const sc = scroller()
+    if (sc) tabScroll.current[deskTab] = sc.scrollTop
+    setDeskTabState(t)
+    setVisited((v) => (v.has(t) ? v : new Set([...v, t])))
+    storage.setUi('reports.desktop.tab', t)
+    haptic.light()
+  }
+  // Each tab keeps its own scroll position; the pinned toolbar stays in view.
+  useLayoutEffect(() => {
+    const sc = scroller()
+    if (!desktop || !sc) return
+    const y = tabScroll.current[deskTab]
+    if (y !== undefined) {
+      sc.scrollTop = y
+      return
+    }
+    // First visit: start at the top of the panel, right under the pinned toolbar.
+    const head = pageRef.current?.querySelector('.page-head')
+    if (head) sc.scrollTop = Math.min(sc.scrollTop, head.getBoundingClientRect().bottom - sc.getBoundingClientRect().top + sc.scrollTop)
+  }, [deskTab])
 
   const activeFilters = projectIds.length + tagIds.length
   const unit = PERIODS.find((p) => p.id === period)?.unit ?? 'rango'
@@ -230,7 +307,8 @@ export function Reports() {
     setExporting(true)
     const name = `chronoweave_${fromKey}_${toKey}.csv`
     try {
-      if (!projectIds.length && !tagIds.length) {
+      // The server export knows nothing of the description search: only unfiltered ranges use it.
+      if (!projectIds.length && !tagIds.length && !q) {
         try {
           downloadBlob(await api.exportCsv({ from: fromKey, to: toKey }), name)
           haptic.confirm()
@@ -257,7 +335,11 @@ export function Reports() {
       format: 'chronoweave-report',
       range: { from: fromKey, to: toKey, timezone: tz, period },
       units: 'seconds',
-      filters: { projects: projectIds.map((id) => (id === NO_PROJECT ? null : lk.projectName(id))), tags: tagIds.map(lk.tagName) },
+      filters: {
+        projects: projectIds.map((id) => (id === NO_PROJECT ? null : lk.projectName(id))),
+        tags: tagIds.map(lk.tagName),
+        description: q || null,
+      },
       focus_threshold_minutes: focusMins,
       totals: {
         logged: sec(report.totalLogged),
@@ -292,6 +374,43 @@ export function Reports() {
   }
 
   const adherence = report.adherence.ratio
+
+  const planBlock =
+    report.adherence.plannedMs === 0 || adherence === null ? (
+      // No plan: one honest row with its next action instead of an empty card.
+      <a className="report-noplan" href="#/calendario">
+        <Icon name="event_available" size={20} />
+        <span className="report-noplan-text">Sin bloques planificados</span>
+        <span className="report-noplan-action">
+          <span aria-hidden="true">· </span>Ir a Agenda
+          <Icon name="chevron_right" size={20} />
+        </span>
+      </a>
+    ) : (
+      <section className="report-section" aria-labelledby="plan-title">
+        <h2 id="plan-title" className="report-section-title">
+          <Icon name="event_available" size={20} /> Plan vs real
+        </h2>
+        <p className="report-figure cw-metric">{`${Math.round(adherence * 100)} %`}</p>
+        <p className="muted small">
+          {`${fmtDuration(report.adherence.matchedMs, df)} cumplidas de ${fmtDuration(report.adherence.plannedMs, df)} planificadas`}
+        </p>
+      </section>
+    )
+
+  const heatBlock = (
+    <details className="report-section report-heat">
+      <summary>
+        <Icon name="grid_on" size={20} />
+        <span className="report-heat-title">Mapa semanal 7 × 24</span>
+        <span className="report-section-hint" title={tz}>
+          Hora local
+        </span>
+        <Icon name="expand_more" size={20} className="report-heat-chevron" />
+      </summary>
+      <Heatmap data={report.heatmap} max={report.heatMax} weekStart={weekStart} df={df} covered={report.weekdaysCovered} />
+    </details>
+  )
 
   const filterPanel = draft && (
     <div className="report-filter-panel">
@@ -347,7 +466,7 @@ export function Reports() {
   // Planned blocks can carry files too: a range with only plans still offers «Evidencias».
   const showEvidence = !empty || report.adherence.plannedMs > 0
   const evidence = showEvidence ? (
-    <Evidence fromKey={fromKey} toKey={toKey} tz={tz} tf={app.settings.time_format} projectIds={projectIds} tagIds={tagIds} lk={lk} />
+    <Evidence fromKey={fromKey} toKey={toKey} tz={tz} tf={app.settings.time_format} projectIds={projectIds} tagIds={tagIds} lk={lk} description={q} />
   ) : null
 
   const activeDays = activity.days.filter((d) => d.total > 0).length
@@ -368,6 +487,249 @@ export function Reports() {
       </ul>
     </section>
   )
+
+  const periodSheet = (
+    <Sheet open={periodOpen} onClose={() => setPeriodOpen(false)} title="Periodo">
+      <PeriodPanel
+        period={period}
+        options={PERIODS.map((p) => ({ id: p.id, label: p.label, hint: `${p.current} · ${textOf(p.id, rangeOf(p.id, 0))}` }))}
+        customFrom={customFrom}
+        customTo={customTo}
+        tz={tz}
+        onPick={(p) => {
+          setPeriodOpen(false)
+          setPeriod(p)
+        }}
+        onCustom={(a, b) => {
+          setCustomFrom(a)
+          setCustomTo(b)
+          setPeriodOpen(false)
+          setPeriod('custom')
+        }}
+      />
+    </Sheet>
+  )
+
+  if (desktop) {
+    const anyFilter = activeFilters > 0 || q.length > 0
+    const clearAll = () => {
+      setProjectIds([])
+      setTagIds([])
+      setQuery('')
+      haptic.light()
+    }
+    const weekLabel = `S${weekNumberOf(fromKey)}`
+    const deskPeriodText =
+      period === 'week'
+        ? `${offset === 0 ? 'Esta semana' : offset === -1 ? 'Semana pasada' : rangeText} · ${weekLabel}`
+        : period !== 'custom' && offset === 0
+          ? `${PERIODS.find((p) => p.id === period)?.current} · ${rangeText}`
+          : rangeText
+    const projectOptions = [
+      ...lk.projects.map((p) => ({ id: p.id, label: p.name, mark: <ProjectMark swatch={lk.swatch(p.id)} size="sm" /> })),
+      { id: NO_PROJECT, label: 'Sin proyecto', mark: <ProjectMark swatch="slate" size="sm" /> },
+    ]
+    const tagOptions = app.catalog.tags.map((t) => ({ id: t.id, label: t.name, mark: <Icon name="sell" size={18} /> }))
+    const legendRest = report.projects.length - DESK_LEGEND_MAX
+
+    const summary = empty ? (
+      <>
+        <EmptyState
+          icon="bar_chart"
+          title={`Sin registros · ${rangeText}`}
+          body={anyFilter ? 'Ningún registro coincide con los filtros en este periodo.' : 'No hay tiempo registrado en este periodo.'}
+          action={
+            anyFilter ? (
+              <button type="button" className="cw-button" data-tone="tonal" onClick={clearAll}>
+                <Icon name="filter_alt_off" size={20} /> Quitar filtros
+              </button>
+            ) : (
+              <button type="button" className="cw-button" data-tone="tonal" onClick={() => shift(-1)}>
+                <Icon name="history" size={20} /> Ver {period === 'custom' ? 'rango' : unit} anterior
+              </button>
+            )
+          }
+        />
+        {activityCard}
+        {evidence}
+      </>
+    ) : (
+      <>
+        <section className="rd-kpis" aria-label="Indicadores del periodo">
+          <div className="rd-kpi">
+            <h2 id="rd-total-title" className="rd-kpi-label" tabIndex={-1}>
+              Total registrado
+            </h2>
+            <p className="rd-kpi-value cw-timer">{exact(report.totalLogged, df)}</p>
+            <p className="rd-kpi-note">
+              {overlap ? (
+                <>
+                  Único <span className="cw-metric">{exact(report.uniqueLogged, df)}</span> · con solapes
+                </>
+              ) : (
+                plural(report.entryCount, 'registro', 'registros')
+              )}
+            </p>
+          </div>
+          <div className="rd-kpi">
+            <h2 className="rd-kpi-label">Promedio diario</h2>
+            <p className="rd-kpi-value cw-timer">{report.dailyAvg === null ? '—' : exact(report.dailyAvg, df)}</p>
+            <p className="rd-kpi-note">{report.elapsedDays > 0 ? `Sobre ${plural(report.elapsedDays, 'día', 'días')} del periodo` : 'El periodo aún no empieza'}</p>
+          </div>
+          <div className="rd-kpi">
+            <h2 className="rd-kpi-label">Enfoque profundo</h2>
+            <p className="rd-kpi-value cw-timer">{exact(report.focus.totalMs, df)}</p>
+            <div className="rd-kpi-note rd-kpi-focus">
+              <span>{plural(report.focus.sessions, 'tramo', 'tramos')}</span>
+              <label className="rd-focus-select">
+                <span className="sr-only">Umbral de enfoque profundo</span>
+                <select className="input" value={focusMins} onChange={(e) => setFocusMins(Number(e.target.value))}>
+                  {FOCUS.map((m) => (
+                    <option key={m} value={m}>
+                      ≥ {m} min
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          </div>
+          <div className="rd-kpi">
+            <h2 className="rd-kpi-label">Racha</h2>
+            <p className="rd-kpi-value cw-metric">{plural(report.streak.current, 'día', 'días')}</p>
+            <p className="rd-kpi-note">Mejor {plural(report.streak.best, 'día', 'días')}</p>
+          </div>
+        </section>
+        <ReportHint
+          entries={entries}
+          report={report}
+          from={from}
+          to={to}
+          projectIds={projectIds}
+          tagIds={tagIds}
+          df={df}
+          fallbackFocusId="rd-total-title"
+        />
+        <div className="rd-charts">
+          <section className="report-section rd-bars" aria-labelledby="rd-bars-title">
+            <h2 id="rd-bars-title" className="report-section-title">
+              <Icon name="bar_chart" size={20} /> {period === 'year' ? 'Horas por mes' : 'Horas por día'}
+              <span className="report-section-hint">apiladas por proyecto</span>
+            </h2>
+            <StackedBars
+              days={bars}
+              lk={lk}
+              df={df}
+              height={232}
+              granularity={period === 'year' ? 'month' : 'day'}
+              onPick={period === 'year' ? (key) => setPeriod('month', diffMonths(today, key)) : undefined}
+            />
+            {period === 'year' && <p className="report-section-hint">Elige un mes para ver sus días</p>}
+            <ul className="rd-legend" aria-label="Leyenda por proyecto">
+              {report.projects.slice(0, DESK_LEGEND_MAX).map((p) => (
+                <li key={p.id}>
+                  <ProjectMark swatch={p.id === NO_PROJECT ? 'slate' : lk.swatch(p.id)} size="sm" />
+                  <span className="rd-legend-name">{p.id === NO_PROJECT ? 'Sin proyecto' : lk.projectName(p.id)}</span>
+                  <span className="cw-metric rd-legend-value">{fmtDuration(p.ms, df)}</span>
+                </li>
+              ))}
+              {legendRest > 0 && (
+                <li>
+                  <a href="#rd-breakdown-title" className="rd-legend-more">
+                    +{legendRest} más en el desglose
+                  </a>
+                </li>
+              )}
+            </ul>
+          </section>
+          <GroupCard report={report} lk={lk} df={df} group={group} onGroup={setGroup} legend />
+        </div>
+        <BreakdownTable report={report} lk={lk} df={df} />
+        <div className="rd-pair">
+          {activityCard}
+          {planBlock}
+        </div>
+        {heatBlock}
+        {evidence}
+      </>
+    )
+
+    return (
+      <div className="page page--wide reports reports-desktop" ref={pageRef}>
+        <header className="page-head">
+          <div>
+            <h1 className="page-title">Reportes</h1>
+            <p className="page-sub">Total, ritmo y enfoque del periodo elegido.</p>
+          </div>
+        </header>
+
+        <div className="rd-head">
+          <div className="cw-segments rd-tabs" role="tablist" aria-label="Vista de reportes" onKeyDown={(e) => onTablistKey(e, DESK_TABS, deskTab, setDeskTab)}>
+            {DESK_TABS.map((t) => (
+              <button
+                key={t}
+                type="button"
+                role="tab"
+                id={`rd-tab-${t}`}
+                aria-selected={deskTab === t}
+                aria-controls={`rd-panel-${t}`}
+                tabIndex={deskTab === t ? 0 : -1}
+                onClick={() => setDeskTab(t)}
+              >
+                {DESK_TAB_LABEL[t]}
+              </button>
+            ))}
+          </div>
+          <div className="report-bar rd-toolbar" role="region" aria-label="Periodo y filtros">
+            <div className="report-stepper">
+              <button type="button" className="icon-btn" aria-label={`${unitLabel} anterior`} onClick={() => shift(-1)}>
+                <Icon name="chevron_left" />
+              </button>
+              <button type="button" className="report-pill report-period-btn" aria-haspopup="dialog" onClick={() => (setPeriodOpen(true), haptic.light())}>
+                <span className="sr-only">Periodo: </span>
+                <span className="report-range-label" aria-live="polite">
+                  {deskPeriodText}
+                </span>
+                <Icon name="arrow_drop_down" size={20} />
+              </button>
+              <button type="button" className="icon-btn" aria-label={`${unitLabel} siguiente`} onClick={() => shift(1)}>
+                <Icon name="chevron_right" />
+              </button>
+            </div>
+            <span className="rd-tz" title={`Zona horaria: ${tz.replace(/_/g, ' ')}`}>
+              <Icon name="public" size={18} />
+              <span className="sr-only">Zona horaria: </span>
+              {tzBadge(tz)}
+            </span>
+            <FilterMenu label="Proyecto" icon="folder" options={projectOptions} selected={projectIds} onChange={setProjectIds} emptyText="Aún no hay proyectos." />
+            <FilterMenu label="Etiqueta" icon="sell" options={tagOptions} selected={tagIds} onChange={setTagIds} emptyText="Aún no hay etiquetas." />
+            <DescriptionSearch value={query} onChange={setQuery} />
+            {anyFilter && (
+              <button type="button" className="report-pill rd-clear" onClick={clearAll}>
+                <Icon name="filter_alt_off" size={20} /> Limpiar
+              </button>
+            )}
+            <div className="report-bar-actions">
+              <ExportMenu disabled={exporting} compact={false} onCsv={() => void exportCsv()} onJson={exportJson} />
+            </div>
+          </div>
+        </div>
+
+        {DESK_TABS.map(
+          (t) =>
+            visited.has(t) && (
+              <div key={t} role="tabpanel" id={`rd-panel-${t}`} aria-labelledby={`rd-tab-${t}`} hidden={deskTab !== t} className={`rd-panel rd-panel--${t}`}>
+                {t === 'summary' && summary}
+                {t === 'detail' && (
+                  <DetailedTable rows={detail} lk={lk} tz={tz} tf={app.settings.time_format} df={df} totalLogged={report.totalLogged} />
+                )}
+                {t === 'matrix' && <WeeklyMatrix weeks={matrices} lk={lk} df={df} today={today} totalLogged={report.totalLogged} />}
+              </div>
+            ),
+        )}
+        {periodSheet}
+      </div>
+    )
+  }
 
   return (
     <div className="page page--wide reports" ref={pageRef}>
@@ -451,10 +813,20 @@ export function Reports() {
             <div className="report-lead">
               <div className="report-col">
                 <section className="report-section report-hero" aria-labelledby="total-title">
-                  <h2 id="total-title" className="report-hero-label">
+                  <h2 id="total-title" className="report-hero-label" tabIndex={-1}>
                     Total registrado
                   </h2>
                   <p className="report-hero-total cw-timer">{exact(report.totalLogged, df)}</p>
+                  <ReportHint
+                    entries={entries}
+                    report={report}
+                    from={from}
+                    to={to}
+                    projectIds={projectIds}
+                    tagIds={tagIds}
+                    df={df}
+                    fallbackFocusId="total-title"
+                  />
                   <ul className="report-facts">
                     <li>
                       {overlap ? (
@@ -523,57 +895,19 @@ export function Reports() {
                       ))}
                     </div>
                   </section>
-                  <section className="report-section" aria-labelledby="plan-title">
-                    <h2 id="plan-title" className="report-section-title">
-                      <Icon name="event_available" size={20} /> Plan vs real
-                    </h2>
-                    <p className="report-figure cw-metric">{adherence === null ? 'Sin plan' : `${Math.round(adherence * 100)} %`}</p>
-                    <p className="muted small">
-                      {adherence === null
-                        ? 'No hay bloques planificados en este periodo.'
-                        : `${fmtDuration(report.adherence.matchedMs, df)} cumplidas de ${fmtDuration(report.adherence.plannedMs, df)} planificadas`}
-                    </p>
-                  </section>
+                  {planBlock}
                 </div>
               </div>
             </div>
 
-            <details className="report-section report-heat">
-              <summary>
-                <Icon name="grid_on" size={20} />
-                <span className="report-heat-title">Mapa semanal 7 × 24</span>
-                <span className="report-section-hint" title={tz}>
-                  Hora local
-                </span>
-                <Icon name="expand_more" size={20} className="report-heat-chevron" />
-              </summary>
-              <Heatmap data={report.heatmap} max={report.heatMax} weekStart={weekStart} df={df} covered={report.weekdaysCovered} />
-            </details>
+            {heatBlock}
 
             {evidence}
           </>
         )}
       </div>
 
-      <Sheet open={periodOpen} onClose={() => setPeriodOpen(false)} title="Periodo">
-        <PeriodPanel
-          period={period}
-          options={PERIODS.map((p) => ({ id: p.id, label: p.label, hint: `${p.current} · ${textOf(p.id, rangeOf(p.id, 0))}` }))}
-          customFrom={customFrom}
-          customTo={customTo}
-          tz={tz}
-          onPick={(p) => {
-            setPeriodOpen(false)
-            setPeriod(p)
-          }}
-          onCustom={(a, b) => {
-            setCustomFrom(a)
-            setCustomTo(b)
-            setPeriodOpen(false)
-            setPeriod('custom')
-          }}
-        />
-      </Sheet>
+      {periodSheet}
       {compact && (
         <Sheet open={filtersOpen} onClose={closeFilters} title="Filtros" footer={filterActions}>
           {filterPanel}
@@ -600,17 +934,22 @@ function GroupCard({
   df,
   group,
   onGroup,
+  legend = false,
 }: {
   report: Report
   lk: Lookup
   df: DurationFormat
   group: 'projects' | 'tags'
   onGroup: (g: 'projects' | 'tags') => void
+  /** Wide desktop: rows act as the chart legend (with values); project → task lives in the breakdown table. */
+  legend?: boolean
 }) {
   const [picked, setPicked] = useState<string | null>(null)
   const [hovered, setHovered] = useState<string | null>(null)
   const [expanded, setExpanded] = useState<string | null>(null)
+  const [showAll, setShowAll] = useState(false)
   const byProject = group === 'projects'
+  const expandable = byProject && !legend
   const slices: DonutSlice[] = byProject
     ? report.projects.map((p) => ({
         id: p.id,
@@ -622,9 +961,15 @@ function GroupCard({
         const color = lk.tag(t.id)?.color
         return { id: t.id, label: lk.tagName(t.id), value: t.ms, ink: swatchVar(color ? swatchKey(color) : keyForIndex(i)) }
       })
-  const sum = Math.max(1, slices.reduce((acc, s) => acc + s.value, 0))
+  const rawSum = slices.reduce((acc, s) => acc + s.value, 0)
+  const sum = Math.max(1, rawSum)
+  // One slice above 85 %: a donut would be a single ring, a 12px bar reads better.
+  const bar = prefersBar(slices.map((s) => s.value))
   const current = slices.find((s) => s.id === hovered) ?? slices.find((s) => s.id === picked) ?? slices[0]
 
+  const chartLabel = slices.length
+    ? `Reparto por ${byProject ? 'proyecto' : 'etiqueta'}. Mayor parte: ${slices[0].label}, ${percent(slices[0].value / sum)}`
+    : ''
   const pick = (id: string) => {
     setPicked(id)
     haptic.light()
@@ -633,6 +978,7 @@ function GroupCard({
     setPicked(null)
     setHovered(null)
     setExpanded(null)
+    setShowAll(false)
     onGroup(g)
   }
   const mark = (s: DonutSlice) => {
@@ -643,7 +989,7 @@ function GroupCard({
   }
 
   return (
-    <section className="report-section report-group" aria-labelledby="group-title">
+    <section className={`report-section report-group${legend ? ' rd-group' : ''}`} aria-labelledby="group-title">
       <div className="report-group-head">
         <h2 id="group-title" className="report-section-title">
           Agrupar por
@@ -661,33 +1007,37 @@ function GroupCard({
         <p className="muted report-group-empty">Ningún registro de este periodo lleva etiquetas.</p>
       ) : (
         <>
-          <Donut
-            slices={slices}
-            activeId={current.id}
-            label={`Reparto por ${byProject ? 'proyecto' : 'etiqueta'}. Mayor parte: ${slices[0].label}, ${percent(slices[0].value / sum)}`}
-            onActive={setHovered}
-            onPick={pick}
-          >
-            <span className="donut-pct cw-metric">{percent(current.value / sum)}</span>
-            <span className="donut-name">{current.label}</span>
-          </Donut>
+          {rawSum <= 0 ? null : bar ? (
+            <div className="pbar-block">
+              <p className="pbar-reading">
+                <span className="cw-metric pbar-pct">{percent(current.value / sum)}</span>
+                <span className="pbar-name">{current.label}</span>
+              </p>
+              <ProportionBar slices={slices} activeId={current.id} label={chartLabel} onActive={setHovered} onPick={pick} />
+            </div>
+          ) : (
+            <Donut slices={slices} activeId={current.id} label={chartLabel} onActive={setHovered} onPick={pick}>
+              <span className="donut-pct cw-metric">{percent(current.value / sum)}</span>
+              <span className="donut-name">{current.label}</span>
+            </Donut>
+          )}
           {!byProject && <p className="report-section-hint report-group-note">Un registro con varias etiquetas cuenta en cada una.</p>}
           <ul className="breakdown">
-            {slices.map((s) => {
-              const open = byProject && expanded === s.id
+            {(legend && !showAll ? slices.slice(0, DESK_LEGEND_MAX) : slices).map((s) => {
+              const open = expandable && expanded === s.id
               return (
                 <li key={s.id}>
                   <button
                     type="button"
                     className="breakdown-row"
                     data-active={s.id === current.id ? 'true' : undefined}
-                    aria-expanded={byProject ? open : undefined}
-                    aria-pressed={byProject ? undefined : s.id === current.id}
+                    aria-expanded={expandable ? open : undefined}
+                    aria-pressed={expandable ? undefined : s.id === current.id}
                     onMouseEnter={() => setHovered(s.id)}
                     onMouseLeave={() => setHovered(null)}
                     onClick={() => {
                       pick(s.id)
-                      if (byProject) setExpanded(open ? null : s.id)
+                      if (expandable) setExpanded(open ? null : s.id)
                     }}
                   >
                     <span className="breakdown-key" style={{ background: s.ink }} aria-hidden="true" />
@@ -695,7 +1045,7 @@ function GroupCard({
                     <span className="breakdown-name">{s.label}</span>
                     <span className="cw-metric breakdown-pct">{percent(s.value / sum)}</span>
                     <span className="cw-timer breakdown-value">{rowTotal(s.value, df)}</span>
-                    {byProject && <Icon name={open ? 'expand_less' : 'expand_more'} size={20} />}
+                    {expandable && <Icon name={open ? 'expand_less' : 'expand_more'} size={20} />}
                   </button>
                   {open && (
                     <ul className="breakdown-children">
@@ -713,6 +1063,12 @@ function GroupCard({
               )
             })}
           </ul>
+          {legend && slices.length > DESK_LEGEND_MAX && (
+            <button type="button" className="cw-button btn-outline rd-group-more" aria-expanded={showAll} onClick={() => (setShowAll((v) => !v), haptic.light())}>
+              <Icon name={showAll ? 'expand_less' : 'expand_more'} size={20} />
+              {showAll ? 'Mostrar menos' : `Ver ${slices.length - DESK_LEGEND_MAX} más`}
+            </button>
+          )}
         </>
       )}
     </section>
@@ -909,6 +1265,7 @@ function Evidence({
   projectIds,
   tagIds,
   lk,
+  description = '',
 }: {
   fromKey: string
   toKey: string
@@ -917,6 +1274,8 @@ function Evidence({
   projectIds: string[]
   tagIds: string[]
   lk: Lookup
+  /** Desktop description search: the server does not know it, so loaded pages are narrowed here. */
+  description?: string
 }) {
   const { dataVersion } = useApp()
   const [open, setOpen] = useState(false)
@@ -928,6 +1287,7 @@ function Evidence({
   const inflight = useRef<AbortController | null>(null)
   const filterKey = JSON.stringify([fromKey, toKey, tz, [...projectIds].sort(), [...tagIds].sort(), dataVersion])
   const loadedKey = useRef<string | null>(null)
+  const shownItems = description ? items.filter((it) => matchesDescription({ description: it.entry_description ?? '' }, description)) : items
 
   const load = useCallback(
     (next: string | null) => {
@@ -1012,9 +1372,9 @@ function Evidence({
       <summary className="mm-evidence-summary">
         <Icon name="perm_media" size={20} />
         <span className="mm-evidence-title">Evidencias</span>
-        {open && items.length > 0 && (
+        {open && shownItems.length > 0 && (
           <span className="count-badge cw-metric">
-            {items.length}
+            {shownItems.length}
             {cursor ? '+' : ''}
           </span>
         )}
@@ -1031,14 +1391,14 @@ function Evidence({
               </button>
             </div>
           )}
-          {status === 'ready' && items.length === 0 && (
+          {status === 'ready' && shownItems.length === 0 && (
             <div className="mm-evidence-state">
               <p className="muted">Sin fotos, audios ni archivos en los registros de este periodo y filtros.</p>
             </div>
           )}
-          {items.length > 0 && (
+          {shownItems.length > 0 && (
             <ul className="mm-evidence-grid">
-              {items.map((it) => {
+              {shownItems.map((it) => {
                 const meta = asMeta(it)
                 const ms = Date.parse(it.entry_start_at)
                 const key = dayKey(ms, tz)

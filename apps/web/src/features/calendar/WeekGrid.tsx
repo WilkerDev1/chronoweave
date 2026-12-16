@@ -10,6 +10,7 @@ import type { TimeEntry, TimeFormat } from '../../lib/types'
 import { openEditor } from '../../components/EntryEditor'
 import { Icon } from '../../components/Icon'
 import { buildDayAxis } from './dayAxis'
+import { CalendarPopover, type PopoverClose, type PopoverTarget } from './CalendarPopover'
 import { layoutColumns, snap, SNAP_MIN } from './layout'
 import { fitSlot, resizeSlot, type Busy, type Slot } from './slot'
 
@@ -64,6 +65,8 @@ interface Props {
   selectedDay: string
   /** Compact window: 48px hour gutter and only a few readable columns in view, scrolling within the range. */
   compact?: boolean
+  /** Wide Agenda (≥960px): fixed 56px axis, flexible minmax(96px, 1fr) days and the anchored popover. */
+  desktop?: boolean
 }
 
 /** Minimum readable widths (px). */
@@ -103,7 +106,7 @@ function preview(g: Gesture, tz: string): [number, number] {
   return [ns, ns + dur]
 }
 
-export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, now, today, plannedProjectColor, selectedDay, compact = false }: Props) {
+export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, now, today, plannedProjectColor, selectedDay, compact = false, desktop = false }: Props) {
   const theme = useResolvedTheme()
   const pxPerMin = pxPerHour / 60
   // Hours come from the real length of the visible days (23 h / 25 h on clock changes).
@@ -115,7 +118,7 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
   gestureRef.current = gesture
   const [announce, setAnnounce] = useState('')
   const [viewW, setViewW] = useState(0)
-  const gutterW = 48
+  const gutterW = desktop ? 56 : 48
   const holdTimer = useRef<number | null>(null)
   const slotPress = useRef<{ x: number; y: number; top: number; left: number; id: number; scroll: boolean } | null>(null)
   const clearHold = () => {
@@ -140,8 +143,9 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
   const avail = Math.max(0, viewW - gutterW)
   // Compact: three days in Week, one or two days in Split; expanded: the whole range.
   const visible = compact ? Math.min(days.length, split ? Math.max(1, Math.min(2, Math.floor(avail / dayFloor))) : 3) : days.length
-  const colMin = Math.max(dayFloor, avail ? Math.floor(avail / visible) : dayFloor)
-  const laneW = colMin / (split ? 2 : 1)
+  // Wide: columns are minmax(96px, 1fr) and share the room; labels follow the real width.
+  const colMin = desktop ? dayFloor : Math.max(dayFloor, avail ? Math.floor(avail / visible) : dayFloor)
+  const laneW = (desktop ? Math.max(dayFloor, avail / days.length) : colMin) / (split ? 2 : 1)
 
   // Bring today (or the first day) into view whenever the range or layout changes.
   useLayoutEffect(() => {
@@ -274,7 +278,8 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
     if (!g || g.keyboard) return
     if (!g.moved) {
       setGesture(null)
-      openEditor({ entryId: e.id })
+      if (desktop) openEntryPop(e.id, (_ev.currentTarget as HTMLElement).closest<HTMLElement>('.cal-block'))
+      else openEditor({ entryId: e.id })
       return
     }
     void commit(g)
@@ -286,7 +291,8 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
     if (!grabbed) {
       if (ev.key === 'Enter') {
         ev.preventDefault()
-        openEditor({ entryId: e.id })
+        if (desktop) openEntryPop(e.id, ev.currentTarget as HTMLElement)
+        else openEditor({ entryId: e.id })
       } else if (ev.key === ' ' && e.state === 'completed' && !e.id.startsWith('tmp-')) {
         ev.preventDefault()
         const s = Date.parse(e.start_time)
@@ -343,6 +349,51 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
   const draftResize = useRef<{ edge: 'start' | 'end'; originY: number; slot: Slot; moved: boolean } | null>(null)
   useEffect(() => setDraft(null), [days, split])
 
+  // Wide Agenda: one anchored popover for the draft or for an entry, focus returns to its origin.
+  const [pop, setPop] = useState<{ type: 'draft' } | { type: 'entry'; id: string } | null>(null)
+  const popRef = useRef(pop)
+  popRef.current = pop
+  const popOrigin = useRef<HTMLElement | null>(null)
+  const [popSeq, setPopSeq] = useState(0)
+  const gridRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!desktop) setPop(null)
+  }, [desktop])
+  useEffect(() => {
+    if (pop?.type === 'draft' && !draft) setPop(null)
+  }, [pop, draft])
+  const openEntryPop = (id: string, origin: HTMLElement | null) => {
+    popOrigin.current = origin
+    haptic.light()
+    setPop({ type: 'entry', id })
+  }
+  const popAnchor = () => {
+    const p = popRef.current
+    const root = gridRef.current
+    if (!p || !root) return null
+    if (p.type === 'draft') return root.querySelector<HTMLElement>('.cal-draft')
+    const o = popOrigin.current
+    if (o?.isConnected && o.dataset.entryId === p.id) return o
+    return root.querySelector<HTMLElement>(`.cal-block[data-entry-id="${CSS.escape(p.id)}"]`)
+  }
+  const closePop = (reason: PopoverClose) => {
+    const p = popRef.current
+    const root = gridRef.current
+    const anchorEl = popAnchor()
+    setPop(null)
+    if (p?.type === 'draft' && (reason === 'saved' || reason === 'editor')) setDraft(null)
+    if (reason === 'saved') setAnnounce('Guardado')
+    if (reason !== 'dismissed' && reason !== 'saved') return
+    // Focus goes back where the popover came from: the block, the draft or the slot cursor.
+    requestAnimationFrame(() => {
+      const target =
+        p?.type === 'entry'
+          ? (anchorEl?.isConnected ? anchorEl : root?.querySelector<HTMLElement>(`.cal-block[data-entry-id="${CSS.escape(p.id)}"]`))
+          : (root?.querySelector<HTMLElement>('.cal-draft-body') ?? cursorRef.current)
+      ;(target ?? cursorRef.current)?.focus({ preventScroll: true })
+    })
+  }
+
   const busyIn = (day: string, lane: string): Busy[] => (pieces.get(`${day}|${lane}`) ?? []).map((p) => ({ start: p.top, end: p.bottom }))
   const slotAt = (day: string, lane: string, min: number): Slot => fitSlot(min, busyIn(day, lane), axis.total)
   const laneMinute = (el: HTMLElement, clientY: number) => (clientY - el.getBoundingClientRect().top) / pxPerMin
@@ -356,6 +407,14 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
     return travelled || scrolled
   }
   const openSlot = (day: string, lane: string, slot: Slot) => {
+    if (desktop) {
+      // Wide: the slot stays drawn and the anchored popover opens beside it.
+      setDraft({ day, lane, start: slot.start, end: slot.end })
+      // A fresh form each time a draft popover opens; the same one while it stays open.
+      if (popRef.current?.type !== 'draft') setPopSeq((n) => n + 1)
+      setPop({ type: 'draft' })
+      return
+    }
     setDraft(null)
     openEditor({ draft: { start: axis.at(day, slot.start), end: axis.at(day, slot.end), kind: lane === 'planned' ? 'planned' : 'logged' } })
   }
@@ -490,7 +549,7 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
   useEffect(() => {
     if (!draft) return
     const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape' && !gestureRef.current) {
+      if (e.key === 'Escape' && !gestureRef.current && !popRef.current) {
         setDraft(null)
         setAnnounce('Hueco descartado')
       }
@@ -553,7 +612,7 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
       </span>
     )
     return (
-      <div className="cal-draft" data-narrow={laneW < 104 ? 'true' : undefined} data-short={h < 44 ? 'true' : undefined} data-tight={h < 28 ? 'true' : undefined} style={{ top: dr.start * pxPerMin, height: h }}
+      <div className="cal-draft" data-popover={pop?.type === 'draft' ? 'open' : undefined} data-narrow={laneW < 104 ? 'true' : undefined} data-slim={laneW < 84 ? 'true' : undefined} data-short={h < 44 ? 'true' : undefined} data-tight={h < 28 ? 'true' : undefined} style={{ top: dr.start * pxPerMin, height: h }}
         onClick={(ev) => {
           // The body button and the 2px border alike: the second tap opens the editor.
           ev.stopPropagation()
@@ -570,7 +629,7 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
           <span className="cal-draft-range cw-metric">
             {range} · {span}
           </span>
-          <span className="cal-draft-hint">Toca para registrar</span>
+          <span className="cal-draft-hint">{desktop ? 'Clic o Intro para registrar' : 'Toca para registrar'}</span>
         </button>
         <button
           type="button"
@@ -596,6 +655,7 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
 
   const grid = (
     <div
+      ref={gridRef}
       className="cal-grid"
       data-split={split ? 'true' : undefined}
       data-compact={compact ? 'true' : undefined}
@@ -696,6 +756,8 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
                           <div
                             key={e.id}
                             className="cal-block"
+                            data-entry-id={desktop ? e.id : undefined}
+                            data-popover={desktop && pop?.type === 'entry' && pop.id === e.id ? 'open' : undefined}
                             data-kind={e.kind}
                             data-active={active ? 'true' : undefined}
                             data-dragging={g ? 'true' : undefined}
@@ -724,7 +786,9 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
                             }}
                             onClick={(ev) => {
                               ev.stopPropagation()
-                              if (active) openEditor({ entryId: e.id })
+                              if (!active) return
+                              if (desktop) openEntryPop(e.id, ev.currentTarget as HTMLElement)
+                              else openEditor({ entryId: e.id })
                             }}
                             onKeyDown={(ev) => onBlockKey(ev, e)}
                           >
@@ -815,9 +879,23 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
   )
 
   compactRows.sort((a, b) => a.s - b.s)
+  const popTarget: PopoverTarget | null =
+    pop?.type === 'entry'
+      ? { type: 'entry', id: pop.id }
+      : pop?.type === 'draft' && draft
+        ? { type: 'draft', start: axis.at(draft.day, draft.start), end: axis.at(draft.day, draft.end), kind: draft.lane === 'planned' ? 'planned' : 'logged' }
+        : null
   return (
     <>
       {grid}
+      {desktop && popTarget && (
+        <CalendarPopover
+          key={popTarget.type === 'entry' ? `e:${popTarget.id}` : `d:${popSeq}`}
+          target={popTarget}
+          anchor={popAnchor}
+          onClose={closePop}
+        />
+      )}
       {!compact && compactRows.length > 0 && (
         <section className="cal-compact" aria-labelledby="cal-compact-title">
           <h3 id="cal-compact-title" className="cal-compact-title">

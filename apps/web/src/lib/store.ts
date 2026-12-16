@@ -56,6 +56,7 @@ import {
   type OutboxOp,
 } from './outbox'
 import { clearAttachmentCache } from './attachmentCache'
+import { reconcileActiveEntries, reconcileRange } from './reconcile'
 import {
   ONGOING_EVENT,
   buildTimerNotificationState,
@@ -447,8 +448,12 @@ export function refreshAll(): Promise<void> {
         return queued.some((op) => opTouches(op, t.id))
       })
       set((s) => {
-        const entries = { ...s.entries }
-        for (const t of timers) entries[t.id] = t
+        // Active entries the server no longer lists (stopped or deleted elsewhere) are
+        // pruned unless local work still backs them; completed copies come back with
+        // the next range load.
+        const keep = backedIds(Object.values(s.entries), queued)
+        for (const p of pendingTimers) keep.add(p.id)
+        const entries = reconcileActiveEntries(s.entries, timers, keep)
         return {
           catalog: { ...EMPTY_CATALOG, ...catalog },
           timers: [...timers, ...pendingTimers.filter((p) => !timers.some((t) => t.id === p.id))],
@@ -491,14 +496,8 @@ export async function refreshProgress() {
 export async function loadEntries(from: number, to: number): Promise<void> {
   try {
     const list = await api.entries(new Date(from).toISOString(), new Date(to).toISOString())
-    set((s) => {
-      const entries = { ...s.entries }
-      for (const e of Object.values(entries)) {
-        if (!e._pending && !isActive(e) && Date.parse(e.start_time) < to && entryEnd(e) > from) delete entries[e.id]
-      }
-      for (const e of list) if (!e.deleted_at) entries[e.id] = e
-      return { entries }
-    })
+    const queued = readOutbox()
+    set((s) => ({ entries: reconcileRange(s.entries, list, from, to, s.timers, backedIds(Object.values(s.entries), queued)) }))
   } catch (e) {
     if (isNetworkError(e)) setSync({ status: 'offline', message: errorMessage(e) })
     else setSync({ status: 'error', message: errorMessage(e) })
@@ -512,6 +511,19 @@ export async function loadEntries(from: number, to: number): Promise<void> {
 
 /** `tmp-*` ids whose create request is on its way right now (outside the queue). */
 const inFlightCreates = new Set<string>()
+
+/** Ids of optimistic records local work still backs: an in-flight or queued create, or a queued op. */
+function backedIds(list: TimeEntry[], queued: OutboxOp[]): Set<string> {
+  const ids = new Set<string>()
+  for (const e of list) {
+    if (!e._pending) continue
+    const backed = e.id.startsWith('tmp-')
+      ? inFlightCreates.has(e.id) || isQueuedCreate(e.id, queued)
+      : queued.some((op) => opTouches(op, e.id))
+    if (backed) ids.add(e.id)
+  }
+  return ids
+}
 
 function enqueue(op: NewOutboxOp, why: 'offline' | 'waiting') {
   enqueueOp(op)

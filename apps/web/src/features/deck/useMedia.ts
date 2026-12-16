@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 
 /** Compact window class from DESIGN.md (0–599 px). */
 export const COMPACT_QUERY = '(max-width: 599.98px)'
+/** Wide desktop/browser layout where DesktopTimerBar owns starting (≥960 px). */
+export const DESKTOP_QUERY = '(min-width: 960px)'
 
 /** Subscribes to a media query; reads it synchronously so the first paint is already correct. */
 export function useMedia(query: string): boolean {
@@ -19,3 +21,4 @@ export function useMedia(query: string): boolean {
 }
 
 export const useCompact = () => useMedia(COMPACT_QUERY)
+export const useDesktop = () => useMedia(DESKTOP_QUERY)

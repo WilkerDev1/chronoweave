@@ -21,7 +21,7 @@ import { onTablistKey } from '../../components/tabs'
 import { TimeRangeField } from '../../components/dials/TimeRangeField'
 import { validateRange } from '../../components/dials/dialMath'
 import { clearFocusIntention, FOCUS_PRESETS, focusRemaining, setFocusIntention, useFocusIntentions, type FocusIntention } from './focus'
-import { useCompact } from './useMedia'
+import { useCompact, useDesktop } from './useMedia'
 import { openActiveTimer, selectTimer } from './ActiveTimerSheet'
 import { PomodoroPanel } from './Pomodoro'
 
@@ -192,6 +192,7 @@ function ListTab({ onManage, onGoals }: { onManage: () => void; onGoals?: () => 
   const app = useApp()
   const lk = useLookup(app.catalog)
   const compact = useCompact()
+  const desktop = useDesktop()
   const now = useNow(1000, app.timers.length > 0)
   const tz = app.settings.timezone
   const today = todayKey(tz)
@@ -225,7 +226,7 @@ function ListTab({ onManage, onGoals }: { onManage: () => void; onGoals?: () => 
 
   return (
     <>
-      {!compact && <QuickStart draft={draft} variant="inline" />}
+      {!compact && !desktop && <QuickStart draft={draft} variant="inline" />}
 
       {timers.length > 0 ? (
         <section className="deck-active cw-deck-active" aria-labelledby="active-title">
