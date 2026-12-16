@@ -19,6 +19,8 @@ import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import dev.chronoweave.wearbridge.WearBridgeManager
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 @InvokeArg
 class SnapshotArgs {
@@ -40,6 +42,17 @@ class SyncCredsArgs {
 
 @TauriPlugin
 class WearBridgePlugin(private val activity: Activity) : Plugin(activity) {
+
+    companion object {
+        /**
+         * Single worker thread for credential writes: `saveSyncCreds` / `clearSyncCreds` run strictly
+         * in call order (FIFO), so a logout can never be overtaken by an earlier login (or vice versa).
+         * Shared by every plugin instance (activity recreation keeps the same order).
+         */
+        private val credsExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "chronoweave-wear-creds").apply { isDaemon = true }
+        }
+    }
 
     /** `{ watches: [{id, display_name, is_nearby, has_app}] }` */
     @Command
@@ -75,27 +88,39 @@ class WearBridgePlugin(private val activity: Activity) : Plugin(activity) {
             .addOnFailureListener { invoke.reject(it.message ?: "no watch reached") }
     }
 
-    /** Encrypts and stores the token (Android Keystore), then flushes queued watch taps. */
+    /**
+     * Encrypts and stores the token (Android Keystore), then flushes queued watch taps. Runs on
+     * [credsExecutor] so a login and a logout always apply in the order they were requested.
+     */
     @Command
     fun saveSyncCreds(invoke: Invoke) {
-        val args = invoke.parseArgs(SyncCredsArgs::class.java)
-        Thread {
+        val args = try {
+            invoke.parseArgs(SyncCredsArgs::class.java)
+        } catch (e: Exception) {
+            invoke.reject("invalid sync credentials: ${e.message}")
+            return
+        }
+        credsExecutor.execute {
             try {
                 WearBridgeManager.savePhoneSyncCredentials(activity, args.serverUrl, args.accessToken)
                 invoke.resolve(JSObject().put("saved", true))
             } catch (e: Exception) {
                 invoke.reject(e.message ?: "credentials rejected")
             }
-        }.start()
+        }
     }
 
-    /** Sign-out: forgets token, offline queue and cached snapshot. */
+    /** Sign-out: forgets token, offline queue and cached snapshot (same ordered executor). */
     @Command
     fun clearSyncCreds(invoke: Invoke) {
-        Thread {
-            WearBridgeManager.clearPhoneSyncCredentials(activity)
-            invoke.resolve(JSObject().put("cleared", true))
-        }.start()
+        credsExecutor.execute {
+            try {
+                WearBridgeManager.clearPhoneSyncCredentials(activity)
+                invoke.resolve(JSObject().put("cleared", true))
+            } catch (e: Exception) {
+                invoke.reject(e.message ?: "credentials not cleared")
+            }
+        }
     }
 
     /** `{ pending }`: watch actions waiting to reach the server. */

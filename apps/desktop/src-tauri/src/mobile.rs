@@ -69,6 +69,10 @@ pub fn bridge_snapshot(snap: &WearSnapshot, goals: &[(Goal, GoalProgress)]) -> V
             if let Some(r) = &t.client_ref {
                 v["client_ref"] = json!(r);
             }
+            // Optional badge (quick activity, else project); older watches ignore it.
+            if let Some(icon) = &t.icon {
+                v["icon"] = json!(icon);
+            }
             v
         })
         .collect();
@@ -109,6 +113,27 @@ pub fn bridge_snapshot(snap: &WearSnapshot, goals: &[(Goal, GoalProgress)]) -> V
     });
     if let Some((g, _)) = goals.iter().find(|(g, _)| g.period == GoalPeriod::Daily) {
         out["daily_goal_target_ms"] = json!(g.target_seconds * 1000);
+    }
+    // Optional, backward-compatible fields (`FlagshipFieldsTest.kt`).
+    if let Some(hex) = &snap.accent_dark_hex {
+        out["accent_dark_hex"] = json!(hex);
+    }
+    if let Some(p) = &snap.pomodoro
+        && let Ok(v) = serde_json::to_value(p)
+    {
+        out["pomodoro"] = v;
+    }
+    // Quick Start catalogs (only when non-empty; the bridge trims them first
+    // if a snapshot would exceed 4 KiB).
+    if !snap.projects.is_empty()
+        && let Ok(v) = serde_json::to_value(&snap.projects)
+    {
+        out["projects"] = v;
+    }
+    if !snap.tags.is_empty()
+        && let Ok(v) = serde_json::to_value(&snap.tags)
+    {
+        out["tags"] = v;
     }
     out
 }
@@ -246,13 +271,28 @@ pub fn on_credentials_changed<R: Runtime>(app: &AppHandle<R>, creds: Option<&Cre
     });
 }
 
-/// Called after local data changed (Android only): refreshes the watch.
+/// `true` while the user is signed in to a remote `tracker-server`: the
+/// watch then gets its data from that server (through the bridge's own
+/// credentials), never from the local SQLite mirror.
+fn signed_in_remote<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<AppState>()
+        .is_some_and(|s| s.sync.credentials().is_some())
+}
+
+/// Called after local data changed (Android only): refreshes the watch with
+/// the local-engine snapshot, but only in local (signed-out) mode, so an
+/// empty or partial local database never overwrites the server's data on the
+/// watch.
 pub fn on_data_changed<R: Runtime>(app: &AppHandle<R>, engine: Arc<LocalEngine>) {
-    if !cfg!(target_os = "android") {
+    if !cfg!(target_os = "android") || signed_in_remote(app) {
         return;
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        // Credentials may have arrived while this task was queued.
+        if signed_in_remote(&app) {
+            return;
+        }
         let result = async {
             let snapshot = local_bridge_snapshot(&engine).await?;
             let args = SnapshotArgs {
@@ -353,6 +393,18 @@ pub async fn wear_push_pair_config(
     })
 }
 
+/// Sign-out: the bridge forgets the token, its offline queue and the cached
+/// snapshot, so the watch stops acting for the previous account.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn wear_clear_sync_creds(app: AppHandle) -> CommandResult<Value> {
+    if !cfg!(target_os = "android") {
+        return Err(CommandError::unsupported_on_desktop(
+            "wear_clear_sync_creds",
+        ));
+    }
+    bridge_call(&app, "clearSyncCreds", json!({}), "wear_clear_sync_creds").await
+}
+
 /// Stores server URL + access token in the bridge (Android Keystore) so watch
 /// taps reach the server while the app is closed. Defaults to the sync session.
 #[tauri::command(rename_all = "snake_case")]
@@ -387,7 +439,7 @@ pub async fn wear_save_sync_creds(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tracker_core::api::{WearQuickActivity, WearTimer};
+    use tracker_core::api::{WearProject, WearQuickActivity, WearTag, WearTimer};
     use tracker_core::models::{GoalScope, PacingStatus};
     use uuid::Uuid;
 
@@ -413,6 +465,7 @@ mod tests {
                     running_since_ms: Some(940_000),
                     quick_activity_id: None,
                     client_ref: Some("watch-1".into()),
+                    icon: Some("📚".into()),
                 },
                 WearTimer {
                     entry_id: paused,
@@ -426,6 +479,7 @@ mod tests {
                     running_since_ms: None,
                     quick_activity_id: None,
                     client_ref: None,
+                    icon: None,
                 },
             ],
             quick_activities: vec![WearQuickActivity {
@@ -436,6 +490,32 @@ mod tests {
             }],
             goals_summary: Vec::new(),
             acked_action_ids: vec!["watch-1".into()],
+            accent_dark_hex: Some("#A7D0B3".into()),
+            pomodoro: Some(tracker_core::api::WearPomodoro {
+                phase: tracker_core::models::PomodoroPhase::Focus,
+                cycle_index: 2,
+                cycles_per_long_break: 4,
+                focus_seconds: 1500,
+                short_seconds: 300,
+                long_seconds: 1200,
+                entry_id: Some(running),
+                block_id: "blk-1".into(),
+                due_at_ms: Some(1_440_000),
+                paused: false,
+                remaining_seconds: 1440,
+            }),
+            projects: vec![WearProject {
+                id: Uuid::nil(),
+                name: "Tesis".into(),
+                color: "#165879".into(),
+                icon: Some("🎓".into()),
+            }],
+            tags: vec![WearTag {
+                id: Uuid::nil(),
+                name: "foco".into(),
+                color: "#943B20".into(),
+                icon: None,
+            }],
         };
         let now = Utc::now();
         let goal = Goal {
@@ -483,7 +563,44 @@ mod tests {
         assert_eq!(v["active_timers"][0]["client_ref"], "watch-1");
         assert_eq!(v["acked_action_ids"], json!(["watch-1"]));
         assert_eq!(v["daily_goal_target_ms"], 4 * 3_600_000);
+        assert_eq!(v["active_timers"][0]["icon"], "📚");
+        assert!(v["active_timers"][1].get("icon").is_none());
+        assert_eq!(v["accent_dark_hex"], "#A7D0B3");
+        assert_eq!(v["pomodoro"]["phase"], "focus");
+        assert_eq!(v["pomodoro"]["cycle_index"], 2);
+        assert_eq!(v["pomodoro"]["focus_seconds"], 1500);
+        assert_eq!(v["pomodoro"]["entry_id"], json!(running));
+        assert_eq!(v["pomodoro"]["due_at_ms"], 1_440_000);
+        assert_eq!(v["pomodoro"]["remaining_seconds"], 1440);
+        assert!(v["pomodoro"].get("paused").is_none());
+        assert_eq!(v["projects"][0]["name"], "Tesis");
+        assert_eq!(v["projects"][0]["icon"], "🎓");
+        assert_eq!(v["tags"][0]["color"], "#943B20");
+        assert!(v["tags"][0].get("icon").is_none());
         assert!(v.to_string().len() < 4096);
+    }
+
+    #[test]
+    fn bridge_snapshot_omits_optional_fields_for_older_watches() {
+        let snap = WearSnapshot {
+            v: 1,
+            server_time_ms: 1,
+            today_total_ms: 0,
+            daily_goal_target_ms: None,
+            active_timers: Vec::new(),
+            quick_activities: Vec::new(),
+            goals_summary: Vec::new(),
+            acked_action_ids: Vec::new(),
+            accent_dark_hex: None,
+            pomodoro: None,
+            projects: Vec::new(),
+            tags: Vec::new(),
+        };
+        let v = bridge_snapshot(&snap, &[]);
+        assert!(v.get("accent_dark_hex").is_none());
+        assert!(v.get("pomodoro").is_none());
+        assert!(v.get("projects").is_none());
+        assert!(v.get("tags").is_none());
     }
 
     #[tokio::test]
@@ -494,5 +611,6 @@ mod tests {
         assert!(!v["quick_activities"].as_array().unwrap().is_empty());
         assert!(v["active_timers"].as_array().unwrap().is_empty());
         assert!(v["server_time_ms"].as_i64().unwrap() > 0);
+        assert_eq!(v["accent_dark_hex"], "#FFAF91");
     }
 }

@@ -69,7 +69,10 @@ class WearSyncProtocolTest {
         assertRejects { ok.copy(entryId = null).validate() }
         assertRejects { ok.copy(clientTsMs = 0).validate() }
         assertRejects { ok.copy(adjustDeltaSecs = 5).validate() }
-        assertRejects { ok.copy(action = WearActionType.START, entryId = null).validate() }
+        // A bare START is a free Quick Start; project/tag only travel with START.
+        ok.copy(action = WearActionType.START, entryId = null).validate()
+        assertRejects { ok.copy(projectId = "p1").validate() }
+        assertRejects { ok.copy(tagId = "").validate() }
         assertRejects { ok.copy(action = WearActionType.ADJUST, adjustDeltaSecs = 0).validate() }
         assertRejects { ok.copy(action = WearActionType.ADJUST, adjustDeltaSecs = 90_000).validate() }
         assertRejects { WearAction.decode("""{"client_action_id":"valid-id-0001","action":"explode","entry_id":"e","client_ts_ms":1}""".toByteArray()) }

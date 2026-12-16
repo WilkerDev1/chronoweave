@@ -16,6 +16,7 @@ class WearSyncEngineTest {
     /** Scriptable server. */
     private class FakeApi : TrackerApi {
         val posted = mutableListOf<String>()
+        val bodies = mutableListOf<String>()
         var online = true
         var actionStatus: (WearAction) -> Int = { 200 }
         var snapshotFetches = 0
@@ -28,6 +29,7 @@ class WearSyncEngineTest {
             val code = actionStatus(action)
             if (code !in 200..299) return ApiResult.HttpError(code, "{}")
             posted += action.clientActionId
+            bodies += action.toJson().toString()
             return ApiResult.Success(200, """{"snapshot":${snapshotJson(posted.size)},"duplicate":false}""")
         }
 
@@ -82,6 +84,28 @@ class WearSyncEngineTest {
         assertEquals(0, snap.pendingPhoneActions)
         assertEquals(1_000L, snap.todayTotalMs) // came from the POST response, no extra GET
         assertEquals(0, api.snapshotFetches)
+    }
+
+    @Test
+    fun quick_start_without_ids_and_with_project_or_tag_is_forwarded() {
+        val bare = WearAction("watch-qs-0001", WearActionType.START, clientTsMs = 1_000).encode()
+        val project = WearAction("watch-qs-0002", WearActionType.START, projectId = "p-1", clientTsMs = 1_000).encode()
+        val tag = WearAction("watch-qs-0003", WearActionType.START, tagId = "t-1", clientTsMs = 1_000).encode()
+        for (payload in listOf(bare, project, tag)) {
+            assertEquals(ActionOutcome.FORWARDED, engine.handleActionMessage(payload))
+        }
+        assertEquals(listOf("watch-qs-0001", "watch-qs-0002", "watch-qs-0003"), api.posted)
+        val sent = api.bodies.map { org.json.JSONObject(it) }
+        assertFalse(sent[0].has("project_id") || sent[0].has("tag_id") || sent[0].has("quick_activity_id"))
+        assertEquals("p-1", sent[1].getString("project_id"))
+        assertFalse(sent[1].has("tag_id"))
+        assertEquals("t-1", sent[2].getString("tag_id"))
+        // Queued offline, the ids survive the durable queue round trip.
+        api.online = false
+        engine.handleActionMessage(WearAction("watch-qs-0004", WearActionType.START, projectId = "p-2", tagId = "t-2", clientTsMs = 1_000).encode())
+        val queued = newEngine().queue.snapshot().single()
+        assertEquals("p-2", queued.projectId)
+        assertEquals("t-2", queued.tagId)
     }
 
     @Test
@@ -159,6 +183,20 @@ class WearSyncEngineTest {
         assertTrue(snap.stale)
         assertEquals(1_000L, snap.todayTotalMs) // the cached server value
         assertEquals(1, snap.pendingPhoneActions)
+    }
+
+    @Test
+    fun no_credentials_and_no_cache_never_publish_a_blank_snapshot() {
+        creds = null
+        assertEquals(ActionOutcome.QUEUED, engine.handleActionMessage(action("watch-act-001")))
+        engine.handleRequestSync(null)
+        assertTrue("a blank snapshot would wipe the watch", published.isEmpty())
+        assertEquals(1, engine.pendingCount())
+
+        // Credentials saved: the queue drains and a real snapshot goes out.
+        creds = PhoneSyncCredentials("https://t.example", "tok")
+        assertEquals(1, engine.flushPending().delivered)
+        assertFalse(published.single().first.stale)
     }
 
     @Test

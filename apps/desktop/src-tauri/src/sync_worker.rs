@@ -670,7 +670,7 @@ async fn apply_remote(
         .collect();
     let resp = engine
         .store()
-        .push_changes(uid, REMOTE_CLIENT_ID, changes)
+        .apply_server_changes(uid, REMOTE_CLIENT_ID, changes)
         .await?;
     for ack in resp.results {
         let key = entity_key(ack.entity_type, ack.entity_id);

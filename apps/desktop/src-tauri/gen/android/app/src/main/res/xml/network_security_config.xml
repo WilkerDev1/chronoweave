@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   ChronoWeave network policy (also governs the Wear bridge's HttpURLConnection calls).
-  - Everything defaults to HTTPS with the system trust store, which covers the Tailscale
-    server at https://pve01.tail70ad2d.ts.net (valid Let's Encrypt cert issued by Tailscale).
+  - Everything defaults to HTTPS with the system trust store, which covers the default
+    server https://chrono.ishiroart.com and the Tailscale server at
+    https://pve01.tail70ad2d.ts.net (valid Let's Encrypt cert issued by Tailscale); both stay valid.
   - Cleartext http:// is allowed only for the self-hosted tracker-server on the home LAN
     (10.0.0.0/24) and for loopback / emulator host. network_security_config has no CIDR
     syntax, so the known LAN server addresses are listed explicitly; add a <domain> here if

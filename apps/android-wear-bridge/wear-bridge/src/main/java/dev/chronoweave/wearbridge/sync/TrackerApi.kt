@@ -96,6 +96,12 @@ interface TrackerApi {
 
     /** `GET /api/v1/wear/snapshot`. */
     fun fetchSnapshot(): ApiResult
+
+    /**
+     * `GET /api/v1/pomodoro` (`{"session": ...}`). Optional: null means "not supported by this client";
+     * a 404/405 means the server predates guided Pomodoro.
+     */
+    fun fetchPomodoro(): ApiResult? = null
 }
 
 /** Dependency-free [TrackerApi] on [HttpURLConnection]; call off the main thread. */
@@ -110,6 +116,8 @@ class HttpTrackerApiClient(
         execute("POST", WearSyncProtocol.HTTP_ACTION, action.toJson().toString(), action.clientActionId)
 
     override fun fetchSnapshot(): ApiResult = execute("GET", WearSyncProtocol.HTTP_SNAPSHOT, null, null)
+
+    override fun fetchPomodoro(): ApiResult = execute("GET", WearSyncProtocol.HTTP_POMODORO, null, null)
 
     private fun execute(method: String, path: String, body: String?, idempotencyKey: String?): ApiResult {
         val conn = try {

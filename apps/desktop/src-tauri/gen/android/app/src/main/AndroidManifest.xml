@@ -4,6 +4,15 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Android 13+: long-timer reminders and sync-conflict notifications. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- ChronoTimerNotificationService: live timer notification (system chronometer, no wakeups). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- HapticsPlugin: Pomodoro phase-end waveform via Vibrator/VibratorManager. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- «Tomar foto» (<input capture>): RustWebChromeClient asks for it at runtime before
+         ACTION_IMAGE_CAPTURE. No global storage permissions: pickers return content:// URIs. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
@@ -29,6 +38,21 @@
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Live timer notification: started only while a timer runs, stopped when idle. -->
+        <service
+            android:name=".ChronoTimerNotificationService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="live_time_tracker_chronometer" />
+        </service>
+
+        <!-- «Pausar/Reanudar» and «Detener» buttons of the live timer notification (explicit intents only). -->
+        <receiver
+            android:name=".TimerNotificationActionReceiver"
+            android:exported="false" />
 
         <provider
           android:name="androidx.core.content.FileProvider"

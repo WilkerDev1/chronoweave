@@ -5,6 +5,8 @@
 //! * [`sync_worker`] – background delta sync with `tracker-server`.
 //! * [`notify`] – long-timer reminders and conflict notifications.
 //! * `tray` – system tray (desktop only).
+//! * [`haptics`] – native haptic feedback (Android; validated no-op elsewhere).
+//! * [`timer_notif`] – live timer foreground notification (Android; no-op elsewhere).
 //! * [`mobile`] – Wear OS bridge commands (Android; `unsupported_on_desktop` elsewhere).
 //!
 //! CLI: `chronoweave-desktop [--background]`. `--background` starts hidden in
@@ -12,11 +14,13 @@
 
 pub mod commands;
 pub mod error;
+pub mod haptics;
 pub mod local_engine;
 pub mod mobile;
 pub mod notify;
 pub mod secure_fs;
 pub mod sync_worker;
+pub mod timer_notif;
 #[cfg(desktop)]
 pub mod tray;
 
@@ -216,6 +220,8 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(mobile::init())
+        .plugin(haptics::init())
+        .plugin(timer_notif::init())
         .setup(move |app| setup(app, background))
         .on_window_event(|window, event| {
             // Closing the window keeps timers, reminders and sync running in
@@ -276,6 +282,7 @@ pub fn run() {
             commands::update_entry,
             commands::delete_entry,
             commands::restore_entry,
+            commands::split_entry,
             commands::list_trash,
             commands::description_suggestions,
             commands::project_journal,
@@ -290,6 +297,7 @@ pub fn run() {
             commands::delete_goal,
             commands::goals_progress,
             commands::analytics_report,
+            commands::report_attachments,
             commands::export_csv,
             commands::export_csv_file,
             // settings & backups
@@ -316,6 +324,13 @@ pub fn run() {
             mobile::wear_push_snapshot,
             mobile::wear_push_pair_config,
             mobile::wear_save_sync_creds,
+            mobile::wear_clear_sync_creds,
+            // native haptics (Android; no-op on desktop)
+            haptics::haptics_trigger,
+            // live timer notification (Android; no-op on desktop)
+            timer_notif::sync_timer_notification,
+            timer_notif::drain_timer_notification_actions,
+            timer_notif::request_notification_permission,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ChronoWeave");

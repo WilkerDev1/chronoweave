@@ -1,5 +1,6 @@
 package dev.chronoweave.wearbridge.sync
 
+import dev.chronoweave.wearbridge.protocol.PomodoroSummary
 import dev.chronoweave.wearbridge.protocol.RequestSync
 import dev.chronoweave.wearbridge.protocol.WearAction
 import dev.chronoweave.wearbridge.protocol.WearProtocolException
@@ -72,6 +73,9 @@ class WearSyncEngine(
     private val logger: BridgeLogger = BridgeLogger.NONE,
     private val ackWindow: Int = 8,
 ) {
+    /** Set once the server answered `GET /api/v1/pomodoro` with 404/405: never asked again in this process. */
+    @Volatile
+    private var pomodoroUnsupported = false
 
     /** Handles a `/chronoweave/action` message from the watch. */
     @Synchronized
@@ -186,6 +190,13 @@ class WearSyncEngine(
     /** Publishes the freshest state we can get; never throws (watch link may be down). */
     private fun publishAfterFlush(flush: FlushResult, urgent: Boolean) {
         val fresh: WearSnapshot? = if (flush.blockedBy == null) freshSnapshot(flush.lastResponseBody) else null
+        if (fresh == null && flush.blockedBy == BlockReason.NO_CREDENTIALS && cache.get() == null) {
+            // Phone not signed in and nothing ever cached: a synthesized blank snapshot would wipe the watch's valid
+            // timers / favorites / goals (seen on a Galaxy Watch 6 Classic). Stay silent; a directly paired watch
+            // falls back to its own HTTP sync and the phone re-publishes once credentials are saved.
+            logger.log("no credentials and no cached snapshot: not publishing a blank snapshot", null)
+            return
+        }
         val base = fresh ?: cachedSnapshot()
         try {
             publishStamped(base, stale = fresh == null, urgent = urgent)
@@ -207,13 +218,37 @@ class WearSyncEngine(
     }
 
     private fun parseAndCache(json: String): WearSnapshot? = try {
-        val s = stripPhoneStamps(WearSnapshot.decode(json))
+        val s = withPomodoro(stripPhoneStamps(WearSnapshot.decode(json)))
         cache.put(String(s.encodeRaw(), Charsets.UTF_8))
         s
     } catch (e: WearProtocolException) {
         logger.log("server snapshot unparseable: ${e.message}", null)
         null
     }
+
+    /**
+     * Servers that already embed `pomodoro` in the wear snapshot need nothing else. A snapshot carrying
+     * `accent_dark_hex` comes from a server that always inlines `pomodoro` whenever a session exists, so its absence
+     * there simply means "no session" and no extra request is made. Only older servers get one extra
+     * `GET /api/v1/pomodoro` riding along with a sync the watch or phone asked for (never on a timer); a 404/405
+     * marks the server as pre-Pomodoro for the rest of this process so they cost zero extra requests afterwards.
+     */
+    private fun withPomodoro(s: WearSnapshot): WearSnapshot {
+        if (s.pomodoro != null || pomodoroUnsupported || inlinesPomodoro(s)) return s
+        val creds = credentialsProvider() ?: return s
+        return when (val r = apiFactory(creds).fetchPomodoro()) {
+            null -> s
+            is ApiResult.Success -> s.copy(pomodoro = PomodoroSummary.fromSessionResponse(r.body))
+            is ApiResult.HttpError -> {
+                if (r.code == 404 || r.code == 405 || r.code == 501) pomodoroUnsupported = true
+                s
+            }
+            is ApiResult.NetworkError -> s
+        }
+    }
+
+    /** v6+ server snapshots always resolve `accent_dark_hex` and embed `pomodoro` whenever a session exists. */
+    private fun inlinesPomodoro(s: WearSnapshot): Boolean = s.accentDarkHex != null
 
     private fun cachedSnapshot(): WearSnapshot {
         val raw = cache.get() ?: SnapshotCache.emptySnapshotJson(clock.nowMs())

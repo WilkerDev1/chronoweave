@@ -71,6 +71,12 @@ object WearSyncProtocol {
     const val HTTP_PAIR_EXCHANGE = "/api/v1/auth/wear-pair/exchange"
     const val HEADER_IDEMPOTENCY_KEY = "Idempotency-Key"
 
+    /** Guided Pomodoro (newer servers only; older ones answer 404 and the watch runs a local countdown). */
+    const val HTTP_POMODORO = "/api/v1/pomodoro"
+    const val HTTP_POMODORO_START = "/api/v1/pomodoro/start"
+    const val HTTP_POMODORO_BREAK = "/api/v1/pomodoro/break"
+    const val HTTP_POMODORO_SKIP = "/api/v1/pomodoro/skip"
+
     /** Default lifetime of a pairing code pushed to the watch. */
     const val DEFAULT_PAIR_TTL_MS = 5L * 60L * 1000L
 
@@ -111,6 +117,9 @@ enum class WearActionType(val wire: String) {
  * An entry the watch created offline has no server id yet: the watch then sends
  * `entry_client_ref` (the `client_action_id` of that START) instead of `entry_id`, and the server
  * resolves it.
+ *
+ * A START needs no reference at all: with `project_id` and/or `tag_id` (Quick Start) the server
+ * starts a timer on that project/tag; with nothing it starts a free, untagged timer.
  */
 data class WearAction(
     val clientActionId: String,
@@ -121,6 +130,10 @@ data class WearAction(
     val clientTsMs: Long,
     val entryClientRef: String? = null,
     val focusTargetSecs: Long? = null,
+    /** START only: Quick Start on this project (`project_id`). */
+    val projectId: String? = null,
+    /** START only: Quick Start with this tag (`tag_id`). */
+    val tagId: String? = null,
 ) {
     private val hasEntry: Boolean get() = !entryId.isNullOrBlank() || !entryClientRef.isNullOrBlank()
 
@@ -131,10 +144,8 @@ data class WearAction(
         }
         if (clientTsMs <= 0L) throw WearProtocolException("client_ts_ms must be positive")
         when (action) {
-            WearActionType.START ->
-                if (quickActivityId.isNullOrBlank() && !hasEntry) {
-                    throw WearProtocolException("start requires quick_activity_id or entry_id")
-                }
+            // Every reference is optional: a bare START is a free (unfiltered) Quick Start.
+            WearActionType.START -> Unit
             WearActionType.PAUSE, WearActionType.RESUME, WearActionType.STOP ->
                 if (!hasEntry) {
                     throw WearProtocolException("${action.wire} requires entry_id or entry_client_ref")
@@ -157,6 +168,14 @@ data class WearAction(
                 throw WearProtocolException("focus_target_secs must be within 1..86400")
             }
         }
+        if (action != WearActionType.START && (projectId != null || tagId != null)) {
+            throw WearProtocolException("project_id / tag_id are only valid for start")
+        }
+        for ((field, v) in listOf("project_id" to projectId, "tag_id" to tagId)) {
+            if (v != null && (v.isBlank() || v.length > WearSyncProtocol.MAX_ENTRY_CLIENT_REF_CHARS)) {
+                throw WearProtocolException("$field must be 1..${WearSyncProtocol.MAX_ENTRY_CLIENT_REF_CHARS} chars")
+            }
+        }
         entryClientRef?.let { r ->
             if (r.isBlank() || r.length > WearSyncProtocol.MAX_ENTRY_CLIENT_REF_CHARS) {
                 throw WearProtocolException("entry_client_ref must be 1..${WearSyncProtocol.MAX_ENTRY_CLIENT_REF_CHARS} chars")
@@ -173,6 +192,8 @@ data class WearAction(
         entryClientRef?.let { put("entry_client_ref", it) }
         adjustDeltaSecs?.let { put("adjust_delta_secs", it) }
         focusTargetSecs?.let { put("focus_target_secs", it) }
+        projectId?.let { put("project_id", it) }
+        tagId?.let { put("tag_id", it) }
         put("client_ts_ms", clientTsMs)
     }
 
@@ -203,6 +224,8 @@ data class WearAction(
                 clientTsMs = json.getLong("client_ts_ms"),
                 entryClientRef = json.optStringOrNull("entry_client_ref"),
                 focusTargetSecs = json.optLongOrNull("focus_target_secs"),
+                projectId = json.optStringOrNull("project_id"),
+                tagId = json.optStringOrNull("tag_id"),
             ).validate()
         }
     }
@@ -347,6 +370,8 @@ data class ActiveTimer(
     val accumulatedMs: Long? = null,
     val runningSinceMs: Long? = null,
     val clientRef: String? = null,
+    /** Optional emoji of the entry's activity; the watch falls back to the color dot when absent. */
+    val icon: String? = null,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("entry_id", entryId)
@@ -358,6 +383,7 @@ data class ActiveTimer(
         runningSinceMs?.let { put("running_since_ms", it) }
         quickActivityId?.let { put("quick_activity_id", it) }
         clientRef?.let { put("client_ref", it) }
+        icon?.let { put("icon", it) }
     }
 
     companion object {
@@ -386,6 +412,7 @@ data class ActiveTimer(
                 accumulatedMs = accumulated,
                 runningSinceMs = runningSince,
                 clientRef = json.optStringOrNull("client_ref"),
+                icon = json.optStringOrNull("icon"),
             )
         }
     }
@@ -410,6 +437,54 @@ data class QuickActivitySummary(
             id = json.requireString("id"),
             name = json.optStringOrNull("name") ?: json.optStringOrNull("title") ?: "",
             color = json.optStringOrNull("color") ?: json.optStringOrNull("color_hex"),
+            icon = json.optStringOrNull("icon"),
+        )
+    }
+}
+
+/** A non-archived project offered by the watch's Quick Start picker (`projects`). */
+data class ProjectSummary(
+    val id: String,
+    val name: String,
+    val color: String? = null,
+    val icon: String? = null,
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("name", name)
+        color?.let { put("color", it) }
+        icon?.let { put("icon", it) }
+    }
+
+    companion object {
+        fun fromJson(json: JSONObject) = ProjectSummary(
+            id = json.requireString("id"),
+            name = json.optStringOrNull("name") ?: "",
+            color = json.optStringOrNull("color"),
+            icon = json.optStringOrNull("icon"),
+        )
+    }
+}
+
+/** A non-archived tag offered by the watch's Quick Start picker (`tags`). */
+data class TagSummary(
+    val id: String,
+    val name: String,
+    val color: String? = null,
+    val icon: String? = null,
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("name", name)
+        color?.let { put("color", it) }
+        icon?.let { put("icon", it) }
+    }
+
+    companion object {
+        fun fromJson(json: JSONObject) = TagSummary(
+            id = json.requireString("id"),
+            name = json.optStringOrNull("name") ?: "",
+            color = json.optStringOrNull("color"),
             icon = json.optStringOrNull("icon"),
         )
     }
@@ -448,6 +523,110 @@ data class GoalSummary(
 }
 
 /**
+ * Guided Pomodoro session for the wrist (mirrors the server's `PomodoroSession`, trimmed):
+ * `phase` is `idle | focus | short_break | long_break`; `due_at_ms` is when the running focus block or break
+ * completes (server clock, null while paused or idle); `remaining_seconds` is a snapshot (0 + idle = break ready).
+ * During focus the watch derives the countdown from the linked [entryId] timer's real segments.
+ */
+data class PomodoroSummary(
+    val phase: String,
+    val cycleIndex: Int = 1,
+    val cyclesPerLongBreak: Int = 4,
+    val focusSeconds: Long,
+    val shortSeconds: Long,
+    val longSeconds: Long,
+    val entryId: String? = null,
+    val blockId: String? = null,
+    val dueAtMs: Long? = null,
+    val paused: Boolean = false,
+    val remainingSeconds: Long? = null,
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("phase", phase)
+        put("cycle_index", cycleIndex)
+        put("cycles_per_long_break", cyclesPerLongBreak)
+        put("focus_seconds", focusSeconds)
+        put("short_seconds", shortSeconds)
+        put("long_seconds", longSeconds)
+        entryId?.let { put("entry_id", it) }
+        blockId?.let { put("block_id", it) }
+        dueAtMs?.let { put("due_at_ms", it) }
+        if (paused) put("paused", true)
+        remainingSeconds?.let { put("remaining_seconds", it) }
+    }
+
+    companion object {
+        val PHASES = setOf("idle", "focus", "short_break", "long_break")
+
+        /**
+         * Reads the compact snapshot shape and the server's full session (`due_at` RFC 3339, `*_seconds`).
+         * Returns null for an unknown phase or non-positive durations, so a bad block never breaks the snapshot.
+         */
+        fun fromJson(json: JSONObject): PomodoroSummary? {
+            val phase = json.optStringOrNull("phase")?.lowercase()?.takeIf { it in PHASES } ?: return null
+            val focus = json.optLongOrNull("focus_seconds") ?: json.optLongOrNull("focus_secs") ?: return null
+            val short = json.optLongOrNull("short_seconds") ?: json.optLongOrNull("short_secs") ?: 300L
+            val long = json.optLongOrNull("long_seconds") ?: json.optLongOrNull("long_secs") ?: 1200L
+            if (focus <= 0L || short <= 0L || long <= 0L) return null
+            val cycles = (json.optLongOrNull("cycles_per_long_break") ?: 4L).toInt().coerceIn(1, 12)
+            return PomodoroSummary(
+                phase = phase,
+                cycleIndex = (json.optLongOrNull("cycle_index") ?: 1L).toInt().coerceIn(1, cycles),
+                cyclesPerLongBreak = cycles,
+                focusSeconds = focus,
+                shortSeconds = short,
+                longSeconds = long,
+                entryId = json.optStringOrNull("entry_id"),
+                blockId = json.optStringOrNull("block_id"),
+                dueAtMs = json.optLongOrNull("due_at_ms") ?: json.optStringOrNull("due_at")?.let(::parseRfc3339Ms),
+                paused = json.optBoolean("paused", false),
+                remainingSeconds = json.optLongOrNull("remaining_seconds")?.coerceAtLeast(0L),
+            )
+        }
+
+        /** Body of `GET /api/v1/pomodoro` (`{"session": {...} | null}`); null when there is no usable session. */
+        fun fromSessionResponse(body: String): PomodoroSummary? = try {
+            val root = JSONObject(body)
+            val session = if (root.has("session")) root.optJSONObject("session") else root
+            session?.let(::fromJson)
+        } catch (e: JSONException) {
+            null
+        }
+    }
+}
+
+/** `#RRGGBB` only; anything else is dropped at the bridge (the watch re-validates contrast). */
+fun normalizeAccentHex(raw: String?): String? =
+    raw?.trim()?.takeIf { Regex("^#[0-9A-Fa-f]{6}$").matches(it) }?.uppercase()
+
+/**
+ * Minimal RFC 3339 / ISO-8601 UTC-offset parser (`2026-03-02T10:25:00Z`, fractional seconds, `+02:00`).
+ * Dependency-free so it works on minSdk 24 without java.time desugaring. Null when malformed.
+ */
+fun parseRfc3339Ms(raw: String): Long? {
+    val m = Regex("^(\\d{4})-(\\d{2})-(\\d{2})[Tt ](\\d{2}):(\\d{2}):(\\d{2})(\\.\\d+)?([Zz]|[+-]\\d{2}:\\d{2})$")
+        .matchEntire(raw.trim()) ?: return null
+    val g = m.groupValues
+    val y = g[1].toLong(); val mo = g[2].toInt(); val d = g[3].toInt()
+    val h = g[4].toInt(); val mi = g[5].toInt(); val se = g[6].toInt()
+    if (mo !in 1..12 || d !in 1..31 || h > 23 || mi > 59 || se > 60) return null
+    val millis = g[7].takeIf { it.isNotEmpty() }?.drop(1)?.padEnd(3, '0')?.take(3)?.toLong() ?: 0L
+    // Days from civil (Howard Hinnant), proleptic Gregorian.
+    val yy = if (mo <= 2) y - 1 else y
+    val era = Math.floorDiv(yy, 400L)
+    val yoe = yy - era * 400
+    val mp = (mo + 9) % 12
+    val doy = (153 * mp + 2) / 5 + d - 1
+    val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    val days = era * 146_097 + doe - 719_468
+    val offsetMin = when (val z = g[8]) {
+        "Z", "z" -> 0
+        else -> (if (z[0] == '-') -1 else 1) * (z.substring(1, 3).toInt() * 60 + z.substring(4, 6).toInt())
+    }
+    return ((days * 86_400L + h * 3_600L + mi * 60L + se) - offsetMin * 60L) * 1000L + millis
+}
+
+/**
  * Compact state the watch renders from. The first six fields come from the server's
  * `GET /api/v1/wear/snapshot`; `acked_action_ids`, `stale` and `pending_phone_actions` are
  * stamped by the phone bridge (the server may send them too). All of them are optional on read.
@@ -467,6 +646,14 @@ data class WearSnapshot(
     val stale: Boolean = false,
     /** True when lists or names were trimmed to fit [WearSyncProtocol.MAX_SNAPSHOT_BYTES]. */
     val truncated: Boolean = false,
+    /** Optional OLED accent picked in the web app (`#RRGGBB`); the watch falls back to Copper Ember. */
+    val accentDarkHex: String? = null,
+    /** Optional guided Pomodoro session (absent on older servers/phones). */
+    val pomodoro: PomodoroSummary? = null,
+    /** Optional Quick Start projects (absent on older servers; omitted from JSON when empty). */
+    val projects: List<ProjectSummary> = emptyList(),
+    /** Optional Quick Start tags (absent on older servers; omitted from JSON when empty). */
+    val tags: List<TagSummary> = emptyList(),
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("v", WearSyncProtocol.PROTOCOL_VERSION)
@@ -480,6 +667,10 @@ data class WearSnapshot(
         put("stale", stale)
         put("pending_phone_actions", pendingPhoneActions)
         if (truncated) put("truncated", true)
+        accentDarkHex?.let { put("accent_dark_hex", it) }
+        pomodoro?.let { put("pomodoro", it.toJson()) }
+        if (projects.isNotEmpty()) put("projects", JSONArray().also { a -> projects.forEach { a.put(it.toJson()) } })
+        if (tags.isNotEmpty()) put("tags", JSONArray().also { a -> tags.forEach { a.put(it.toJson()) } })
     }
 
     /** Raw encode without size enforcement. Prefer [encodeBounded] for anything sent to a watch. */
@@ -487,8 +678,9 @@ data class WearSnapshot(
 
     /**
      * Encodes the snapshot strictly under [limitBytes], trimming in order of least importance:
-     * icons and long names, acked ids, then quick activities and goals from the tail, and only
-     * as a last resort trailing active timers. Order is preserved; running state is never altered.
+     * icons and long names, acked ids, then Quick Start tags and projects, then quick activities and
+     * goals from the tail, and only as a last resort trailing active timers. Tags and projects are
+     * kept whole whenever the snapshot fits. Order is preserved; running state is never altered.
      */
     fun encodeBounded(limitBytes: Int = WearSyncProtocol.MAX_SNAPSHOT_BYTES): ByteArray {
         encodeRaw().let { if (it.size < limitBytes) return it }
@@ -496,12 +688,20 @@ data class WearSnapshot(
         var s = copy(
             truncated = true,
             // elapsed_ms alone is enough for the watch; the raw clock fields are redundant.
-            activeTimers = activeTimers.map { it.copy(name = it.name.ellipsize(32), accumulatedMs = null, runningSinceMs = null) },
+            activeTimers = activeTimers.map { it.copy(name = it.name.ellipsize(32), accumulatedMs = null, runningSinceMs = null, icon = null) },
             quickActivities = quickActivities.map { it.copy(name = it.name.ellipsize(24), icon = null) },
             goalsSummary = goalsSummary.map { it.copy(name = it.name.ellipsize(24)) },
             ackedActionIds = ackedActionIds.takeLast(4),
+            projects = projects.map { it.copy(name = it.name.ellipsize(24)) },
+            tags = tags.map { it.copy(name = it.name.ellipsize(24)) },
         )
         s.encodeRaw().let { if (it.size < limitBytes) return it }
+
+        // Quick Start catalogs go before favorites, goals and timers: tags first, then projects.
+        while (s.tags.isNotEmpty() || s.projects.isNotEmpty()) {
+            s = if (s.tags.isNotEmpty()) s.copy(tags = s.tags.dropLast(1)) else s.copy(projects = s.projects.dropLast(1))
+            s.encodeRaw().let { if (it.size < limitBytes) return it }
+        }
 
         s = s.copy(
             quickActivities = s.quickActivities.take(12),
@@ -515,6 +715,7 @@ data class WearSnapshot(
                 s.quickActivities.isNotEmpty() -> s.copy(quickActivities = s.quickActivities.dropLast(1))
                 s.goalsSummary.isNotEmpty() -> s.copy(goalsSummary = s.goalsSummary.dropLast(1))
                 s.ackedActionIds.isNotEmpty() -> s.copy(ackedActionIds = emptyList())
+                s.pomodoro != null -> s.copy(pomodoro = null)
                 s.activeTimers.size > 1 -> s.copy(activeTimers = s.activeTimers.dropLast(1))
                 s.activeTimers.size == 1 && s.activeTimers[0].color != null ->
                     s.copy(activeTimers = listOf(s.activeTimers[0].copy(color = null, name = s.activeTimers[0].name.ellipsize(12))))
@@ -547,6 +748,10 @@ data class WearSnapshot(
                     ?: json.optLongOrNull("phone_pending_actions") ?: 0L).toInt().coerceAtLeast(0),
                 stale = json.optBoolean("stale", false),
                 truncated = json.optBoolean("truncated", false),
+                accentDarkHex = normalizeAccentHex(json.optStringOrNull("accent_dark_hex")),
+                pomodoro = json.optJSONObject("pomodoro")?.let(PomodoroSummary::fromJson),
+                projects = json.optArray("projects").mapObjects(ProjectSummary::fromJson),
+                tags = json.optArray("tags").mapObjects(TagSummary::fromJson),
             )
         }
     }

@@ -20,7 +20,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tracker_core::analytics::BackupBundle;
 use tracker_core::api::{EntryQuery, ReportQuery};
-use tracker_core::models::{TimeEntry, TimerState};
+use tracker_core::models::{PomodoroSession, TimeEntry, TimerState};
 use tracker_storage::{NewUser, Store};
 use uuid::Uuid;
 
@@ -153,8 +153,26 @@ impl LocalEngine {
 
     // ------------------------------------------------------------- timers
 
+    /// Running and paused timers. Pomodoro blocks that came due while the
+    /// app slept are closed first (at their due time), so a focus timer is
+    /// never shown running past its end.
     pub async fn active_timers(&self) -> CommandResult<Vec<TimeEntry>> {
+        self.resolve_due_pomodoros().await?;
         Ok(self.store.list_active_timers(self.user_id()).await?)
+    }
+
+    // ----------------------------------------------------------- pomodoro
+
+    /// Closes due Pomodoro blocks and breaks. The on-device database has no
+    /// per-second sweeper (no wake-ups on battery): due work is resolved
+    /// lazily whenever timers or the session are read.
+    pub async fn resolve_due_pomodoros(&self) -> CommandResult<usize> {
+        Ok(self.store.resolve_due_pomodoros().await?)
+    }
+
+    /// The device account's current Pomodoro session (due work resolved).
+    pub async fn pomodoro(&self) -> CommandResult<Option<PomodoroSession>> {
+        Ok(self.store.get_pomodoro(self.user_id()).await?)
     }
 
     pub async fn timer_counts(&self) -> CommandResult<TimerCounts> {
@@ -314,6 +332,7 @@ impl LocalEngine {
 
     /// Plain entry listing helper used by the tray / reminders.
     pub async fn running_entries(&self) -> CommandResult<Vec<TimeEntry>> {
+        self.resolve_due_pomodoros().await?;
         Ok(self
             .store
             .list_entries(
@@ -369,6 +388,44 @@ mod tests {
         std::fs::remove_file(dir.path().join(DEVICE_FILE)).unwrap();
         let b = LocalEngine::open(dir.path()).await.unwrap();
         assert_eq!(b.user_id(), uid);
+    }
+
+    #[tokio::test]
+    async fn due_pomodoro_closes_at_its_due_time_when_timers_are_read() {
+        use tracker_core::api::StartPomodoroRequest;
+        use tracker_core::models::PomodoroPhase;
+        let dir = tempfile::tempdir().unwrap();
+        let e = LocalEngine::open(dir.path()).await.unwrap();
+        let started = e
+            .store()
+            .start_pomodoro(
+                e.user_id(),
+                StartPomodoroRequest {
+                    block_id: Some("local-1".into()),
+                    focus_seconds: 1,
+                    short_seconds: 60,
+                    long_seconds: 120,
+                    description: Some("Enfoque".into()),
+                    ..StartPomodoroRequest::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(e.timer_counts().await.unwrap().running, 1);
+        tokio::time::sleep(std::time::Duration::from_millis(1_150)).await;
+        // Reading timers resolves the expired block (no background sweeper).
+        assert_eq!(e.timer_counts().await.unwrap(), TimerCounts::default());
+        let session = e.pomodoro().await.unwrap().unwrap();
+        assert_eq!(session.phase, PomodoroPhase::Idle);
+        assert!(session.break_ready());
+        assert_eq!(session.cycle_index, 2);
+        let entry = e
+            .store()
+            .get_entry(e.user_id(), started.started.id)
+            .await
+            .unwrap();
+        assert_eq!(entry.state, TimerState::Completed);
+        assert_eq!(entry.elapsed_ms(Utc::now()), 1_000);
     }
 
     #[tokio::test]

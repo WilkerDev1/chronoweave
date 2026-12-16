@@ -21,8 +21,9 @@ use tracker_core::analytics::{AnalyticsReport, BackupBundle, ImportSummary};
 use tracker_core::api::{
     ClientInput, ClientPatch, DescriptionSuggestion, EntryInput, EntryPatch, EntryQuery, GoalInput,
     GoalPatch, JournalQuery, ProjectInput, ProjectJournal, ProjectPatch, QuickActivityInput,
-    QuickActivityPatch, ReportQuery, SettingsUpdate, StartTimerRequest, StartTimerResponse,
-    TagInput, TagPatch, TaskInput, TaskPatch, WearActionRequest, WearSnapshot,
+    QuickActivityPatch, ReportAttachmentsPage, ReportAttachmentsQuery, ReportQuery, SettingsUpdate,
+    SplitEntryResponse, StartTimerRequest, StartTimerResponse, TagInput, TagPatch, TaskInput,
+    TaskPatch, WearActionRequest, WearSnapshot,
 };
 use tracker_core::attachments::AttachmentMeta;
 use tracker_core::models::{
@@ -295,6 +296,17 @@ pub async fn update_entry(s: S<'_>, id: Uuid, patch: EntryPatch) -> CommandResul
     Ok(s.engine.store().update_entry(uid(&s), id, patch).await?)
 }
 
+/// «Dividir aquí»: `invoke("split_entry", { id, split_at })` (mirrors
+/// `POST /entries/{id}/split`).
+#[tauri::command(rename_all = "snake_case")]
+pub async fn split_entry(
+    s: S<'_>,
+    id: Uuid,
+    split_at: DateTime<Utc>,
+) -> CommandResult<SplitEntryResponse> {
+    Ok(s.engine.store().split_entry(uid(&s), id, split_at).await?)
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub async fn delete_entry(s: S<'_>, id: Uuid) -> CommandResult<TimeEntry> {
     Ok(s.engine.store().delete_entry(uid(&s), id).await?)
@@ -418,6 +430,18 @@ pub async fn analytics_report(
         .await?)
 }
 
+/// «Evidencias / Multimedia» page (mirrors `GET /reports/attachments`).
+#[tauri::command(rename_all = "snake_case")]
+pub async fn report_attachments(
+    s: S<'_>,
+    query: Option<ReportAttachmentsQuery>,
+) -> CommandResult<ReportAttachmentsPage> {
+    Ok(s.engine
+        .store()
+        .report_attachments(uid(&s), query.unwrap_or_default(), Utc::now())
+        .await?)
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub async fn export_csv(s: S<'_>, query: Option<ReportQuery>) -> CommandResult<String> {
     Ok(s.engine
@@ -521,12 +545,14 @@ pub async fn wear_action(s: S<'_>, req: WearActionRequest) -> CommandResult<Wear
 
 // ------------------------------------------------------------------ sync ----
 
-/// Sync server used when the user has not chosen one: the self-hosted
-/// `tracker-server` behind Tailscale HTTPS. Override at build time with
-/// `CHRONOWEAVE_DEFAULT_SERVER_URL=https://… cargo build`.
+/// Sync server used when the user has not chosen one: the public HTTPS
+/// endpoint of the self-hosted `tracker-server`. Any other server the user
+/// types (e.g. the Tailscale address `https://pve01.tail70ad2d.ts.net` or a
+/// LAN `http://10.0.0.88:4311`) is still accepted. Override at build time
+/// with `CHRONOWEAVE_DEFAULT_SERVER_URL=https://… cargo build`.
 pub const DEFAULT_SERVER_URL: &str = match option_env!("CHRONOWEAVE_DEFAULT_SERVER_URL") {
     Some(url) => url,
-    None => "https://pve01.tail70ad2d.ts.net",
+    None => "https://chrono.ishiroart.com",
 };
 
 /// Server URL the web UI starts from (`detectTauriServer` in apps/web):
