@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
-import { api, auth, errorMessage, isApiError, isNativeAndroid, isTauri, isNetworkError, isUnexpectedResponse, openExternalUrl, serverBase, webAppUrl } from '../../lib/api'
+import { api, auth, errorMessage, isApiError, isNativeAndroid, isNativeDesktop, isTauri, isNetworkError, isUnexpectedResponse, openExternalUrl, serverBase, startDesktopOAuthLoopback, webAppUrl } from '../../lib/api'
 import { haptic } from '../../lib/haptics'
 import { storage } from '../../lib/storage'
 import { completeLogin, enterLocalMode } from '../../lib/store'
@@ -389,6 +389,12 @@ export function AuthScreen({ callback = IDLE, onCallbackDone }: { callback?: Sup
       if (isNativeAndroid()) {
         // Google refuses embedded WebViews: the system browser returns through chronoweave://auth/callback.
         if (!(await openExternalUrl(buildGoogleAuthorizeUrl(sb, NATIVE_REDIRECT, challenge)))) throw new Error(GOOGLE_FAILED)
+        setNotice(BROWSER_OPENED)
+      } else if (isNativeDesktop()) {
+        // Desktop WebKitGTK also hits Google's disallowed_useragent: use ephemeral loopback + system browser.
+        const redirectUri = await startDesktopOAuthLoopback()
+        if (!redirectUri) throw new Error(GOOGLE_FAILED)
+        if (!(await openExternalUrl(buildGoogleAuthorizeUrl(sb, redirectUri, challenge)))) throw new Error(GOOGLE_FAILED)
         setNotice(BROWSER_OPENED)
       } else location.assign(buildGoogleAuthorizeUrl(sb, `${location.origin}/`, challenge))
     } catch {

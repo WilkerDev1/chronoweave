@@ -58,6 +58,8 @@ object ChronoType {
     val elapsedHero = TextStyle(fontSize = 30.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = TNUM)
     val rowTimer = TextStyle(fontSize = 18.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = TNUM)
     val name = TextStyle(fontSize = 15.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
+    /** EdgeButton labels: sized so «Reanudar» and «Confirmar» stay whole on a 192dp round. */
+    val edge = TextStyle(fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
     val meta = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = TNUM)
 }
 
@@ -96,6 +98,7 @@ object ChronoMotion {
     private val snapSpec = snap<Any>()
     private val spatialSpring = spring<Any>(dampingRatio = 0.72f, stiffness = 1200f)
     private val inkSpring = spring<Any>(dampingRatio = 1.0f, stiffness = 1800f)
+    private val selectSpring = spring<Any>(dampingRatio = 0.8f, stiffness = 500f)
     private val arcSpring = spring<Any>(dampingRatio = 1.0f, stiffness = 380f)
 
     @Suppress("UNCHECKED_CAST")
@@ -107,6 +110,12 @@ object ChronoMotion {
     @Composable
     fun <T> ink(): AnimationSpec<T> =
         (if (LocalReducedMotion.current) snapSpec else inkSpring) as AnimationSpec<T>
+
+    /** Changing the selected clock, node or goal. */
+    @Suppress("UNCHECKED_CAST")
+    @Composable
+    fun <T> select(): AnimationSpec<T> =
+        (if (LocalReducedMotion.current) snapSpec else selectSpring) as AnimationSpec<T>
 
     /** Progress arcs and dial highlights: a soft, critically damped settle (no overshoot past a real value). */
     @Suppress("UNCHECKED_CAST")

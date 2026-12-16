@@ -25,6 +25,31 @@ import { clearFocusIntention, FOCUS_PRESETS, focusRemaining, setFocusIntention, 
 import { useCompact, useDesktop } from './useMedia'
 import { openActiveTimer, selectTimer } from './ActiveTimerSheet'
 import { PomodoroPanel } from './Pomodoro'
+import { useNavIntent } from '../../lib/navigation'
+import { describeScope, scopeIdentity } from '../../lib/scope'
+import { ScopeBadge } from '../../components/GoalScopePicker'
+import { goalActiveTimer, openGoalInGoals, showTimerInDeck, startGoalTimer, useLiveGoalProgress } from '../goals/goalActions'
+
+/**
+ * Scrolls to a timer row, focuses it and highlights it briefly (no animation loop:
+ * a static ring that CSS fades out). Retries while the list renders after a tab
+ * switch or a fresh start; a tmp-* id is followed to its row by start time.
+ */
+export function flashTimerRow(id: string, tries = 30) {
+  const find = () => document.getElementById(`timer-${id}`)
+  const attempt = (left: number) => {
+    const el = find()
+    if (!el) {
+      if (left > 0) setTimeout(() => attempt(left - 1), 60)
+      return
+    }
+    el.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+    el.focus({ preventScroll: true })
+    el.setAttribute('data-flash', 'true')
+    setTimeout(() => el.removeAttribute('data-flash'), 1800)
+  }
+  requestAnimationFrame(() => attempt(tries))
+}
 
 export function focusTimerRow(id: string, delay = 0) {
   const run = () =>
@@ -128,6 +153,18 @@ export function Deck({ onManage, onGoals, onTab }: { onManage: () => void; onGoa
     storage.setUi('deck.tab', next === 'list' ? null : next)
     haptic.light()
   }
+
+  // «Ver en Temporizadores» / «Iniciar meta» from other screens: tab and timer to show.
+  useNavIntent('deck', (intent) => {
+    if (intent.tab) setTab(intent.tab === 'pomodoro' ? 'pomodoro' : 'list')
+    if (intent.focusTimerId) {
+      selectTimer(intent.focusTimerId)
+      if (intent.tab !== 'pomodoro') {
+        if (tab !== 'list' && !intent.tab) setTab('list')
+        flashTimerRow(intent.focusTimerId)
+      }
+    }
+  })
 
   // «+N» in the Express bar asks for every active timer: switch back to Lista.
   useEffect(() => {
@@ -372,13 +409,19 @@ function TodayGroups({ entries, lk }: { entries: TimeEntry[]; lk: Lookup }) {
   )
 }
 
-/** «Metas (cumplidas/vigentes)», collapsible, remembered; hidden without goals. */
-function GoalsStrip({ goals, progress, lk, df, onGoals }: { goals: Goal[]; progress: Record<string, GoalProgress>; lk: Lookup; df: ReturnType<typeof useApp>['settings']['duration_format']; onGoals?: () => void }) {
+/**
+ * «Metas (cumplidas/vigentes)», collapsible, remembered; hidden without goals. Progress
+ * ticks live while a compatible timer runs. Tapping a goal starts a timer that counts
+ * toward it (or shows the one already counting); the flag opens it in Metas.
+ */
+function GoalsStrip({ goals, lk, df, onGoals }: { goals: Goal[]; progress?: Record<string, GoalProgress>; lk: Lookup; df: ReturnType<typeof useApp>['settings']['duration_format']; onGoals?: () => void }) {
+  const app = useApp()
   const [open, setOpen] = useState(() => storage.getUi<boolean>('deck.goals.open', false) === true)
   // The user's calendar day (account time zone), not UTC: late evening in the Americas is
   // already «tomorrow» in UTC and would hide a goal ending today.
-  const todayLocal = todayKey(useApp().settings.timezone)
-  const live = goals.filter((g) => !g.archived && !g.deleted_at && !(g.end_date && g.end_date.slice(0, 10) < todayLocal))
+  const todayLocal = todayKey(app.settings.timezone)
+  const live = useMemo(() => goals.filter((g) => !g.archived && !g.deleted_at && !(g.end_date && g.end_date.slice(0, 10) < todayLocal)), [goals, todayLocal])
+  const progress = useLiveGoalProgress(live)
   if (!live.length) return null
   const met = live.filter((g) => {
     const p = progress[g.id]
@@ -390,8 +433,6 @@ function GoalsStrip({ goals, progress, lk, df, onGoals }: { goals: Goal[]; progr
     storage.setUi('deck.goals.open', next || null)
     haptic.light()
   }
-  const scopeName = (g: Goal) =>
-    g.scope.type === 'project' ? lk.projectName(g.scope.id) : g.scope.type === 'task' ? lk.taskName(g.scope.id) : g.scope.type === 'tag' ? `#${lk.tagName(g.scope.id)}` : 'Todo'
   return (
     <section className="cw-goals-strip" aria-labelledby="deck-goals-title">
       <h2 id="deck-goals-title" className="cw-goals-strip__head">
@@ -418,25 +459,50 @@ function GoalsStrip({ goals, progress, lk, df, onGoals }: { goals: Goal[]; progr
                 const ratio = p ? Math.min(1, Math.max(0, p.progress_ratio)) : 0
                 const done = p ? p.actual_seconds * 1000 : 0
                 const isMet = !!p && (p.pacing_status === 'met' || p.progress_ratio >= 1)
+                const desc = describeScope(g, lk)
+                const identity = scopeIdentity(g, lk)
+                const name = g.name || desc.short
+                const running = goalActiveTimer(g, app.timers)
                 return (
-                  <li key={g.id} className="cw-goal-row" data-met={isMet ? 'true' : undefined}>
-                    <span className="cw-goal-row__name">
-                      {g.name || scopeName(g)}
-                      {isMet && <Icon name="check_circle" size={16} filled label="Cumplida" />}
-                    </span>
-                    <span className="cw-goal-row__val cw-metric">
-                      {fmtDuration(done, df)} / {fmtDuration(g.target_seconds * 1000, df)}
-                    </span>
-                    <span
-                      className="cw-goal-row__track"
-                      role="progressbar"
-                      aria-label={`Progreso de ${g.name || scopeName(g)}`}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-valuenow={Math.round(ratio * 100)}
+                  <li
+                    key={g.id}
+                    className="cw-goal-row cw-goal-row--w5"
+                    data-met={isMet ? 'true' : undefined}
+                    data-live={running?.state === 'running' ? 'true' : undefined}
+                    style={identity.color ? { ['--goal-ink' as string]: swatchVar(identity.swatch) } : undefined}
+                  >
+                    <button
+                      type="button"
+                      className="cw-goal-row__main"
+                      aria-label={running ? `${name}: ${running.state === 'running' ? 'en marcha' : 'en pausa'}. Ver temporizador` : `${name}. ${desc.aria}. Iniciar temporizador`}
+                      onClick={() => (running ? showTimerInDeck(running.id) : void startGoalTimer(g, { navigate: true }))}
                     >
-                      <span style={{ inlineSize: `${ratio * 100}%` }} />
-                    </span>
+                      <span className="cw-goal-row__name">
+                        <ScopeBadge identity={identity} size={18} />
+                        <span className="cw-goal-row__title">{name}</span>
+                        {isMet && <Icon name="check_circle" size={16} filled label="Cumplida" />}
+                      </span>
+                      <span className="cw-goal-row__val cw-metric">
+                        {fmtDuration(done, df)} / {fmtDuration(g.target_seconds * 1000, df)}
+                      </span>
+                      <span className="cw-goal-row__scope">{desc.compact}</span>
+                      <span className="cw-goal-row__go" aria-hidden="true">
+                        {running ? <span className="live-dot" /> : <Icon name="play_arrow" size={18} filled />}
+                      </span>
+                      <span
+                        className="cw-goal-row__track"
+                        role="progressbar"
+                        aria-label={`Progreso de ${name}`}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={Math.round(ratio * 100)}
+                      >
+                        <span style={{ inlineSize: `${ratio * 100}%` }} />
+                      </span>
+                    </button>
+                    <button type="button" className="icon-btn cw-goal-row__open" aria-label={`Abrir ${name} en Metas`} title="Ver meta" onClick={() => openGoalInGoals(g)}>
+                      <Icon name="chevron_right" size={20} />
+                    </button>
                   </li>
                 )
               })}

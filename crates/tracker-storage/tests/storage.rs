@@ -441,6 +441,7 @@ async fn goals_and_analytics_through_storage() {
                 scope: GoalScope::All,
                 start_date: None,
                 end_date: None,
+                filter: None,
             },
         )
         .await

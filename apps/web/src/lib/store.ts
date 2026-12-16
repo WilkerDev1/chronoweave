@@ -106,6 +106,7 @@ import {
   type UserSettings,
 } from './types'
 import { localBackend } from './localBackend'
+import { optimisticGoal, patchedGoal, remapGoalIds, remapProgressIds, upsertGoal, withoutGoal } from './goalState'
 import { ACCENT_PRESETS, applyAppearance, loadCachedAppearance, saveCachedAppearance, type AppearanceInput, type CachedAppearance } from './theme'
 import {
   buildOfflineWearSnapshot,
@@ -147,6 +148,11 @@ export interface AppState {
   settings: UserSettings
   goals: Goal[]
   progress: Record<string, GoalProgress>
+  /**
+   * When `progress` was computed (epoch ms; 0 = unknown). `liveGoalProgress`
+   * adds only what running timers did after it, so nothing is counted twice.
+   */
+  progressAt: number
   sync: SyncState
   dataVersion: number
   snack: Snack | null
@@ -183,6 +189,7 @@ function hydrateCache() {
     settings: normalizeSettings<UserSettings>(c.settings),
     goals: normalizeGoals(c.goals),
     progress: normalizeProgress(c.progress),
+    progressAt: typeof c.progressAt === 'number' && Number.isFinite(c.progressAt) ? c.progressAt : 0,
     pomodoro: normalizePomodoro(c.pomodoro),
     pomodoroSupported: c.pomodoroSupported !== false,
   }
@@ -199,6 +206,7 @@ let state: AppState = {
   settings: { ...DEFAULT_SETTINGS, ...cached.settings },
   goals: cached.goals,
   progress: Object.fromEntries(cached.progress.map((p) => [p.goal_id, p])),
+  progressAt: cached.progressAt,
   sync: { status: 'syncing', pending: readOutbox().length, lastSyncAt: storage.getLastSync(), live: 'closed' },
   dataVersion: 0,
   snack: null,
@@ -238,6 +246,7 @@ function persist() {
     settings: state.settings,
     goals: state.goals,
     progress: Object.values(state.progress),
+    progressAt: state.progressAt,
     pomodoro: state.pomodoro,
     pomodoroSupported: state.pomodoroSupported,
   })
@@ -442,9 +451,12 @@ export function refreshAll(): Promise<void> {
     try {
       const [catalog, timers, settings, goals] = await Promise.all([api.catalog(), api.timers(), api.settings(), api.goals()])
       const settingsMerged = { ...DEFAULT_SETTINGS, ...settings }
-      let progress: GoalProgress[] = []
+      let progress: GoalProgress[] | null = null
+      let progressAt = 0
       try {
+        const asked = Date.now()
         progress = await api.goalProgress(settingsMerged.timezone)
+        progressAt = asked
       } catch (e) {
         if (isNetworkError(e)) throw e
       }
@@ -465,13 +477,19 @@ export function refreshAll(): Promise<void> {
         const keep = backedIds(Object.values(s.entries), queued)
         for (const p of pendingTimers) keep.add(p.id)
         const entries = reconcileActiveEntries(s.entries, timers, keep)
+        // Goals created offline stay visible while their create is queued or in flight.
+        const pendingGoals = s.goals.filter(
+          (g) => g.id.startsWith('tmp-') && (inFlightCreates.has(g.id) || isQueuedCreate(g.id, queued)) && !goals.some((x) => x.id === g.id),
+        )
         return {
           catalog: { ...EMPTY_CATALOG, ...catalog },
           timers: [...timers, ...pendingTimers.filter((p) => !timers.some((t) => t.id === p.id))],
           entries,
           settings: settingsMerged,
-          goals,
-          progress: Object.fromEntries(progress.map((p) => [p.goal_id, p])),
+          goals: [...goals, ...pendingGoals],
+          ...(progress
+            ? { progress: Object.fromEntries(progress.map((p) => [p.goal_id, p])), progressAt }
+            : { progress: {}, progressAt: 0 }),
           dataVersion: s.dataVersion + 1,
         }
       })
@@ -496,8 +514,9 @@ export function refreshAll(): Promise<void> {
 
 export async function refreshProgress() {
   try {
+    const asked = Date.now()
     const progress = await api.goalProgress(state.settings.timezone)
-    set({ progress: Object.fromEntries(progress.map((p) => [p.goal_id, p])) })
+    set({ progress: Object.fromEntries(progress.map((p) => [p.goal_id, p])), progressAt: asked })
   } catch {
     /* keep last known progress */
   }
@@ -557,7 +576,14 @@ function adoptServerId(tmpId: string, realId: string) {
       changed = true
       ;(catalog as Record<string, unknown>)[kind] = list.map((x) => (x.id === tmpId ? { ...x, id: realId } : x))
     }
-    return changed ? { catalog } : {}
+    // Goals: their own temp id, and any project / task / tag they reference.
+    const goals = remapGoalIds(s.goals, tmpId, realId)
+    const progress = remapProgressIds(s.progress, tmpId, realId)
+    return {
+      ...(changed ? { catalog } : {}),
+      ...(goals !== s.goals ? { goals } : {}),
+      ...(progress !== s.progress ? { progress } : {}),
+    }
   })
 }
 
@@ -876,6 +902,9 @@ export function offlineWearSnapshotJson(now = Date.now()): string {
       catalog: state.catalog,
       goals: state.goals,
       progress: state.progress,
+      progressAt: state.progressAt || undefined,
+      tz: state.settings.timezone,
+      weekStart: state.settings.week_start,
       pomodoro: state.pomodoro,
       accentDarkHex: accent,
       pendingOps: readOutbox().length,
@@ -1142,7 +1171,7 @@ export async function completeLogin(session: StoredSession) {
     }
   }
   adoptCachedLook()
-  set({ phase: 'ready', user, entries: {}, timers: [], catalog: EMPTY_CATALOG, goals: [], progress: {}, pomodoro: null, pomodoroSupported: true })
+  set({ phase: 'ready', user, entries: {}, timers: [], catalog: EMPTY_CATALOG, goals: [], progress: {}, progressAt: 0, pomodoro: null, pomodoroSupported: true })
   startBackground()
   await refreshAll()
   void autoPairWatch()
@@ -1154,7 +1183,7 @@ export async function enterLocalMode() {
   auth.setSession(null)
   adoptCachedLook()
   const user = await api.me()
-  set({ phase: 'ready', user, entries: {}, timers: [], catalog: EMPTY_CATALOG, goals: [], progress: {}, pomodoro: null, pomodoroSupported: true })
+  set({ phase: 'ready', user, entries: {}, timers: [], catalog: EMPTY_CATALOG, goals: [], progress: {}, progressAt: 0, pomodoro: null, pomodoroSupported: true })
   startBackground()
   await refreshAll()
 }
@@ -1197,7 +1226,7 @@ export async function logout(callServer = true) {
   // The auth screen shows the default look; the next account brings its own.
   pendingLook = { themeMode, accentPreset: 'copper_ember', customAccentHex: null, density: 'comfortable' }
   paintTheme()
-  set({ phase: 'auth', user: null, entries: {}, timers: [], catalog: EMPTY_CATALOG, goals: [], progress: {}, snack: null, pomodoro: null, pomodoroSupported: true })
+  set({ phase: 'auth', user: null, entries: {}, timers: [], catalog: EMPTY_CATALOG, goals: [], progress: {}, progressAt: 0, snack: null, pomodoro: null, pomodoroSupported: true })
 }
 
 // ---------------------------------------------------------------------------
@@ -1846,16 +1875,30 @@ export async function deleteCatalogItem(kind: CatalogKind, id: string) {
 // Goals & settings
 // ---------------------------------------------------------------------------
 
-export async function saveGoal(id: string | null, body: GoalInput) {
+/**
+ * Creates (`id: null`) or updates a goal. A create gets a `tmp-*` id and shows
+ * at once, also offline; the queued request adopts the server id later
+ * (`adoptServerId`). Updates apply the server's scope/filter rules optimistically.
+ */
+export async function saveGoal(id: string | null, body: GoalInput | Partial<GoalInput>) {
+  const tempId = id ? undefined : `tmp-${uid()}`
   const res = await mutate<Goal>({
     label: id ? 'Guardar objetivo' : 'Crear objetivo',
     method: id ? 'PATCH' : 'POST',
     path: id ? `/goals/${id}` : '/goals',
     body,
+    tempId,
     optimistic: () => {
-      if (id) set((s) => ({ goals: s.goals.map((g) => (g.id === id ? { ...g, ...body } : g)) }))
+      if (id) set((s) => ({ goals: s.goals.map((g) => (g.id === id ? patchedGoal(g, body) : g)) }))
+      else if (tempId) set((s) => ({ goals: upsertGoal(s.goals, optimisticGoal(tempId, body as GoalInput, new Date().toISOString())) }))
     },
-    commit: (g) => set((s) => ({ goals: [...s.goals.filter((x) => x.id !== g.id), g] })),
+    commit: (g) => {
+      if (!g || typeof g !== 'object' || typeof g.id !== 'string') return
+      set((s) => ({
+        goals: upsertGoal(s.goals, g, tempId),
+        ...(tempId ? { progress: remapProgressIds(s.progress, tempId, g.id) } : {}),
+      }))
+    },
   })
   await refreshProgress()
   return res
@@ -1866,7 +1909,7 @@ export async function deleteGoal(id: string) {
     label: 'Eliminar objetivo',
     method: 'DELETE',
     path: `/goals/${id}`,
-    optimistic: () => set((s) => ({ goals: s.goals.filter((g) => g.id !== id) })),
+    optimistic: () => set((s) => withoutGoal(s.goals, s.progress, id)),
   })
 }
 

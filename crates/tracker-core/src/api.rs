@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::models::{
-    EntryKind, GoalPeriod, GoalScope, PomodoroSession, Project, TimeEntry, TimerState, User,
+    EntryKind, GoalFilter, GoalPeriod, GoalScope, PomodoroSession, Project, TagMatch, TimeEntry,
+    TimerState, User,
 };
 
 // ----------------------------------------------------------------- auth ----
@@ -786,6 +787,10 @@ pub struct GoalInput {
     pub period: GoalPeriod,
     #[serde(default = "default_scope")]
     pub scope: GoalScope,
+    /// Combined scope (project + task + tags); when present it wins over
+    /// `scope`, which storage then derives (see `Goal::normalize_scope`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<GoalFilter>,
     #[serde(default)]
     pub start_date: Option<NaiveDate>,
     #[serde(default)]
@@ -802,6 +807,11 @@ pub struct GoalPatch {
     pub target_seconds: Option<i64>,
     pub period: Option<GoalPeriod>,
     pub scope: Option<GoalScope>,
+    /// Replaces the combined scope (`{}` = all time). Omitted with a
+    /// different `scope`: the filter is dropped; omitted with the same (or
+    /// no) `scope`: the stored filter is kept (older clients).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<GoalFilter>,
     #[serde(default, with = "crate::double_option")]
     pub start_date: Option<Option<NaiveDate>>,
     #[serde(default, with = "crate::double_option")]
@@ -953,6 +963,43 @@ pub struct WearGoalSummary {
     /// Exclusive end of the current period (local midnight, epoch ms).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until_ms: Option<i64>,
+    /// Combined scope (additive, only for goals `scope` cannot describe
+    /// alone: `scope` then holds the fallback). Older watches ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag_ids: Option<Vec<Uuid>>,
+    /// `"all"` when every tag must match; omitted for `any`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag_match: Option<TagMatch>,
+}
+
+impl WearGoalSummary {
+    /// Sets the additive combined-scope fields from a goal's `filter`.
+    pub fn with_filter(mut self, filter: Option<&GoalFilter>) -> Self {
+        if let Some(f) = filter {
+            self.project_id = f.project_id;
+            self.task_id = f.task_id;
+            self.tag_ids = (!f.tag_ids.is_empty()).then(|| f.tag_ids.clone());
+            self.tag_match = (f.tag_match == TagMatch::All).then_some(TagMatch::All);
+        }
+        self
+    }
+
+    /// Drops the combined-scope fields (byte budget); `scope` remains.
+    pub fn strip_filter(&mut self) -> bool {
+        let had = self.project_id.is_some()
+            || self.task_id.is_some()
+            || self.tag_ids.is_some()
+            || self.tag_match.is_some();
+        self.project_id = None;
+        self.task_id = None;
+        self.tag_ids = None;
+        self.tag_match = None;
+        had
+    }
 }
 
 fn wear_version() -> u8 {
@@ -1291,6 +1338,14 @@ pub struct WearActionRequest {
     /// `start` only: start a new timer with this tag (Quick Start).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag_id: Option<Uuid>,
+    /// `start` only: start a new timer on this task (its project is implied;
+    /// a `project_id` sent with it must match).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<Uuid>,
+    /// `start` only: tags of the new timer (merged with `tag_id`), e.g. a
+    /// goal's combined scope launched from the watch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag_ids: Option<Vec<Uuid>>,
     /// `assign` only: remove the entry's project (`true`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clear_project: Option<bool>,
@@ -1314,6 +1369,21 @@ pub struct WearActionRequest {
 }
 
 impl WearActionRequest {
+    /// `start`: the tags of the new timer (`tag_id` first, then `tag_ids`,
+    /// without duplicates); `None` when neither was sent.
+    pub fn start_tag_ids(&self) -> Option<Vec<Uuid>> {
+        if self.tag_id.is_none() && self.tag_ids.is_none() {
+            return None;
+        }
+        let mut out: Vec<Uuid> = Vec::new();
+        for t in self.tag_id.iter().chain(self.tag_ids.iter().flatten()) {
+            if !out.contains(t) {
+                out.push(*t);
+            }
+        }
+        Some(out)
+    }
+
     /// Validates field shapes (references are resolved by storage). `start`
     /// needs no reference at all: without one it starts a free, untagged
     /// timer.
@@ -1405,6 +1475,27 @@ impl WearActionRequest {
             return Err(CoreError::validation(
                 "project_id",
                 format!("not allowed for {action}"),
+            ));
+        }
+        if self.action != WearAction::Start {
+            for (field, set) in [
+                ("task_id", self.task_id.is_some()),
+                ("tag_ids", self.tag_ids.is_some()),
+            ] {
+                if set {
+                    return Err(CoreError::validation(
+                        field,
+                        format!("not allowed for {action}"),
+                    ));
+                }
+            }
+        }
+        if let Some(tags) = &self.tag_ids
+            && tags.len() > crate::models::MAX_TAGS_PER_ENTRY
+        {
+            return Err(CoreError::validation(
+                "tag_ids",
+                format!("at most {} tags", crate::models::MAX_TAGS_PER_ENTRY),
             ));
         }
         if self.action.is_edit() && self.client_action_id.is_none() {
@@ -1941,6 +2032,10 @@ mod tests {
             period: Some("day".into()),
             scope: Some(GoalScope::Project(id)),
             until_ms: Some(86_400_000),
+            project_id: None,
+            task_id: None,
+            tag_ids: None,
+            tag_match: None,
         };
         let v = serde_json::to_value(&goal).unwrap();
         assert_eq!(
@@ -1967,5 +2062,64 @@ mod tests {
         s.hilo = None;
         let v = serde_json::to_value(&s).unwrap();
         assert!(v.get("wear_caps").is_none() && v.get("hilo").is_none());
+    }
+
+    #[test]
+    fn wear_start_accepts_task_and_tags_and_goal_summary_is_additive() {
+        let (t, a, b) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        let req: WearActionRequest = serde_json::from_value(serde_json::json!({
+            "action": "start", "task_id": t, "tag_id": b, "tag_ids": [a, b]
+        }))
+        .unwrap();
+        req.validate().unwrap();
+        assert_eq!(req.start_tag_ids(), Some(vec![b, a]));
+        assert_eq!(WearActionRequest::default().start_tag_ids(), None);
+        for action in ["pause", "stop"] {
+            let bad: WearActionRequest = serde_json::from_value(serde_json::json!({
+                "action": action, "entry_id": t, "task_id": t
+            }))
+            .unwrap();
+            assert!(bad.validate().is_err(), "{action}");
+        }
+        let too_many: WearActionRequest = serde_json::from_value(serde_json::json!({
+            "action": "start",
+            "tag_ids": (0..=crate::models::MAX_TAGS_PER_ENTRY as u128)
+                .map(Uuid::from_u128)
+                .collect::<Vec<_>>()
+        }))
+        .unwrap();
+        assert!(too_many.validate().is_err());
+
+        let base = WearGoalSummary {
+            id: t,
+            name: "G".into(),
+            actual_ms: 0,
+            target_ms: 1,
+            pacing: crate::models::PacingStatus::Behind,
+            period: None,
+            scope: Some(GoalScope::Tag(a)),
+            until_ms: None,
+            project_id: None,
+            task_id: None,
+            tag_ids: None,
+            tag_match: None,
+        };
+        let plain = serde_json::to_value(base.clone().with_filter(None)).unwrap();
+        for key in ["project_id", "task_id", "tag_ids", "tag_match"] {
+            assert!(plain.get(key).is_none(), "{key}");
+        }
+        let f = GoalFilter {
+            tag_ids: vec![a, b],
+            tag_match: TagMatch::All,
+            ..Default::default()
+        };
+        let mut combined = base.with_filter(Some(&f));
+        let v = serde_json::to_value(&combined).unwrap();
+        assert_eq!(v["tag_ids"], serde_json::json!([a, b]));
+        assert_eq!(v["tag_match"], "all");
+        assert!(v.get("project_id").is_none());
+        assert!(combined.strip_filter());
+        assert!(!combined.strip_filter());
+        assert_eq!(combined.scope, Some(GoalScope::Tag(a)));
     }
 }

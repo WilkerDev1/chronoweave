@@ -5,14 +5,17 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { haptic } from '../lib/haptics'
 import { useLookup } from '../lib/lookup'
+import { describeScope, scopeIdentity } from '../lib/scope'
 import { startTimerGuarded } from '../lib/singleTimer'
-import { useApp } from '../lib/store'
+import { showSnack, useApp } from '../lib/store'
+import { todayKey } from '../lib/time'
+import { goalActiveTimer, openGoalInGoals, showTimerInDeck, startGoalTimer } from '../features/goals/goalActions'
 import type { TimeEntry } from '../lib/types'
 import { ActivityMark, markFor } from './ActivityMark'
 import { Icon } from './Icon'
 import './MenusPolish.css'
 
-export type PaletteGroup = 'Ir a' | 'Acciones' | 'Favoritos' | 'Recientes'
+export type PaletteGroup = 'Ir a' | 'Acciones' | 'Favoritos' | 'Metas' | 'Recientes'
 
 export interface PaletteCommand {
   id: string
@@ -29,7 +32,7 @@ export interface PaletteCommand {
   run: () => void | Promise<unknown>
 }
 
-const GROUP_ORDER: PaletteGroup[] = ['Acciones', 'Ir a', 'Favoritos', 'Recientes']
+const GROUP_ORDER: PaletteGroup[] = ['Acciones', 'Ir a', 'Favoritos', 'Metas', 'Recientes']
 const MAX_RECENTS = 6
 
 /** Lowercase, accent-insensitive. */
@@ -149,10 +152,47 @@ function PaletteBody({ commands, onClose }: { commands: PaletteCommand[]; onClos
         hint: running ? (running.state === 'running' ? 'En marcha' : 'En pausa') : a.project_id ? lk.projectName(a.project_id) : 'Iniciar',
         mark: { icon: a.icon || 'bolt', color: a.color },
         keywords: `${a.description} ${lk.projectName(a.project_id)}`,
-        run: () =>
-          running
-            ? undefined
-            : startTimerGuarded({ quick_activity_id: a.id, description: a.description || a.name, project_id: a.project_id, task_id: a.task_id, tag_ids: a.tag_ids }),
+        // Already running: go to that timer instead of silently doing nothing (or duplicating it).
+        run: () => {
+          if (running) {
+            showTimerInDeck(running.id)
+            showSnack(`«${a.name}» ya está ${running.state === 'running' ? 'en marcha' : 'en pausa'}.`)
+            return
+          }
+          return startTimerGuarded({ quick_activity_id: a.id, description: a.description || a.name, project_id: a.project_id, task_id: a.task_id, tag_ids: a.tag_ids }, (id) =>
+            showTimerInDeck(id),
+          )
+        },
+      })
+    }
+    // Active goals: jump to the goal, or start (or show) the timer that counts toward it.
+    const today = todayKey(app.settings.timezone)
+    const goals = app.goals.filter((g) => !g.archived && !g.deleted_at && !(g.end_date && g.end_date.slice(0, 10) < today))
+    for (const g of goals) {
+      const d = describeScope(g, lk)
+      const id = scopeIdentity(g, lk)
+      const p = app.progress[g.id]
+      const pct = p ? `${Math.round(Math.min(1, p.progress_ratio) * 100)} %` : ''
+      const mark = id.icon || id.color ? { icon: id.icon, color: id.color } : undefined
+      const active = goalActiveTimer(g, app.timers)
+      out.push({
+        id: `goal-${g.id}`,
+        group: 'Metas',
+        label: g.name,
+        hint: [d.short, pct].filter(Boolean).join(' · '),
+        mark,
+        icon: mark ? undefined : 'flag',
+        keywords: `meta objetivo ${d.label} ${d.parts.join(' ')}`,
+        run: () => openGoalInGoals(g),
+      })
+      out.push({
+        id: `goal-start-${g.id}`,
+        group: 'Metas',
+        label: active ? `Ver temporizador de «${g.name}»` : `Iniciar «${g.name}»`,
+        hint: active ? (active.state === 'running' ? 'En marcha' : 'En pausa') : d.short,
+        icon: active ? 'timer' : 'play_arrow',
+        keywords: `iniciar temporizador meta ${d.label} ${d.parts.join(' ')}`,
+        run: () => (active ? showTimerInDeck(active.id) : startGoalTimer(g, { navigate: true })),
       })
     }
     for (const e of recentActivities([...Object.values(app.entries), ...app.timers])) {
@@ -177,7 +217,7 @@ function PaletteBody({ commands, onClose }: { commands: PaletteCommand[]; onClos
       })
     }
     return out
-  }, [app.catalog.quick_activities, app.entries, app.timers, lk])
+  }, [app.catalog.quick_activities, app.entries, app.timers, app.goals, app.progress, app.settings.timezone, lk])
 
   const results = useMemo(() => {
     const q = fold(query)

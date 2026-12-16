@@ -10,6 +10,7 @@ const clean = (text: string) => text.normalize('NFD').replace(/[\u0300-\u036f]/g
 const index = guides.flatMap(guide => guide.sections.map((section, i) => ({
   href: url(guide.id, section.id), title: section.title, guide: guide.label,
   words: clean([i ? '' : guide.title + ' ' + guide.intro, section.title, section.text, section.steps?.join(' '),
+    section.gallery?.map(({ title, caption, alt }) => [title, caption, alt].join(' ')).join(' '),
     section.rows?.flat().join(' '), section.example, section.tip, section.note].join(' ')),
 })))
 
@@ -96,18 +97,26 @@ function Example({ code }: { code: string }) {
   }
   return (
     <div className="dc-example">
-      <button onClick={copy} aria-live="polite"><Icon name={status === 'Copiado' ? 'check' : 'content_copy'} size={17} />{status}</button>
+      <button onClick={copy} data-copied={status === 'Copiado'} aria-live="polite"><Icon name={status === 'Copiado' ? 'check' : 'content_copy'} size={17} />{status}</button>
       <pre><code ref={block}>{code}</code></pre>
     </div>
   )
 }
 
 function Content({ section }: { section: Section }) {
-  const { id, title, text, rows, steps, example, tip, note, link } = section
+  const { id, title, text, gallery, rows, steps, example, tip, note, link } = section
   return (
     <section>
       <h2 id={id} tabIndex={-1}>{title}</h2>
       {text && <p>{text}</p>}
+      {gallery && <div className="dc-gallery">
+        {gallery.map(({ file, alt, title, caption }) => (
+          <figure key={file}>
+            <img src={`./docs/wear/${file}`} alt={alt} loading="lazy" />
+            <figcaption><strong>{title}</strong>{caption}</figcaption>
+          </figure>
+        ))}
+      </div>}
       {steps && <ol>{steps.map(step => <li key={step}>{step}</li>)}</ol>}
       {example && <Example code={example} />}
       {rows && <table aria-label={title}><tbody>

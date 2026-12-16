@@ -18,7 +18,7 @@ import { fmtClock } from '../../lib/time'
 import { swatchVar } from '../../lib/colors'
 import { Icon } from '../../components/Icon'
 import { ActivityMark, markFor } from '../../components/ActivityMark'
-import { ExpressComposer, useExpressDraft } from './ExpressComposer'
+import { clearExpressDraft, ExpressComposer, getExpressDraft, useExpressDraft } from './ExpressComposer'
 import { openActiveTimer, selectTimer, useLastSelectedTimer } from './ActiveTimerSheet'
 
 /** Taps closer than this on ▶ count as one (the store also dedupes in-flight starts). */
@@ -80,11 +80,20 @@ export function ExpressBar({ onShowAll }: { onShowAll: () => void }) {
     lastTap.current = t
     setArmed(false)
     haptic.confirm()
-    const id = await startTimer({ description: '', exclusive: false })
+    // Idle: ▶ starts what the bar shows — the draft typed in the composer (text, project,
+    // task, tags) — instead of a blank timer that would leave it behind. Read at the tap.
+    const idle = getState().timers.length === 0
+    const d = idle ? getExpressDraft() : null
+    const description = d?.description.trim() ?? ''
+    const fields = d ? { description, project_id: d.project_id, task_id: d.project_id ? d.task_id : null, tag_ids: d.tag_ids } : { description: '' }
+    const id = await startTimer({ ...fields, exclusive: false })
     if (!id) return
+    if (d && (description || d.project_id || d.tag_ids.length)) clearExpressDraft()
     const start = getState().timers.find((x) => x.id === id)?.start_time ?? null
     selectTimer(id)
-    showSnack('Temporizador iniciado · Sin descripción', { actionLabel: 'Editar', action: () => openActiveTimer(id, start) })
+    const project = d?.project_id ? lk.projectName(d.project_id) : ''
+    const label = description || project || 'Sin descripción'
+    showSnack(`Temporizador iniciado · ${label}`, { actionLabel: 'Editar', action: () => openActiveTimer(id, start) })
   }
 
   const running = current?.state === 'running'
@@ -183,11 +192,18 @@ export function ExpressBar({ onShowAll }: { onShowAll: () => void }) {
         <>
           <button type="button" className="cw-express__field" aria-haspopup="dialog" onClick={() => setComposerOpen(true)}>
             <Icon name="edit" size={20} />
-            <span className="cw-express__placeholder" data-draft={draft.description ? 'true' : undefined}>
-              {draft.description || '¿En qué trabajas…?'}
+            <span className="cw-express__placeholder" data-draft={draft.description || draft.project_id || draft.tag_ids.length ? 'true' : undefined}>
+              {draft.description || (draft.project_id ? lk.projectName(draft.project_id) : draft.tag_ids.length ? draft.tag_ids.map((id) => `#${lk.tagName(id)}`).join(' ') : '¿En qué trabajas…?')}
             </span>
           </button>
-          <button type="button" className="cw-express__go" aria-label="Iniciar temporizador" title="Iniciar temporizador" disabled={starting} onClick={() => void quickStart()}>
+          <button
+            type="button"
+            className="cw-express__go"
+            aria-label={draft.description ? `Iniciar «${draft.description}»` : 'Iniciar temporizador'}
+            title="Iniciar temporizador"
+            disabled={starting}
+            onClick={() => void quickStart()}
+          >
             <Icon name="play_arrow" filled size={26} />
           </button>
         </>

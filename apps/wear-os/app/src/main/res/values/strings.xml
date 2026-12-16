@@ -2,7 +2,7 @@
 <!--
   Spanish is the default locale. Every label must fit a 192dp round display (Galaxy Watch 6 Classic small): badges and
   buttons stay at one short word or two; long text only in scrolling lists. Terms match the web app
-  (Objetivos, Favoritos, Cumplido · Adelantado · En ritmo · Atrasado). Untranslatable formats carry translatable="false".
+  (Metas, Favoritos, Cumplido · Adelantado · En ritmo · Atrasado). Untranslatable formats carry translatable="false".
 -->
 <resources>
     <string name="app_name" translatable="false">ChronoWeave</string>
@@ -52,8 +52,8 @@
     <string name="a11y_open_detail">Ver detalles</string>
 
     <!-- Goals -->
-    <string name="goals">Objetivos</string>
-    <string name="goals_empty">Sin objetivos</string>
+    <string name="goals">Metas</string>
+    <string name="goals_empty">Sin metas sincronizadas</string>
     <!-- Period badges (one short word) -->
     <string name="goal_today">Hoy</string>
     <string name="goal_week">Semana</string>
@@ -103,7 +103,7 @@
     <string name="comp_running_desc">%1$s en marcha</string>
     <string name="comp_paused_desc">%1$s en pausa</string>
     <string name="comp_idle_desc">Ninguna actividad en marcha</string>
-    <string name="comp_goal_desc">Objetivo diario: %1$d %%</string>
+    <string name="comp_goal_desc">Meta diaria: %1$d %%</string>
     <string name="notification_channel">Cronómetros activos</string>
 
     <!-- Express start (deck) -->
@@ -160,9 +160,99 @@
     <string name="a11y_start_target">Iniciar %1$s</string>
     <!-- Wave 4 · «Empecé hace…» y «Marca este momento» -->
     <string name="start_grace_hint">Desde %1$s · Gira para ajustar</string>
+    <string name="a11y_add_minutes">Sumar %1$d min</string>
+    <string name="a11y_subtract_minutes">Restar %1$d min</string>
     <string name="action_bookmark">Marca este momento</string>
     <string name="bookmark_banner">Marca a las %1$s · +%2$dm</string>
     <string name="bookmark_failed">No se pudo guardar la marca</string>
     <string name="bookmark_unsupported">Marcas no compatibles: actualiza el servidor o el teléfono</string>
     <string name="bookmark_rejected">Marca rechazada: el reloj no estaba en marcha</string>
+    <!-- Deck dial -->
+    <string name="deck_more">Más</string>
+    <string name="deck_next">Siguiente</string>
+    <string name="deck_previous">Anterior</string>
+    <string name="deck_today">Hoy %1$s</string>
+    <string name="deck_today_goal">Hoy %1$s · %2$d %%</string>
+    <string name="started_ago">Empecé hace…</string>
+    <string name="pomo_reset">Reiniciar</string>
+    <string name="pomo_reset_confirm">¿Reiniciar?</string>
+    <!-- El hilo del día -->
+    <string name="thread_title">El hilo del día</string>
+    <string name="thread_now">Ahora</string>
+    <string name="thread_empty">Hoy sin registros</string>
+    <string name="thread_partial">Historial parcial</string>
+    <string name="thread_no_data">Sin datos</string>
+    <string name="thread_gap">Sin registro</string>
+    <string name="thread_synced_at">Última sincronización %1$s</string>
+    <string name="thread_mark">Marca</string>
+    <string name="thread_mark_pending">Marca sin enviar</string>
+    <string name="thread_mode_events">Por eventos</string>
+    <string name="thread_mode_minutes">Minuto a minuto</string>
+    <!-- Detail: edit and classify -->
+    <string name="detail_worked_time">Tiempo trabajado</string>
+    <string name="classify_project">Proyecto</string>
+    <string name="classify_tags">Etiquetas</string>
+    <string name="classify_title">Título</string>
+    <string name="classify_note">Añadir nota</string>
+    <string name="classify_none">Sin proyecto</string>
+    <string name="classify_no_tags">Sin etiquetas</string>
+    <string name="classify_unknown">Sin confirmar</string>
+    <string name="classify_draft">Borrador sin guardar</string>
+    <string name="classify_open">Clasificar</string>
+    <string name="action_assign">Asignar</string>
+    <string name="action_remove">Quitar</string>
+    <string name="action_see_clock">Ver reloj</string>
+    <string name="assign_project_done">Proyecto: %1$s</string>
+    <string name="assign_project_removed">Sin proyecto</string>
+    <string name="assign_tag_added">Etiqueta añadida: %1$s</string>
+    <string name="assign_tag_removed">Etiqueta retirada: %1$s</string>
+    <string name="assign_change" translatable="false">%1$s → %2$s</string>
+    <string name="assign_tag_on">Ya la tiene</string>
+    <string name="edit_unsupported">Actualiza el servidor o el teléfono para editar</string>
+    <string name="edit_conflict">La entrada cambió en otro sitio. Revísala</string>
+    <string name="edit_task_conflict">Su tarea es de otro proyecto: no se puede mover</string>
+    <string name="edit_rejected">Cambio rechazado. El texto queda como borrador</string>
+    <string name="edit_rejected_plain">No se pudo aplicar el cambio</string>
+    <!-- Dictation and review -->
+    <string name="text_dictate">Dictar</string>
+    <string name="text_type">Escribir</string>
+    <string name="text_save">Guardar</string>
+    <string name="text_discard">Descartar</string>
+    <string name="text_for">En «%1$s»</string>
+    <string name="text_count" translatable="false">%1$d/%2$d</string>
+    <string name="text_too_long">Sobran %1$d caracteres</string>
+    <string name="text_title_hint">Reemplaza la descripción</string>
+    <string name="text_note_hint">Añade una línea a la Bitácora</string>
+    <string name="text_dictation_failed">No se pudo dictar. Usa el teclado</string>
+    <string name="text_keyboard_failed">No hay teclado disponible</string>
+    <string name="text_rejected">Rechazado: corrígelo y guarda de nuevo</string>
+    <string name="text_saved_title">Título guardado</string>
+    <string name="text_saved_note">Nota guardada</string>
+    <string name="text_kept">Queda como borrador</string>
+    <string name="drafts">Borradores</string>
+    <!-- Goals dial -->
+    <string name="goal_remaining">Faltan %1$s</string>
+    <string name="goal_excess">+%1$s de más</string>
+    <string name="goal_pending">Pendiente</string>
+    <string name="goal_expired">Período cerrado</string>
+    <string name="goal_combine">Combinar</string>
+    <string name="goal_uncombine">Separar</string>
+    <string name="goal_combine_pick">Elige la segunda meta</string>
+    <string name="goal_view_only">Solo consulta</string>
+    <string name="goal_toggle">cambiar lectura</string>
+    <!-- Tile -->
+    <string name="tile_stale_running">Ya hay una actividad en marcha</string>
+    <string name="tile_favorite_a11y">Iniciar favorito %1$s</string>
+    <plurals name="mark_count">
+        <item quantity="one">%d marca</item>
+        <item quantity="other">%d marcas</item>
+    </plurals>
+    <plurals name="goal_count">
+        <item quantity="one">%d meta</item>
+        <item quantity="other">%d metas</item>
+    </plurals>
+    <plurals name="draft_count">
+        <item quantity="one">%d borrador</item>
+        <item quantity="other">%d borradores</item>
+    </plurals>
 </resources>

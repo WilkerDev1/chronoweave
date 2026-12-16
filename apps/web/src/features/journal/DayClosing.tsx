@@ -1,4 +1,4 @@
-import { useId } from 'react'
+import { useId, type ReactNode } from 'react'
 import { fmtDuration, fmtTime } from '../../lib/time'
 import type { DurationFormat, TimeEntry, TimeFormat } from '../../lib/types'
 import { Icon } from '../../components/Icon'
@@ -15,6 +15,8 @@ export interface DayClosingProps {
   durationFormat: DurationFormat
   /** Opens the entry editor on its existing note (drafts are kept by the editor). */
   onAddNote: (e: TimeEntry) => void
+  /** Optional block after the note row (e.g. goals that moved forward today). */
+  children?: ReactNode
 }
 
 /**
@@ -22,7 +24,7 @@ export interface DayClosingProps {
  * time and offers to add a note to the latest stretch. Nothing opens or saves on its
  * own; there are no scores, prompts or celebrations.
  */
-export function DayClosing({ slices, entries, tz, now, filtering, timeFormat, durationFormat, onAddNote }: DayClosingProps) {
+export function DayClosing({ slices, entries, tz, now, filtering, timeFormat, durationFormat, onAddNote, children }: DayClosingProps) {
   const id = useId()
   const target = closingTarget(slices)
   const entry = target ? entries.get(target.entryId) : undefined
@@ -63,6 +65,7 @@ export function DayClosing({ slices, entries, tz, now, filtering, timeFormat, du
           <Icon name="edit_note" size={20} /> Añadir nota
         </button>
       </div>
+      {children}
     </section>
   )
 }

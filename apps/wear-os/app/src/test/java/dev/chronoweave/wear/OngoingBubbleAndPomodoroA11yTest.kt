@@ -152,7 +152,7 @@ class OngoingBubbleAndPomodoroA11yTest {
         val afterBlock4 = focus(null, cycle = 1).copy(phase = PomodoroPhase.IDLE, remainingMs = 0L) // wrapped to 1
         assertEquals(20, PomodoroEngine.nextBreakMinutes(afterBlock4, preset))
         assertEquals(5, PomodoroEngine.nextBreakMinutes(null, preset))
-        assertTrue(PomodoroA11y.SAGE_TRANSITION_MS in 600..2_000)
+        assertEquals("copper → sage in 200 ms (spec §2.1)", 200, PomodoroA11y.SAGE_TRANSITION_MS)
     }
 
     @Test
@@ -160,8 +160,10 @@ class OngoingBubbleAndPomodoroA11yTest {
         val mainSrc = File("src/main/java/dev/chronoweave/wear/ui/MainActivity.kt").readText()
         assertTrue("uses HorizontalPagerScaffold", mainSrc.contains("HorizontalPagerScaffold("))
         assertTrue("uses Wear HorizontalPager", mainSrc.contains("HorizontalPager("))
-        assertTrue("2-page home pager (Deck + Pomodoro)", mainSrc.contains("rememberPagerState(initialPage = 0) { 2 }"))
+        assertTrue("3-page home pager (Deck + Pomodoro + Hilo)", mainSrc.contains("rememberPagerState(initialPage = 0) { 3 }"))
         assertTrue("passes active-page guard to Pomodoro", mainSrc.contains("isActivePage = pagerState.currentPage == 1"))
+        assertTrue("the day's thread only takes the bezel once settled", mainSrc.contains("isActivePage = pagerState.settledPage == 2 && pagerState.currentPage == 2"))
+        for (page in listOf("0 -> {", "1 -> PomodoroScreen(", "else -> DayThreadScreen(")) assertTrue("explicit page $page", mainSrc.contains(page))
         val pomoSrc = File("src/main/java/dev/chronoweave/wear/ui/pomodoro/PomodoroScreen.kt").readText()
         assertTrue("Pomodoro bezel gated on active page", pomoSrc.contains(".bezelSteps(enabled = ready && isActivePage"))
     }

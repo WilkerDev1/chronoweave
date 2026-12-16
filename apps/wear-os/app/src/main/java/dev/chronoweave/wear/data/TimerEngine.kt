@@ -13,12 +13,20 @@ sealed interface TimerIntent {
     data class StartProject(val project: WearProject, val focusTargetMs: Long? = null) : TimerIntent
     /** "Por etiqueta": a new entry tagged [tag], titled `#name`. */
     data class StartTag(val tag: WearTag, val focusTargetMs: Long? = null) : TimerIntent
+    /** A start linked to a project AND tagged (two linked goals): one clock that counts for both. */
+    data class StartScoped(val project: WearProject, val tag: WearTag, val focusTargetMs: Long? = null) : TimerIntent
     data class Pause(val timerId: String) : TimerIntent
     data class Resume(val timerId: String) : TimerIntent
     data class Stop(val timerId: String) : TimerIntent
     data class Adjust(val timerId: String, val deltaMs: Long) : TimerIntent
     /** «Marca este momento»: queue a BOOKMARK for a RUNNING timer without touching its clock. */
     data class Bookmark(val timerId: String) : TimerIntent
+    /** Moves the entry to [project], or leaves it without one when null. Never touches its clock. */
+    data class AssignProject(val timerId: String, val project: WearProject?) : TimerIntent
+    /** Adds or removes ONE tag; the remaining ones stay. */
+    data class AssignTag(val timerId: String, val tagId: String, val add: Boolean) : TimerIntent
+    /** Saves a reviewed title or note on its original entry, even if that clock has left the watch meanwhile. */
+    data class SaveText(val draft: WearDraft) : TimerIntent
 }
 
 /** What a persisted bookmark captured: the tap instant and the timer's elapsed at that instant (for the banner). */
@@ -47,6 +55,9 @@ object TimerEngine {
 
     fun localTimerId(clientActionId: String) = "local-$clientActionId"
 
+    /** The START's client id while [timer] has no server id yet; null once the server knows the entry. */
+    fun localRef(timer: WearTimer): String? = timer.clientRef?.takeIf { timer.id == localTimerId(it) }
+
     fun apply(
         timers: List<WearTimer>,
         selectedTimerId: String?,
@@ -67,11 +78,18 @@ object TimerEngine {
             timers, selectedTimerId, nowEpochMs, clientActionId, intent.tag.timerTitle, intent.tag.colorHex, intent.tag.icon,
             focusTargetMs = intent.focusTargetMs, tagId = intent.tag.id,
         )
+        is TimerIntent.StartScoped -> startTarget(
+            timers, selectedTimerId, nowEpochMs, clientActionId, intent.project.name, intent.project.colorHex, intent.project.icon,
+            focusTargetMs = intent.focusTargetMs, projectId = intent.project.id, tagId = intent.tag.id,
+        )
         is TimerIntent.Pause -> pause(timers, selectedTimerId, intent.timerId, nowEpochMs, clientActionId)
         is TimerIntent.Resume -> resume(timers, selectedTimerId, intent.timerId, nowEpochMs, clientActionId)
         is TimerIntent.Stop -> stop(timers, selectedTimerId, intent.timerId, nowEpochMs, clientActionId)
         is TimerIntent.Adjust -> adjust(timers, selectedTimerId, intent.timerId, intent.deltaMs, nowEpochMs, clientActionId)
         is TimerIntent.Bookmark -> bookmark(timers, selectedTimerId, intent.timerId, nowEpochMs, clientActionId)
+        is TimerIntent.AssignProject -> assignProject(timers, selectedTimerId, intent, nowEpochMs, clientActionId)
+        is TimerIntent.AssignTag -> assignTag(timers, selectedTimerId, intent, nowEpochMs, clientActionId)
+        is TimerIntent.SaveText -> saveText(timers, selectedTimerId, intent.draft, nowEpochMs, clientActionId)
     }
 
     private fun start(
@@ -102,6 +120,7 @@ object TimerEngine {
             startedAtEpochMs = now,
             clientRef = actionId,
             icon = intent.activity.icon,
+            spanStartEpochMs = now,
         )
         val action = PendingWearAction(
             clientActionId = actionId,
@@ -147,6 +166,9 @@ object TimerEngine {
             startedAtEpochMs = now,
             clientRef = actionId,
             icon = icon,
+            projectId = projectId,
+            tagIds = listOfNotNull(tagId),
+            spanStartEpochMs = now,
         )
         val action = PendingWearAction(
             clientActionId = actionId,
@@ -166,7 +188,7 @@ object TimerEngine {
     private fun pause(timers: List<WearTimer>, selected: String?, id: String, now: Long, actionId: String): TimerMutation {
         val target = timers.firstOrNull { it.id == id } ?: return TimerMutation(timers, selected, null)
         if (!target.isRunning) return TimerMutation(timers, selected, null)
-        val paused = target.copy(state = TimerState.PAUSED, accumulatedMs = target.currentElapsedMs(now), runningSinceEpochMs = now)
+        val paused = target.copy(state = TimerState.PAUSED, accumulatedMs = target.currentElapsedMs(now), runningSinceEpochMs = now, spanStartEpochMs = null)
         return TimerMutation(
             timers.replace(paused), selected,
             PendingWearAction(actionId, WearActionType.PAUSE, timerId = id, clientTsMs = now),
@@ -177,7 +199,7 @@ object TimerEngine {
         val target = timers.firstOrNull { it.id == id } ?: return TimerMutation(timers, selected, null)
         if (target.isRunning) return TimerMutation(timers, selected, null)
         // Rebase: the paused span is excluded because accumulatedMs is frozen and the anchor moves to now.
-        val running = target.copy(state = TimerState.RUNNING, runningSinceEpochMs = now)
+        val running = target.copy(state = TimerState.RUNNING, runningSinceEpochMs = now, spanStartEpochMs = now)
         return TimerMutation(
             timers.replace(running), selected ?: id,
             PendingWearAction(actionId, WearActionType.RESUME, timerId = id, clientTsMs = now),
@@ -233,6 +255,76 @@ object TimerEngine {
             PendingWearAction(actionId, WearActionType.BOOKMARK, timerId = id, clientTsMs = now),
             bookmark = BookmarkMark(id, now, target.currentElapsedMs(now)),
         )
+    }
+
+    /** Edits of an entry that is still local address it by its START's client id; server entries carry their revision. */
+    private fun editAction(timer: WearTimer, type: WearActionType, now: Long, actionId: String): PendingWearAction {
+        val ref = localRef(timer)
+        return PendingWearAction(
+            actionId, type, timerId = timer.id, clientTsMs = now, entryRef = ref,
+            ifRevision = if (ref == null) timer.revision else null,
+        )
+    }
+
+    private fun assignProject(
+        timers: List<WearTimer>,
+        selected: String?,
+        intent: TimerIntent.AssignProject,
+        now: Long,
+        actionId: String,
+    ): TimerMutation {
+        val target = timers.firstOrNull { it.id == intent.timerId } ?: return TimerMutation(timers, selected, null)
+        val project = intent.project
+        if (target.isScopeKnown && target.projectId == project?.id) return TimerMutation(timers, selected, null)
+        val changed = target.copy(
+            projectId = project?.id,
+            colorHex = project?.colorHex ?: FREE_TIMER_COLOR_HEX,
+            tagIds = target.tagIds,
+        )
+        return TimerMutation(
+            timers.replace(changed), selected,
+            editAction(target, WearActionType.ASSIGN, now, actionId).copy(
+                projectId = project?.id,
+                clearProject = project == null,
+                colorHex = project?.colorHex,
+            ),
+        )
+    }
+
+    private fun assignTag(
+        timers: List<WearTimer>,
+        selected: String?,
+        intent: TimerIntent.AssignTag,
+        now: Long,
+        actionId: String,
+    ): TimerMutation {
+        val target = timers.firstOrNull { it.id == intent.timerId } ?: return TimerMutation(timers, selected, null)
+        val known = target.tagIds
+        if (known != null && (intent.tagId in known) == intent.add) return TimerMutation(timers, selected, null)
+        val changed = target.copy(tagIds = known?.let { if (intent.add) it + intent.tagId else it - intent.tagId })
+        return TimerMutation(
+            timers.replace(changed), selected,
+            editAction(target, WearActionType.ASSIGN, now, actionId).copy(
+                addTagId = intent.tagId.takeIf { intent.add },
+                removeTagId = intent.tagId.takeIf { !intent.add },
+            ),
+        )
+    }
+
+    private fun saveText(timers: List<WearTimer>, selected: String?, draft: WearDraft, now: Long, actionId: String): TimerMutation {
+        val text = EntryText.clean(draft.text)
+        if (!EntryText.isValid(draft.kind, text)) return TimerMutation(timers, selected, null)
+        val type = if (draft.kind == DraftKind.TITLE) WearActionType.TITLE else WearActionType.NOTE
+        val target = timers.firstOrNull { it.id == draft.timerId }
+            ?: draft.entryRef?.let { ref -> timers.firstOrNull { it.clientRef == ref } }
+        if (type == WearActionType.TITLE && target?.title == text) return TimerMutation(timers, selected, null)
+        val base = if (target != null) {
+            editAction(target, type, now, actionId)
+        } else {
+            PendingWearAction(actionId, type, timerId = draft.timerId, clientTsMs = now, entryRef = draft.entryRef, ifRevision = draft.ifRevision)
+        }
+        val next = if (type == WearActionType.TITLE && target != null) timers.replace(target.copy(title = text)) else timers
+        return TimerMutation(next, selected, base.copy(text = text))
     }
 
     /** Re-inserts a stopped timer at its original position (Undo). Elapsed keeps counting if it was running. */

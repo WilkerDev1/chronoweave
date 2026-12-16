@@ -18,6 +18,7 @@ pub mod haptics;
 pub mod local_engine;
 pub mod mobile;
 pub mod notify;
+pub mod oauth_loopback;
 pub mod secure_fs;
 pub mod sync_worker;
 pub mod timer_notif;
@@ -331,6 +332,8 @@ pub fn run() {
             timer_notif::sync_timer_notification,
             timer_notif::drain_timer_notification_actions,
             timer_notif::request_notification_permission,
+            // desktop OAuth loopback receiver
+            oauth_loopback::start_oauth_loopback,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ChronoWeave");

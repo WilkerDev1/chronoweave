@@ -3,7 +3,8 @@ import { useLookup, type Lookup } from '../../lib/lookup'
 import { haptic } from '../../lib/haptics'
 import { storage } from '../../lib/storage'
 import { startTimerGuarded } from '../../lib/singleTimer'
-import { entriesBetween, loadEntries, useApp, useNow } from '../../lib/store'
+import { entriesBetween, findEntry, loadEntries, useApp, useNow } from '../../lib/store'
+import { useNavIntent } from '../../lib/navigation'
 import { elapsedMs, entryEnd, isActive, segmentIntervals, unionMs } from '../../lib/timer'
 import {
   addDays,
@@ -34,6 +35,9 @@ import { useCompact, useMedia } from '../deck/useMedia'
 import { WeekGrid } from './WeekGrid'
 import { CalendarGoalsAside } from './CalendarGoalsAside'
 import { DESKTOP_QUERY, GOALS_QUERY, goalsFit, isoWeek, relativeDay, relativeWeek } from './desktop'
+import '../../styles/wave5-front-b.css'
+
+const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/
 
 /** How the range is drawn. «Plan y real» is an independent option of the grid. */
 type ViewMode = 'grid' | 'list' | 'timesheet'
@@ -151,6 +155,19 @@ export function Calendar() {
     setAnchorState(k)
     haptic.light()
   }
+  // «Ver en Agenda» from Reportes, Metas or Bitácora: jump to the day (its week stays
+  // around it) and open the record when one is named, loading its day first if needed.
+  useNavIntent('calendar', (intent) => {
+    const key = intent.dateKey && DATE_KEY_RE.test(intent.dateKey) ? intent.dateKey : null
+    if (key) setAnchorState(key)
+    const id = intent.editEntryId
+    if (!id) return
+    if (findEntry(id) || !key) {
+      openEditor({ entryId: id })
+      return
+    }
+    void loadEntries(startOfDay(key, tz), endOfDay(key, tz)).finally(() => openEditor({ entryId: id }))
+  })
   const setView = (v: ViewMode) => {
     if (v === view) return
     setViewState({ view: v, split: splitWide })

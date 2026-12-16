@@ -8,7 +8,7 @@ use sqlx::sqlite::{SqliteArguments, SqliteConnection, SqliteRow};
 use sqlx::{Arguments, Row};
 use tracker_core::attachments::AttachmentMeta;
 use tracker_core::models::{
-    Client, Goal, GoalScope, Project, QuickActivity, Tag, Task, TimeEntry, normalize_synced_icon,
+    Client, Goal, Project, QuickActivity, Tag, Task, TimeEntry, normalize_synced_icon,
 };
 use tracker_core::sync::{SyncEntity, SyncEntityType};
 use uuid::Uuid;
@@ -188,22 +188,29 @@ impl Record for Goal {
             ("archived", bool_val(self.archived)),
         ]
     }
+    /// Every id the scope references: a combined filter's project, task and
+    /// tags are all checked (ownership, and the task within the project).
     fn refs(&self) -> Refs {
-        match self.scope {
-            GoalScope::All => Refs::default(),
-            GoalScope::Project(id) => Refs {
-                project: Some(id),
-                ..Default::default()
-            },
-            GoalScope::Task(id) => Refs {
-                task: Some(id),
-                ..Default::default()
-            },
-            GoalScope::Tag(id) => Refs {
-                tags: vec![id],
-                ..Default::default()
-            },
+        let f = self.effective_filter();
+        Refs {
+            project: f.project_id,
+            task: f.task_id,
+            tags: f.tag_ids,
+            ..Default::default()
         }
+    }
+    /// Older sync clients know nothing of `filter` and push it back absent:
+    /// with an unchanged `scope` (the fallback they parsed) the stored
+    /// combined filter is kept.
+    fn check_incoming(&mut self, current: Option<&Self>) -> StorageResult<()> {
+        if let Some(cur) = current
+            && self.filter.is_none()
+            && cur.filter.is_some()
+            && self.scope == cur.scope
+        {
+            self.filter = cur.filter.clone();
+        }
+        Ok(())
     }
 }
 

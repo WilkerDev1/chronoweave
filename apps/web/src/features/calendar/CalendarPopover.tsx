@@ -7,7 +7,7 @@ import { createEntry, findEntry, getState, saveCatalogItem, updateEntry, useApp,
 import { elapsedMs } from '../../lib/timer'
 import { addDays, fmtClock, fromLocalInput, toLocalInput } from '../../lib/time'
 import type { EntryKind, Project, Tag, TimeEntry } from '../../lib/types'
-import { openEditor } from '../../components/EntryEditor'
+import { openEditor, type EditorDraft } from '../../components/EntryEditor'
 import { validateRange } from '../../components/dials/dialMath'
 import { Icon } from '../../components/Icon'
 import '../../components/MenusPolish.css'
@@ -237,19 +237,20 @@ export function CalendarPopover({ target, anchor, onClose }: Props) {
       openEditor({ entryId: target.id })
       return
     }
-    // A draft without tags travels as is; tags need a saved entry first, opened by its ID.
-    if (!assign.tag_ids.length && !assign.task_id) {
-      const valid = !intervalError
-      onClose('editor')
-      openEditor({
-        draft: { start: valid ? sMs : target.start, end: valid ? eMs : target.end, kind, project_id: assign.project_id, description: description.trim() },
-      })
-      return
+    // An unsaved draft always travels as a draft (task and tags included): nothing is
+    // written until the full editor saves it, so cancelling there leaves no orphan entry.
+    const valid = !intervalError
+    const draft: EditorDraft & { task_id?: string | null; tag_ids?: string[] } = {
+      start: valid ? sMs : target.start,
+      end: valid ? eMs : target.end,
+      kind,
+      project_id: assign.project_id,
+      task_id: assign.task_id,
+      tag_ids: [...assign.tag_ids],
+      description: description.trim(),
     }
-    const created = await save()
-    if (!created) return
     onClose('editor')
-    if (created !== true) openEditor({ entryId: created.id })
+    openEditor({ draft })
   }
 
   // ---------------------------------------------------------------- keys

@@ -1,11 +1,14 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
 import './styles/personalization.css'
+import './styles/wave5-front-a.css'
 import { api, auth, isTauri, serverHost } from './lib/api'
 import { isWearBridgeAvailable, listConnectedWatches, pushWearPairConfig } from './lib/wearBridge'
 import { getWatchStatus, refreshWatch, useWatchStatus } from './lib/watch'
 import { useLookup } from './lib/lookup'
 import { flushBeforeSignOut, flushOutbox, getState, type AppState, getThemeMode, logout, pauseTimer, pendingChanges, refreshAll, refreshMe, resumeTimer, setThemeMode, showSnack, takeGoogleReturn, useApp, useNow } from './lib/store'
 import { storage } from './lib/storage'
+import { clearNavIntents } from './lib/navigation'
+import { onSignOut as onStoreSignOut } from './lib/store'
 import { applyAppearance, loadCachedAppearance, saveCachedAppearance } from './lib/theme'
 import { elapsedMs } from './lib/timer'
 import { haptic } from './lib/haptics'
@@ -495,6 +498,9 @@ function useFabYield(main: RefObject<HTMLElement>, route: Route) {
 }
 
 const DocsPage = lazy(() => import('./features/docs/DocsPage'))
+
+// A pending «ver en…» / «iniciar meta» intent never survives into another account.
+onStoreSignOut(clearNavIntents)
 
 function readDocsRoute() {
   return /^#\/(docs|documentacion)(?:\/|$)/.test(location.hash) ? location.hash : ''

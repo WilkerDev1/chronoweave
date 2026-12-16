@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, type RefCallback } from 'react'
 import { Icon } from '../../components/Icon'
 import { useMotion } from './motion'
 
@@ -23,9 +23,7 @@ function turn(node: SVGPathElement, t: number) {
   node.setAttribute('d', rim(t))
 }
 
-const Bezel = memo(function Bezel({ running }: { running: boolean }) {
-  const path = useRef<SVGPathElement>(null)
-  useMotion(path, turn, running)
+const Bezel = memo(function Bezel({ path }: { path: RefCallback<SVGPathElement> }) {
   return (
     <svg className="lp-bezel" viewBox="0 0 600 600" aria-hidden="true">
       <path fill="var(--case)" ref={path} d={initialRim} />
@@ -53,6 +51,7 @@ export function PomodoroDemo() {
   const dialog = useRef<HTMLDialogElement>(null)
   const enlarge = useRef<HTMLButtonElement>(null)
   const running = deadline !== null
+  const path = useMotion(turn, running ? 'running' : remaining === duration ? 'idle' : 'paused')
   const progress = remaining / duration
   const mode = rest ? 'Descanso' : 'Enfoque'
 
@@ -75,7 +74,7 @@ export function PomodoroDemo() {
     }
   }, [deadline])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (expanded) dialog.current?.showModal()
   }, [expanded])
 
@@ -97,7 +96,7 @@ export function PomodoroDemo() {
 
   const dial = (
     <div className="lp-dial" data-sage={rest}>
-      <Bezel running={running} />
+      <Bezel path={path} />
       <svg className="lp-arc" viewBox="0 0 600 600" aria-hidden="true" fill="none" strokeWidth="13" strokeLinecap="round">
         <g transform="rotate(120 300 300)">
           <circle cx="300" cy="300" r="207" pathLength="360" stroke="var(--cw-surface-container-highest)" strokeDasharray="300 360" />

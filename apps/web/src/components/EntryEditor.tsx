@@ -8,7 +8,7 @@ import { startTimerGuarded } from '../lib/singleTimer'
 import { createEntry, deleteEntry, findEntry, showSnack, splitEntry, updateEntry, useApp, useNow } from '../lib/store'
 import { elapsedMs, segmentIntervals, splitAtError } from '../lib/timer'
 import { fmtClock, fmtDuration, fmtTime, fromLocalInput, toLocalInput } from '../lib/time'
-import type { DurationFormat, EntryKind, TimeEntry, TimeFormat } from '../lib/types'
+import type { DurationFormat, EntryKind, TimeEntry, TimeFormat, Uuid } from '../lib/types'
 import { AttachmentStrip } from '../features/journal/Attachments'
 import { ActivityMark, markFor } from './ActivityMark'
 import { AssignPicker, type Assignment } from './AssignPicker'
@@ -28,6 +28,10 @@ export interface EditorDraft {
   end: number
   kind: EntryKind
   project_id?: string | null
+  /** Task to preselect (ignored unless it belongs to `project_id`'s project when both are set). */
+  task_id?: Uuid | null
+  /** Tags to preselect on a new draft. */
+  tag_ids?: Uuid[]
   description?: string
 }
 
@@ -79,8 +83,8 @@ function EditorForm({ entry, draft }: { entry?: TimeEntry; draft?: EditorDraft }
   const [description, setDescription] = useState(() => storage.getDraft(descKey) ?? entry?.description ?? draft?.description ?? '')
   const [assign, setAssign] = useState<Assignment>({
     project_id: entry?.project_id ?? draft?.project_id ?? null,
-    task_id: entry?.task_id ?? null,
-    tag_ids: entry?.tag_ids ?? [],
+    task_id: entry ? (entry.task_id ?? null) : (draft?.task_id ?? null),
+    tag_ids: entry ? (entry.tag_ids ?? []) : [...(draft?.tag_ids ?? [])],
   })
   const [kind, setKind] = useState<EntryKind>(entry?.kind ?? draft?.kind ?? 'logged')
   const startMs = entry ? Date.parse(entry.start_time) : draft!.start

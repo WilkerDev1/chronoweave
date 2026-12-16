@@ -150,6 +150,8 @@ test('extractOAuthCallback: PKCE code, native deep link, opt-out of bare codes',
   assert.deepEqual(S.extractOAuthCallback('chronoweave://auth/callback?code=abc-123_x'), { kind: 'code', code: 'abc-123_x' })
   assert.equal(S.extractOAuthCallback('https://chrono.example/?code=abc-123_x', { acceptCode: false }), null)
   assert.deepEqual(S.extractOAuthCallback('chronoweave://auth/callback?code=abc-123_x', { acceptCode: false }), { kind: 'code', code: 'abc-123_x' })
+  assert.deepEqual(S.extractOAuthCallback('http://127.0.0.1:43210/auth/callback?code=desk-pkce_1', { acceptCode: false }), { kind: 'code', code: 'desk-pkce_1' })
+  assert.deepEqual(S.extractOAuthCallback('http://127.0.0.1:43210/auth/callback?error=access_denied'), { kind: 'error', message: S.MSG.cancelled })
   assert.equal(S.extractOAuthCallback('https://chrono.example/#/temporizadores'), null)
   assert.equal(S.extractOAuthCallback('not a url'), null)
 })

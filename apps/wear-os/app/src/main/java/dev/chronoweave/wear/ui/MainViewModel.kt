@@ -7,10 +7,12 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.chronoweave.wear.R
+import dev.chronoweave.wear.data.DraftKind
 import dev.chronoweave.wear.data.PomodoroPreset
 import dev.chronoweave.wear.data.StartGrace
 import dev.chronoweave.wear.data.TimerMutation
 import dev.chronoweave.wear.data.TimerState
+import dev.chronoweave.wear.data.WearDraft
 import dev.chronoweave.wear.data.WearState
 import dev.chronoweave.wear.graph
 import dev.chronoweave.wear.sync.DirectSyncClient
@@ -59,7 +61,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val startGrace: StateFlow<StartGrace?> = _startGrace.asStateFlow()
 
     init {
-        // Bookmarks an old server / phone bridge cannot take: say so once, never vibrate (it is a sync, not a gesture).
+        // What an old server / phone bridge cannot take or refuses: say so once, never vibrate (it is a sync, not a gesture).
         viewModelScope.launch {
             graph.sync.notices.collect { notice ->
                 val ctx = getApplication<Application>()
@@ -67,6 +69,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     when (notice) {
                         SyncNotice.BOOKMARK_UNSUPPORTED -> R.string.bookmark_unsupported
                         SyncNotice.BOOKMARK_REJECTED -> R.string.bookmark_rejected
+                        SyncNotice.EDIT_CONFLICT -> R.string.edit_conflict
+                        SyncNotice.EDIT_TASK_CONFLICT -> R.string.edit_task_conflict
+                        SyncNotice.EDIT_REJECTED -> R.string.edit_rejected
                     },
                 )
             }
@@ -97,15 +102,73 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** «Por proyecto»: a new clock linked to a synced project. */
-    fun startProject(projectId: String) = viewModelScope.launch {
-        val m = repo.startProject(projectId)
+    fun startProject(projectId: String, focusTargetMs: Long? = null) = viewModelScope.launch {
+        val m = repo.startProject(projectId, focusTargetMs)
         if (m == null) _message.value = getApplication<Application>().getString(R.string.start_target_gone) else offerStartGrace(m)
     }
 
     /** «Por etiqueta»: a new clock tagged with a synced tag. */
-    fun startTag(tagId: String) = viewModelScope.launch {
-        val m = repo.startTag(tagId)
+    fun startTag(tagId: String, focusTargetMs: Long? = null) = viewModelScope.launch {
+        val m = repo.startTag(tagId, focusTargetMs)
         if (m == null) _message.value = getApplication<Application>().getString(R.string.start_target_gone) else offerStartGrace(m)
+    }
+
+    /** «▶ Iniciar» on a goal: one clock that carries the filters of the goal, or of both combined goals. */
+    fun startFiltered(projectId: String?, tagId: String?) = viewModelScope.launch {
+        val ctx = getApplication<Application>()
+        val m = repo.startFiltered(projectId, tagId, ctx.getString(R.string.free_timer))
+        if (m == null) _message.value = ctx.getString(R.string.start_target_gone) else offerStartGrace(m)
+    }
+
+    fun linkGoals(goalId: String, otherGoalId: String?) = viewModelScope.launch { repo.linkGoals(goalId, otherGoalId) }
+
+    /** Moves the entry to [projectId], or out of its project (null). The same entry: never a new clock. */
+    fun assignProject(timerId: String, projectId: String?) = edit {
+        repo.assignProject(timerId, projectId) ?: return@edit null
+        val ctx = getApplication<Application>()
+        repo.current().project(projectId)?.let { ctx.getString(R.string.assign_project_done, it.name) }
+            ?: ctx.getString(R.string.assign_project_removed)
+    }
+
+    /** Adds or removes one tag of the entry. */
+    fun assignTag(timerId: String, tagId: String, add: Boolean) = edit {
+        repo.assignTag(timerId, tagId, add) ?: return@edit null
+        val name = repo.current().tag(tagId)?.name.orEmpty()
+        getApplication<Application>().getString(if (add) R.string.assign_tag_added else R.string.assign_tag_removed, name)
+    }
+
+    /** Runs an edit whose outcome is a banner; a server or phone that cannot take edits queues nothing. */
+    private fun edit(change: suspend () -> String?) = viewModelScope.launch {
+        val ctx = getApplication<Application>()
+        _message.value = if (repo.current().canEditEntries) {
+            change() ?: ctx.getString(R.string.edit_rejected_plain)
+        } else {
+            ctx.getString(R.string.edit_unsupported)
+        }
+    }
+
+    /** Keeps what was dictated or typed for its original entry, before any review. One draft per entry and kind. */
+    fun keepDraft(draft: WearDraft) = viewModelScope.launch { repo.keepDraft(draft) }
+
+    fun discardDraft(draftId: String) = viewModelScope.launch { repo.discardDraft(draftId) }
+
+    /** Guardar: queues the reviewed text once; without a transport that takes it, it stays as a draft. */
+    fun saveDraft(draft: WearDraft, onResult: (Boolean) -> Unit) = viewModelScope.launch {
+        val ctx = getApplication<Application>()
+        if (!repo.current().canEditEntries) {
+            _message.value = ctx.getString(R.string.edit_unsupported)
+            onResult(false)
+            return@launch
+        }
+        val saved = runCatching { repo.saveDraft(draft) }.getOrNull() != null
+        _message.value = ctx.getString(
+            when {
+                !saved -> R.string.text_kept
+                draft.kind == DraftKind.TITLE -> R.string.text_saved_title
+                else -> R.string.text_saved_note
+            },
+        )
+        onResult(saved)
     }
 
     /**
@@ -139,6 +202,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun pomodoroStartBreak() = viewModelScope.launch { graph.pomodoro.startBreak() }
     fun pomodoroSkip() = viewModelScope.launch { graph.pomodoro.skipBreak() }
     fun pomodoroStop() = viewModelScope.launch { graph.pomodoro.stop() }
+    fun pomodoroReset() = viewModelScope.launch { graph.pomodoro.reset() }
     fun pomodoroCheckDue() = viewModelScope.launch { graph.pomodoro.checkDue() }
     fun pomodoroRefresh() = viewModelScope.launch { graph.pomodoro.refresh() }
     fun select(timerId: String?) = viewModelScope.launch { repo.select(timerId) }
@@ -217,7 +281,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             DeepLinks.ACTION_START -> {
                 val m = req.activityId?.let { repo.start(it) }
-                m?.selectedTimerId?.let { NavTarget.Detail(it) } ?: NavTarget.Deck
+                offerStartGrace(m)
+                NavTarget.Deck // the dial brings the new clock to the centre, with its «Empecé hace…» window
+            }
+            DeepLinks.ACTION_START_FREE -> {
+                // A stale Tile may still offer a free start: what already runs is shown instead of doubled.
+                if (s.hasRunning) {
+                    _message.value = ctx.getString(R.string.tile_stale_running)
+                } else {
+                    offerStartGrace(repo.startFree(ctx.getString(R.string.free_timer)))
+                }
+                NavTarget.Deck
+            }
+            DeepLinks.ACTION_OPEN_DECK -> {
+                timer?.let { repo.select(it.id) }
+                NavTarget.Deck
             }
             DeepLinks.ACTION_OPEN_DETAIL -> timer?.let { repo.select(it.id); NavTarget.Detail(it.id) } ?: NavTarget.Deck
             DeepLinks.ACTION_OPEN_GOALS -> NavTarget.Goals

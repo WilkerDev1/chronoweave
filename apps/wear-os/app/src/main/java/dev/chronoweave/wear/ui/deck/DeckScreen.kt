@@ -82,7 +82,9 @@ import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import dev.chronoweave.wear.R
+import dev.chronoweave.wear.data.DayClock
 import dev.chronoweave.wear.data.EmojiIcon
+import dev.chronoweave.wear.data.GoalMath
 import dev.chronoweave.wear.data.PomodoroEngine
 import dev.chronoweave.wear.data.PomodoroPhase
 import dev.chronoweave.wear.data.PomodoroTone
@@ -118,13 +120,64 @@ private val RowTitleStyle = ChronoType.name.copy(lineHeight = 17.sp)
 private val FavoriteEmojiStyle = ChronoType.name.copy(fontSize = 18.sp, lineHeight = 22.sp)
 private val ExpressTitleStyle = ChronoType.name.copy(fontWeight = FontWeight.SemiBold)
 
+/** From this font scale on, the Deck is the centred, scrolling list: nothing on it is ever clipped or shrunk. */
+internal const val LARGE_TYPE_SCALE = 1.3f
+
 /**
- * Home deck: "What is running?" first, "What can I start?" second.
+ * Page 0 of the home pager. Normally the circular instrument ([DeckDial]: one clock at a time inside the engraved
+ * crown); with large type, the accessible scrolling list ([DeckList]) with exactly the same actions.
+ */
+@Composable
+fun DeckScreen(
+    state: WearState,
+    onOpenDetail: (String) -> Unit,
+    onToggle: (String) -> Unit,
+    onStart: (String) -> Unit,
+    onStartFree: () -> Unit,
+    onSelect: (String) -> Unit,
+    onOpenNewEntry: () -> Unit,
+    onOpenGoals: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenPomodoro: () -> Unit = {},
+    onOpenFavorites: () -> Unit = onOpenNewEntry,
+    onOpenProjects: () -> Unit = onOpenNewEntry,
+    onOpenTags: () -> Unit = onOpenNewEntry,
+    onOpenMore: () -> Unit = onOpenSettings,
+    /** Detail with «Empecé hace…» already open (the rewind control of the dial). */
+    onRewind: (String) -> Unit = onOpenDetail,
+    /** «Empecé hace…»: the latest real local start, adjustable with the bezel while live. */
+    startGrace: StartGrace? = null,
+    /** Page 0 of the home pager is the one on screen (the grace window ends when another page shows). */
+    isActivePage: Boolean = true,
+    onAdjust: (String, Long) -> Unit = { _, _ -> },
+    onGraceEnd: (StartGrace) -> Unit = {},
+    /** «Marca este momento»: queue a bookmark; the callback reports whether it was persisted. */
+    onBookmark: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
+) {
+    if (LocalDensity.current.fontScale >= LARGE_TYPE_SCALE) {
+        DeckList(
+            state = state, onOpenDetail = onOpenDetail, onToggle = onToggle, onStart = onStart, onStartFree = onStartFree,
+            onSelect = onSelect, onOpenNewEntry = onOpenNewEntry, onOpenGoals = onOpenGoals, onOpenSettings = onOpenSettings,
+            onOpenPomodoro = onOpenPomodoro, startGrace = startGrace, isActivePage = isActivePage, onAdjust = onAdjust,
+            onGraceEnd = onGraceEnd, onBookmark = onBookmark,
+        )
+    } else {
+        DeckDial(
+            state = state, onOpenDetail = onOpenDetail, onRewind = onRewind, onToggle = onToggle, onStartFree = onStartFree,
+            onSelect = onSelect, onOpenNewEntry = onOpenNewEntry, onOpenFavorites = onOpenFavorites, onOpenProjects = onOpenProjects,
+            onOpenTags = onOpenTags, onOpenMore = onOpenMore, onOpenSettings = onOpenSettings, startGrace = startGrace,
+            isActivePage = isActivePage, onAdjust = onAdjust, onGraceEnd = onGraceEnd, onBookmark = onBookmark,
+        )
+    }
+}
+
+/**
+ * Accessible list deck: "What is running?" first, "What can I start?" second.
  * Bezel: snap-scrolls the list; when it settles on a timer row, that timer becomes the focused/selected one
  * (Tile + Ongoing follow it), so one tap controls the intended clock.
  */
 @Composable
-fun DeckScreen(
+private fun DeckList(
     state: WearState,
     onOpenDetail: (String) -> Unit,
     onToggle: (String) -> Unit,
@@ -375,7 +428,7 @@ fun DeckScreen(
 }
 
 @Composable
-private fun rememberStartGraceLive(
+internal fun rememberStartGraceLive(
     startGrace: StartGrace,
     graceTimer: WearTimer?,
     isActivePage: Boolean,
@@ -431,23 +484,27 @@ private fun StatusPills(
     }
 }
 
-/** Leaf goal/total label: integer-bucketed derivedStateOf so it recomposes only when % or minute actually changes. */
+/**
+ * Leaf goal/total label: integer-bucketed derivedStateOf so it recomposes only when % or minute actually changes.
+ * The percentage always compares a daily goal with time measured by that same goal's scope.
+ */
 @Composable
 private fun LiveGoalLabel(state: WearState, nowState: State<Long>) {
-    val goal = state.dailyGoalMs
+    val daily = remember(state) { GoalMath.dailyGoal(state, nowState.value) }
     val hasRunning = state.hasRunning
-    val bucket by remember(state, goal, hasRunning, nowState) {
+    val bucket by remember(state, daily, hasRunning, nowState) {
         derivedStateOf {
-            val total = if (hasRunning) state.todayTotalNow(nowState.value) else state.todayTotalMs
-            if (goal != null && goal > 0L) {
-                (TimeMath.fraction(total, goal) * 100f).toInt()
+            val now = nowState.value
+            val dayStart = DayClock.startOfDay(now)
+            if (daily != null) {
+                (TimeMath.fraction(daily.elapsedNow(state, now, dayStart), daily.targetMs) * 100f).toInt()
             } else {
-                (total.coerceAtLeast(0L) / 60_000L).toInt()
+                (state.todayTotalSince(now, dayStart).coerceAtLeast(0L) / 60_000L).toInt()
             }
         }
     }
-    val label = remember(bucket, goal) {
-        if (goal != null && goal > 0L) "$bucket%" else TimeMath.compact(bucket * 60_000L)
+    val label = remember(bucket, daily) {
+        if (daily != null) "$bucket%" else TimeMath.compact(bucket * 60_000L)
     }
     Text(label, style = ChronoType.meta)
 }

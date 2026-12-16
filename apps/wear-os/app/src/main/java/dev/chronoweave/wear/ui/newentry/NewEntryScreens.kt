@@ -151,23 +151,33 @@ fun NewEntryScreen(
     }
 }
 
-/** «Proyectos»: every synced project as a 52dp pill; one tap starts a clock linked to it and returns to the deck. */
+/**
+ * «Proyectos»: every synced project as a 52dp pill; one tap starts a clock linked to it and returns to the deck. The
+ * large-type form of the radial selector: with [currentId] / [onAssign] it classifies an existing entry instead.
+ */
 @Composable
-fun ProjectPickerScreen(state: WearState, onStartProject: (String) -> Unit) {
+fun ProjectPickerScreen(
+    state: WearState,
+    currentId: String? = null,
+    onAssign: ((id: String, add: Boolean) -> Unit)? = null,
+    onStartProject: (String) -> Unit,
+) {
     val haptic = rememberChronoHaptics()
     EntryList(header = stringResource(R.string.projects_title)) { spec ->
         if (state.projects.isEmpty()) {
             item(key = "empty") { EmptyMessage(stringResource(R.string.projects_empty), spec) }
         } else {
             items(state.projects, key = { "p:" + it.id }) { project ->
-                val onPick = remember(project.id, onStartProject, haptic) {
+                val held = onAssign != null && project.id == currentId
+                val onPick = remember(project.id, held, onAssign, onStartProject, haptic) {
                     {
                         haptic.confirm()
-                        onStartProject(project.id)
+                        if (onAssign != null) onAssign(project.id, !held) else onStartProject(project.id)
                     }
                 }
                 PickerPill(
                     title = project.name,
+                    assign = if (onAssign == null) null else !held,
                     spec = spec,
                     onClick = onPick,
                     icon = { ActivityMark(icon = project.icon, running = true, color = activityColor(project.colorHex)) },
@@ -177,23 +187,30 @@ fun ProjectPickerScreen(state: WearState, onStartProject: (String) -> Unit) {
     }
 }
 
-/** «Etiquetas»: every synced tag (emoji, or `#` in the tag color); one tap starts a tagged clock and returns to the deck. */
+/** «Etiquetas»: every synced tag (emoji, or `#` in the tag color); same two uses as [ProjectPickerScreen]. */
 @Composable
-fun TagPickerScreen(state: WearState, onStartTag: (String) -> Unit) {
+fun TagPickerScreen(
+    state: WearState,
+    currentIds: List<String> = emptyList(),
+    onAssign: ((id: String, add: Boolean) -> Unit)? = null,
+    onStartTag: (String) -> Unit,
+) {
     val haptic = rememberChronoHaptics()
     EntryList(header = stringResource(R.string.tags_title)) { spec ->
         if (state.tags.isEmpty()) {
             item(key = "empty") { EmptyMessage(stringResource(R.string.tags_empty), spec) }
         } else {
             items(state.tags, key = { "g:" + it.id }) { tag ->
-                val onPick = remember(tag.id, onStartTag, haptic) {
+                val held = onAssign != null && tag.id in currentIds
+                val onPick = remember(tag.id, held, onAssign, onStartTag, haptic) {
                     {
                         haptic.confirm()
-                        onStartTag(tag.id)
+                        if (onAssign != null) onAssign(tag.id, !held) else onStartTag(tag.id)
                     }
                 }
                 PickerPill(
                     title = tag.name,
+                    assign = if (onAssign == null) null else !held,
                     spec = spec,
                     onClick = onPick,
                     icon = {
@@ -218,7 +235,7 @@ fun TagPickerScreen(state: WearState, onStartTag: (String) -> Unit) {
  * and 3.5% pole padding (432×432 OLED), header first.
  */
 @Composable
-private fun EntryList(
+internal fun EntryList(
     header: String,
     content: TransformingLazyColumnScope.(TransformationSpec) -> Unit,
 ) {
@@ -250,7 +267,7 @@ private fun EntryList(
 }
 
 @Composable
-private fun androidx.wear.compose.foundation.lazy.TransformingLazyColumnItemScope.TonalEntryPill(
+internal fun androidx.wear.compose.foundation.lazy.TransformingLazyColumnItemScope.TonalEntryPill(
     iconRes: Int,
     label: String,
     secondary: String,
@@ -274,10 +291,13 @@ private fun androidx.wear.compose.foundation.lazy.TransformingLazyColumnItemScop
     title: String,
     spec: TransformationSpec,
     onClick: () -> Unit,
+    /** Null starts a clock; true / false says whether the tap assigns or removes. */
+    assign: Boolean? = null,
     icon: @Composable () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val a11y = stringResource(R.string.a11y_start_target, title)
+    val action = assign?.let { stringResource(if (it) R.string.action_assign else R.string.action_remove) }
+    val a11y = if (action == null) stringResource(R.string.a11y_start_target, title) else "$action $title"
     Button(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).transformedHeight(this, spec)
@@ -291,6 +311,7 @@ private fun androidx.wear.compose.foundation.lazy.TransformingLazyColumnItemScop
             iconColor = colors.secondary,
         ),
         icon = { icon() },
+        secondaryLabel = action?.let { label -> { Text(label, style = ChronoType.meta, maxLines = 1) } },
         label = { Text(title, style = ChronoType.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
     )
 }

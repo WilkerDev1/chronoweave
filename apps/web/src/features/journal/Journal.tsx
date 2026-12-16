@@ -7,7 +7,8 @@ import { storage } from '../../lib/storage'
 import { startTimerGuarded } from '../../lib/singleTimer'
 import { entriesBetween, loadEntries, rememberEntry, useApp, useNow } from '../../lib/store'
 import { elapsedMs } from '../../lib/timer'
-import { addDays, dayKey, endOfDay, fmtBytes, fmtDayMonth, fmtDuration, fmtLongDay, fmtTime, fmtWeekdayShort, parseKey, startOfDay, todayKey } from '../../lib/time'
+import { addDays, dayKey, diffDays, endOfDay, fmtBytes, fmtDayMonth, fmtDuration, fmtLongDay, fmtTime, fmtWeekdayShort, parseKey, startOfDay, todayKey } from '../../lib/time'
+import { useNavIntent } from '../../lib/navigation'
 import { attachmentExt, attachmentMime, attachmentName, attachmentSize, type AttachmentMeta, type Tag, type TimeEntry } from '../../lib/types'
 import { swatchVar, type ProjectColor } from '../../lib/colors'
 import { ActivityMark, markFor } from '../../components/ActivityMark'
@@ -21,6 +22,10 @@ import { AttachmentStrip, AttachmentViewer, fileIcon, useBlobUrl } from './Attac
 import { DayClosing } from './DayClosing'
 import { DayThread } from './DayThread'
 import { journalDays, sliceByDay, type DayRow } from './dayThread'
+import { ClosingGoals, goalsProgressedToday } from './ClosingGoals'
+import '../../styles/wave5-front-b.css'
+
+const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/
 
 /** "Todo" scope looks this many days ahead for upcoming planned blocks. */
 const UPCOMING_DAYS = 14
@@ -51,7 +56,9 @@ export function Journal() {
   const [span, setSpan] = useState(30)
   const [q, setQ] = useState('')
   const [taskId, setTaskId] = useState('')
-  const [tagId, setTagId] = useState('')
+  const [tagIds, setTagIds] = useState<string[]>([])
+  /** Inclusive local date range set by «Ver en Bitácora» (Metas, Catálogo, Reportes). */
+  const [range, setRange] = useState<{ from: string; to: string } | null>(null)
   const [withFiles, setWithFiles] = useState(false)
   const [showPlanned, setShowPlannedState] = useState(() => storage.getUi<boolean>('journal.planned', true) !== false)
   const [upcomingOpen, setUpcomingOpen] = useState(false)
@@ -75,7 +82,8 @@ export function Journal() {
 
   const clearFilters = (withSearch: boolean) => {
     selectProject(null)
-    setTagId('')
+    setTagIds([])
+    setRange(null)
     setTaskId('')
     setWithFiles(false)
     setShowPlanned(true)
@@ -90,6 +98,28 @@ export function Journal() {
       else next.add(id)
       return next
     })
+
+  // «Ver en Bitácora»: the intent replaces the current filters with the ones it names.
+  useNavIntent('journal', (intent) => {
+    const task = intent.taskId ? lk.task(intent.taskId) : undefined
+    const pid = intent.projectId ?? task?.project_id ?? null
+    selectProject(pid)
+    setTaskId(task && (!intent.projectId || task.project_id === intent.projectId) ? task.id : '')
+    setTagIds((intent.tagIds ?? []).filter((id, i, all) => !!id && all.indexOf(id) === i))
+    setWithFiles(false)
+    setQ('')
+    const f = intent.from && DATE_KEY_RE.test(intent.from) ? intent.from : null
+    const t = intent.toDate && DATE_KEY_RE.test(intent.toDate) ? intent.toDate : null
+    if (f || t) {
+      const lo = f ?? t!
+      const hi = t ?? today
+      const next = lo <= hi ? { from: lo, to: hi } : { from: hi, to: lo }
+      setRange(next)
+      // Load far enough back to cover the range.
+      const need = diffDays(next.from, today) + 1
+      setSpan((s) => Math.max(s, need))
+    } else setRange(null)
+  })
 
   const now = useNow(60_000)
   const from = startOfDay(addDays(today, -span + 1), tz)
@@ -133,7 +163,12 @@ export function Journal() {
   const filtered = source
     .filter((e) => showPlanned || e.kind !== 'planned')
     .filter((e) => !taskId || e.task_id === taskId)
-    .filter((e) => !tagId || e.tag_ids.includes(tagId))
+    .filter((e) => !tagIds.length || tagIds.some((t) => e.tag_ids.includes(t)))
+    .filter((e) => {
+      if (!range) return true
+      const k = dayKey(Date.parse(e.start_time), tz)
+      return k >= range.from && k <= range.to
+    })
     .filter((e) => !withFiles || e.attachments?.length > 0)
     .filter(
       (e) =>
@@ -175,7 +210,7 @@ export function Journal() {
   const project = lk.project(projectId)
   const projects = lk.projects.filter((p) => !p.archived)
   const tasks = projectId ? lk.tasksOf(projectId) : []
-  const activeFilters = (projectId ? 1 : 0) + (tagId ? 1 : 0) + (taskId ? 1 : 0) + (withFiles ? 1 : 0) + (showPlanned ? 0 : 1)
+  const activeFilters = (projectId ? 1 : 0) + tagIds.length + (taskId ? 1 : 0) + (range ? 1 : 0) + (withFiles ? 1 : 0) + (showPlanned ? 0 : 1)
   const filtering = activeFilters > 0 || term.length > 0
   // Only active filters are shown, each removable in one tap.
   const chips: Array<{ key: string; label: string; icon?: string; swatch?: ProjectColor; mark?: { icon: string; color: string | null }; clear: () => void }> = []
@@ -188,16 +223,33 @@ export function Journal() {
       clear: () => selectProject(null),
     })
   if (taskId) chips.push({ key: 'task', label: `Tarea · ${lk.taskName(taskId)}`, icon: 'task_alt', clear: () => setTaskId('') })
-  if (tagId) {
-    const tm = tagMark(tagId)
-    chips.push({ key: 'tag', label: lk.tagName(tagId), icon: 'sell', mark: tm ?? undefined, clear: () => setTagId('') })
+  for (const id of tagIds) {
+    const tm = tagMark(id)
+    chips.push({ key: `tag-${id}`, label: `#${lk.tagName(id)}`, icon: 'sell', mark: tm ?? undefined, clear: () => setTagIds((all) => all.filter((x) => x !== id)) })
   }
+  if (range)
+    chips.push({
+      key: 'range',
+      label: range.from === range.to ? fmtDayMonth(range.from) : `${fmtDayMonth(range.from)} – ${fmtDayMonth(range.to)}`,
+      icon: 'date_range',
+      clear: () => setRange(null),
+    })
   if (withFiles) chips.push({ key: 'files', label: 'Con adjuntos', icon: 'attach_file', clear: () => setWithFiles(false) })
   if (!showPlanned) chips.push({ key: 'planned', label: 'Sin planificados', icon: 'event_busy', clear: () => setShowPlanned(true) })
   const kindOf = new Map((journal?.entries ?? []).map((e) => [e.id, e.kind]))
   const files = (journal?.attachments ?? []).filter((a) => showPlanned || !a.entry_id || kindOf.get(a.entry_id) !== 'planned')
   const fileCount = files.length
   const thisYear = parseKey(today).y
+
+  // «Cierre del día»: goals that today's logged time (all of it, not only the visible part) moved forward.
+  const todayEntries = useMemo(
+    () => entriesBetween(app, startOfDay(today, tz), endOfDay(today, tz)).filter((e) => e.kind === 'logged'),
+    [app, today, tz],
+  )
+  const closingGoals = useMemo(() => {
+    const slices = sliceByDay(todayEntries, tz, now).get(today) ?? []
+    return goalsProgressedToday(app.goals, slices, new Map(todayEntries.map((e) => [e.id, e])))
+  }, [todayEntries, app.goals, tz, now, today])
 
   const onTabsKey = (e: KeyboardEvent<HTMLDivElement>) => {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return
@@ -407,7 +459,9 @@ export function Journal() {
                           timeFormat={app.settings.time_format}
                           durationFormat={app.settings.duration_format}
                           onAddNote={openEntry}
-                        />
+                        >
+                          <ClosingGoals items={closingGoals} lk={lk} df={app.settings.duration_format} />
+                        </DayClosing>
                       )}
                     </section>
                   )
@@ -454,15 +508,48 @@ export function Journal() {
             searchable={projects.length > 12}
             options={[{ value: '', label: 'Todos los proyectos' }, ...projects.map((p) => ({ value: p.id, label: p.name }))]}
           />
-          <CwSelect
-            id="journal-filter-tag"
-            className="field"
-            label="Etiqueta"
-            value={tagId}
-            onChange={setTagId}
-            searchable={app.catalog.tags.length > 12}
-            options={[{ value: '', label: 'Todas las etiquetas' }, ...app.catalog.tags.map((t) => ({ value: t.id, label: t.name }))]}
-          />
+          <div className="field">
+            <span className="field-label" id="journal-filter-tags">
+              Etiquetas {tagIds.length > 1 && <span className="muted small">· cualquiera de ellas</span>}
+            </span>
+            {app.catalog.tags.some((t) => !t.archived || tagIds.includes(t.id)) ? (
+              <div className="w5b-tag-toggles" role="group" aria-labelledby="journal-filter-tags">
+                {[...app.catalog.tags]
+                  .filter((t) => !t.archived || tagIds.includes(t.id))
+                  .sort((a, b) => a.name.localeCompare(b.name, 'es'))
+                  .map((t) => {
+                    const on = tagIds.includes(t.id)
+                    const tm = tagMark(t.id)
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        className="cw-chip w5b-tag-toggle"
+                        aria-pressed={on}
+                        onClick={() => {
+                          haptic.light()
+                          setTagIds((all) => (on ? all.filter((x) => x !== t.id) : [...all, t.id]))
+                        }}
+                      >
+                        {on ? <Icon name="check" size={16} /> : tm ? <ActivityMark icon={tm.icon} color={tm.color} size={16} /> : <Icon name="sell" size={16} />}
+                        {t.name}
+                      </button>
+                    )
+                  })}
+              </div>
+            ) : (
+              <p className="muted small">Aún no hay etiquetas.</p>
+            )}
+          </div>
+          {range && (
+            <div className="field">
+              <span className="field-label">Fechas</span>
+              <button type="button" className="cw-chip w5b-tag-toggle" aria-pressed="true" onClick={() => setRange(null)}>
+                <Icon name="close" size={16} />
+                {range.from === range.to ? fmtDayMonth(range.from) : `${fmtDayMonth(range.from)} – ${fmtDayMonth(range.to)}`}
+              </button>
+            </div>
+          )}
           {projectId ? (
             <CwSelect
               id="journal-filter-task"
@@ -500,6 +587,18 @@ export function Journal() {
 
   /** «Continuar»: a new live timer with the same description and assignments (no notes, no files). */
   function continueEntry(e: TimeEntry) {
+    void startTimerGuarded({
+      description: e.description,
+      project_id: e.project_id ?? null,
+      task_id: e.task_id ?? null,
+      tag_ids: [...e.tag_ids],
+      quick_activity_id: e.quick_activity_id ?? null,
+    })
+  }
+
+  /** «Iniciar» on a plan: a real timer with the plan's description and assignments (the plan stays as it is). */
+  function startFromPlan(e: TimeEntry) {
+    haptic.light()
     void startTimerGuarded({
       description: e.description,
       project_id: e.project_id ?? null,
@@ -547,6 +646,10 @@ export function Journal() {
               </span>
             )}
           </span>
+        </button>
+        <button type="button" className="text-btn w5b-plan-start" aria-label={`Iniciar ${title}: temporizador real a partir del plan`} onClick={() => startFromPlan(e)}>
+          <Icon name="play_arrow" size={20} />
+          <span>Iniciar</span>
         </button>
       </li>
     )
@@ -615,6 +718,17 @@ export function Journal() {
             </span>
           )}
           {edited && <span className="tag-pill">Editado</span>}
+          {planned && (
+            <button
+              type="button"
+              className="text-btn journal-continue w5b-plan-start"
+              aria-label={`Iniciar ${title}: temporizador real a partir del plan`}
+              onClick={() => startFromPlan(e)}
+            >
+              <Icon name="play_arrow" size={20} />
+              <span className="journal-continue-label">Iniciar</span>
+            </button>
+          )}
           {canContinue && (
             <button
               type="button"

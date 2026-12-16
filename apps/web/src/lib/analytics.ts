@@ -13,20 +13,33 @@ import {
   weekStartKey,
   zonedParts,
 } from './time'
+import { goalMatchesEntry } from './scope'
 import type { Goal, GoalProgress, PacingStatus, TimeEntry } from './types'
 
+/** Whether an entry counts toward a goal (scope or combined filter; see scope.ts). */
 export function scopeMatches(goal: Goal, e: TimeEntry): boolean {
-  const s = goal.scope
-  if (s.type === 'all') return true
-  if (s.type === 'project') return e.project_id === s.id
-  if (s.type === 'task') return e.task_id === s.id
-  return e.tag_ids?.includes(s.id) ?? false
+  return goalMatchesEntry(goal, e)
 }
 
-function clippedMs(e: TimeEntry, from: number, to: number, now: number): number {
-  let total = 0
-  for (const [a, b] of segmentIntervals(e, now)) total += Math.max(0, Math.min(b, to) - Math.max(a, from))
-  return total
+/** Worked intervals of `entries` clipped to `[from, to)`, overlaps merged. */
+function unionIntervals(entries: TimeEntry[], from: number, to: number, now: number): Array<[number, number]> {
+  const ivs: Array<[number, number]> = []
+  for (const e of entries) {
+    for (const [a, b] of segmentIntervals(e, now)) {
+      const s = Math.max(a, from)
+      const t = Math.min(b, to)
+      if (t > s) ivs.push([s, t])
+    }
+  }
+  return mergeIntervals(ivs)
+}
+
+/**
+ * Unique time of `entries` in `[from, to)`: simultaneous timers count once
+ * (1 h with two timers running = 1 h toward a goal, like the Deck's «Único»).
+ */
+function uniqueMs(entries: TimeEntry[], from: number, to: number, now: number): number {
+  return unionMs(unionIntervals(entries, from, to, now))
 }
 
 export function periodBounds(goal: Goal, key: string, weekStart: number): [string, string] {
@@ -61,7 +74,7 @@ export function computeGoalProgress(goal: Goal, entries: TimeEntry[], tz: string
   const [ps, pe] = periodBounds(goal, today, weekStart)
   const from = startOfDay(ps, tz)
   const to = endOfDay(pe, tz)
-  const actualMs = logged.reduce((acc, e) => acc + clippedMs(e, from, to, now), 0)
+  const actualMs = uniqueMs(logged, from, to, now)
   const target = goal.target_seconds * 1000
   const fraction = Math.min(1, Math.max(0, (now - from) / Math.max(1, to - from)))
   const status = pacing(actualMs, target, fraction)
@@ -77,7 +90,7 @@ export function computeGoalProgress(goal: Goal, entries: TimeEntry[], tz: string
       const [s, e] = periodBounds(goal, cursor, weekStart)
       const f = startOfDay(s, tz)
       const t = endOfDay(e, tz)
-      const v = logged.reduce((acc, en) => acc + clippedMs(en, f, t, now), 0)
+      const v = uniqueMs(logged, f, t, now)
       history.push(v >= target)
       cursor = addDays(s, -1)
     }
@@ -107,6 +120,62 @@ export function computeGoalProgress(goal: Goal, entries: TimeEntry[], tz: string
     current_streak: current,
     best_streak: Math.max(best, current),
   }
+}
+
+/** Derived fields of a progress record for `actualMs` at `now`. */
+function withActual(base: GoalProgress, actualMs: number, from: number, to: number, now: number): GoalProgress {
+  const target = base.target_seconds * 1000
+  const fraction = Math.min(1, Math.max(0, (now - from) / Math.max(1, to - from)))
+  const status = pacing(actualMs, target, fraction)
+  const wasMet = base.pacing_status === 'met'
+  const current = status === 'met' && !wasMet ? base.current_streak + 1 : base.current_streak
+  return {
+    ...base,
+    actual_seconds: Math.round(actualMs / 1000),
+    progress_ratio: target ? actualMs / target : 0,
+    remaining_seconds: Math.max(0, Math.round((target - actualMs) / 1000)),
+    expected_seconds: Math.round((target * fraction) / 1000),
+    pacing_status: status,
+    current_streak: current,
+    best_streak: Math.max(base.best_streak, current),
+  }
+}
+
+/**
+ * Live progress of a goal while timers run, without double counting.
+ *
+ * `base` is the last progress computed (server or local) at `progressAt`; it
+ * already holds every interval up to that instant. Only time the matching
+ * active `timers` add after it (and inside the current period) is added, as a
+ * union: two simultaneous matching timers add one minute per minute.
+ *
+ * Without a usable `base` (none yet, e.g. a goal created offline, or one from
+ * a previous period) progress is computed from `timers` alone — pass every
+ * loaded entry there to get the full picture.
+ */
+export function liveGoalProgress(
+  goal: Goal,
+  base: GoalProgress | null | undefined,
+  timers: TimeEntry[],
+  tz: string,
+  weekStart: number,
+  now = Date.now(),
+  progressAt = now,
+): GoalProgress {
+  const today = dayKey(now, tz)
+  const [ps, pe] = periodBounds(goal, today, weekStart)
+  if (!base || base.period_start !== ps || base.period_end !== pe || base.goal_id !== goal.id) {
+    return computeGoalProgress(goal, timers, tz, weekStart, now)
+  }
+  const from = startOfDay(ps, tz)
+  const to = endOfDay(pe, tz)
+  const active = timers.filter(
+    (e) => (e.state === 'running' || e.state === 'paused') && e.kind === 'logged' && !e.deleted_at && goalMatchesEntry(goal, e),
+  )
+  const since = Math.max(from, Math.min(progressAt, now))
+  const addedMs = active.length ? uniqueMs(active, since, Math.min(to, now), now) : 0
+  if (addedMs === 0 && progressAt >= now) return base
+  return withActual(base, base.actual_seconds * 1000 + addedMs, from, to, now)
 }
 
 // ---------------------------------------------------------------------------

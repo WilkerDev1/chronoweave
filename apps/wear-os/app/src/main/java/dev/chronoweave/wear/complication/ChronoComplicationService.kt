@@ -20,6 +20,8 @@ import androidx.wear.watchface.complications.data.TimeDifferenceStyle
 import androidx.wear.watchface.complications.datasource.ComplicationRequest
 import androidx.wear.watchface.complications.datasource.SuspendingComplicationDataSourceService
 import dev.chronoweave.wear.R
+import dev.chronoweave.wear.data.DayClock
+import dev.chronoweave.wear.data.GoalMath
 import dev.chronoweave.wear.data.TimeMath
 import dev.chronoweave.wear.data.WearState
 import dev.chronoweave.wear.data.WearTimer
@@ -79,13 +81,14 @@ class ChronoComplicationService : SuspendingComplicationDataSourceService() {
 
         private fun shortText(context: Context, state: WearState, now: Long): ComplicationData {
             val timer = state.focusedTimer
-            val tap = tap(context, DeepLinks.ACTION_OPEN_DECK, null)
             if (timer == null) {
+                // «Iniciar» means it: one free clock, after the app checks nothing started meanwhile.
                 return ShortTextComplicationData.Builder(
                     PlainComplicationText.Builder(context.getString(R.string.action_start)).build(),
                     PlainComplicationText.Builder(context.getString(R.string.comp_idle_desc)).build(),
-                ).setMonochromaticImage(mono(context, running = false)).setTapAction(tap).build()
+                ).setMonochromaticImage(mono(context, running = false)).setTapAction(tap(context, DeepLinks.ACTION_START_FREE, null)).build()
             }
+            val tap = tap(context, DeepLinks.ACTION_OPEN_DECK, timer.id)
             val count = state.activeTimers.size
             return ShortTextComplicationData.Builder(
                 // "1h 24m" — dual unit keeps the DESIGN_WEAR compact format.
@@ -121,14 +124,19 @@ class ChronoComplicationService : SuspendingComplicationDataSourceService() {
                 .build()
         }
 
-        /** Daily goal only, 0–100 clamped; text shows the actual elapsed. No data without a positive goal. */
+        /**
+         * Positive daily goal only, measured with the scope of its own target (see [GoalMath.dailyGoal]); 0–100
+         * clamped, the excess said in the title. No reliable base (no goal, a filtered one, a past period) = no data.
+         */
         private fun rangedGoal(context: Context, state: WearState, now: Long): ComplicationData {
-            val goal = state.dailyGoalMs ?: return NoDataComplicationData()
-            if (goal <= 0) return NoDataComplicationData()
-            val total = state.todayTotalNow(now)
+            val daily = GoalMath.dailyGoal(state, now) ?: return NoDataComplicationData()
+            val goal = daily.targetMs
+            val total = daily.elapsedNow(state, now, DayClock.startOfDay(now))
             val percent = (total * 100f / goal).coerceIn(0f, 100f)
-            val running = state.runningTimers.isNotEmpty()
-            val text: ComplicationText = if (running) {
+            val counting = state.runningTimers.count { daily.goal == null || GoalMath.counts(daily.goal, it) }
+            val running = counting > 0
+            // The face counts up by itself only while exactly one clock feeds the goal; two would add twice as fast.
+            val text: ComplicationText = if (counting == 1 && total < goal) {
                 TimeDifferenceComplicationText.Builder(
                     TimeDifferenceStyle.SHORT_DUAL_UNIT,
                     CountUpTimeReference(Instant.ofEpochMilli(now - total)),
@@ -136,6 +144,7 @@ class ChronoComplicationService : SuspendingComplicationDataSourceService() {
             } else {
                 PlainComplicationText.Builder(TimeMath.compact(total)).build()
             }
+            val excess = total - goal
             return RangedValueComplicationData.Builder(
                 value = percent,
                 min = 0f,
@@ -143,6 +152,7 @@ class ChronoComplicationService : SuspendingComplicationDataSourceService() {
                 contentDescription = PlainComplicationText.Builder(context.getString(R.string.comp_goal_desc, percent.toInt())).build(),
             )
                 .setText(text)
+                .apply { if (excess >= 60_000L) setTitle(PlainComplicationText.Builder("+" + TimeMath.compact(excess)).build()) }
                 .setMonochromaticImage(mono(context, running))
                 .setTapAction(tap(context, DeepLinks.ACTION_OPEN_GOALS, null))
                 .build()

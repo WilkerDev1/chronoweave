@@ -49,7 +49,17 @@ import {
   type PomodoroConfig,
   type PomodoroView,
 } from './pomodoro'
-import { clearPomodoroDraft, cyclePomodoroConfig, getPomodoroDraft, setPomodoroDraft, usePomodoroConfig, usePomodoroDraft } from './pomodoroState'
+import {
+  clearPomodoroDraft,
+  clearPomodoroSuggestion,
+  cyclePomodoroConfig,
+  effectivePomodoroConfig,
+  getPomodoroDraft,
+  setPomodoroDraft,
+  usePomodoroConfig,
+  usePomodoroDraft,
+  usePomodoroSuggestion,
+} from './pomodoroState'
 import { playChime, primeChime, setChimeEnabled, useChimeEnabled } from './pomodoroSound'
 import { PomodoroRing, viewTone } from './PomodoroRing'
 import { PomodoroEditSheet, PomodoroSettingsSheet, type EditTarget } from './PomodoroSheets'
@@ -87,6 +97,9 @@ function useLocalSession() {
   return useSyncExternalStore(subscribe, () => local)
 }
 
+/** The device-only session (when the server lacks /pomodoro), read outside React (goal shortcuts). */
+export const getLocalPomodoroSession = (): PomodoroSession | null => local
+
 /** Suppresses the bell for transitions the user just caused (skip, reset, stop). */
 let manualAt = 0
 const markManual = () => (manualAt = Date.now())
@@ -107,7 +120,10 @@ export interface PomodoroModel {
 export function usePomodoro(now: number): PomodoroModel {
   const app = useApp()
   const loc = useLocalSession()
-  const cfg = usePomodoroConfig()
+  const saved = usePomodoroConfig()
+  const suggestion = usePomodoroSuggestion()
+  // A goal's suggested focus length applies to the next block only; the saved preset stays as is.
+  const cfg = effectivePomodoroConfig(saved, suggestion)
   const rem = isRemote(app)
   const session = rem ? (app.pomodoro ?? null) : loc
   const entry = findEntry(app, session?.entry_id)
@@ -125,6 +141,7 @@ async function startFocus(m: PomodoroModel) {
   const fields = { description: d.description.trim(), project_id: d.project_id, task_id: d.task_id, tag_ids: d.tag_ids }
   if (m.remote) {
     const { started } = await startPomodoro({ block_id: block, focus_seconds: cfg.focus_seconds, short_seconds: cfg.short_seconds, long_seconds: cfg.long_seconds, cycles_per_long_break: cfg.cycles_per_long_break, ...fields, exclusive: false })
+    clearPomodoroSuggestion()
     selectTimer(started.id)
     haptic.confirm()
     return
@@ -133,6 +150,7 @@ async function startFocus(m: PomodoroModel) {
   if (!id) return
   localEntryStart = getState().timers.find((t) => t.id === id)?.start_time ?? null
   setLocal(localStartFocus(m.session, cfg, id, Date.now(), block))
+  clearPomodoroSuggestion()
   selectTimer(id)
   haptic.confirm()
 }
@@ -272,6 +290,7 @@ function FocusHeader({ m, onEdit }: { m: PomodoroModel; onEdit: (t: EditTarget) 
   const src = entry ?? draft
   const mark = markFor(lk, { project_id: src.project_id, quick_activity_id: entry?.quick_activity_id })
   const project = lk.projectName(src.project_id)
+  const task = src.project_id && src.task_id ? lk.taskName(src.task_id) : ''
   const tags = src.tag_ids.map((id) => lk.tagName(id))
   const shown = tags.slice(0, 2)
   return (
@@ -279,7 +298,7 @@ function FocusHeader({ m, onEdit }: { m: PomodoroModel; onEdit: (t: EditTarget) 
       type="button"
       className="cw-pomo__head"
       aria-haspopup="dialog"
-      aria-label={`${src.description ? `Editar «${src.description}»` : 'Añadir descripción'}. ${project}${tags.length ? `. Etiquetas: ${tags.join(', ')}` : ''}`}
+      aria-label={`${src.description ? `Editar «${src.description}»` : 'Añadir descripción'}. ${project}${task ? `, tarea ${task}` : ''}${tags.length ? `. Etiquetas: ${tags.join(', ')}` : ''}`}
       onClick={() => {
         haptic.light()
         onEdit({ entry })
@@ -295,6 +314,12 @@ function FocusHeader({ m, onEdit }: { m: PomodoroModel; onEdit: (t: EditTarget) 
           <span className="cw-pomo__dot" style={{ background: src.project_id ? swatchVar(lk.swatch(src.project_id)) : undefined }} />
         )}
         <span className="cw-pomo__project">{project}</span>
+        {task && (
+          <span className="cw-pomo__task">
+            <Icon name="subdirectory_arrow_right" size={16} />
+            {task}
+          </span>
+        )}
         {shown.map((t, i) => (
           <span key={src.tag_ids[i]} className="cw-pomo__tag">
             #{t}
@@ -321,6 +346,7 @@ function Stage({
 }) {
   const v = m.view
   const sound = useChimeEnabled()
+  const suggestion = usePomodoroSuggestion()
   const [busy, setBusy] = useState(false)
   const run = async (fn: () => Promise<void>) => {
     if (busy) return
@@ -434,6 +460,25 @@ function Stage({
     <div className="cw-pomo__stage" data-tone={viewTone(v)}>
       {full && <Threads />}
       <FocusHeader m={m} onEdit={onEdit} />
+      {ready && suggestion && (
+        <p className="cw-pomo__suggest" role="note">
+          <Icon name="flag" size={18} filled />
+          <span>
+            <span className="cw-metric">{Math.round(suggestion.focus_seconds / 60)} min</span> sugeridos
+            {suggestion.goalName ? <> por «{suggestion.goalName}»</> : ' por tu meta'}
+          </span>
+          <button
+            type="button"
+            className="cw-pomo__suggest-reset"
+            onClick={() => {
+              clearPomodoroSuggestion()
+              haptic.light()
+            }}
+          >
+            Usar mi preset
+          </button>
+        </p>
+      )}
       <PomodoroRing
         view={v}
         stateText={STATE_LABEL[v.state]}

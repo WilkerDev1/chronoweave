@@ -52,6 +52,18 @@ export interface ScopeCatalog {
 /** Next block's assignment from the goal's scope; null when the scope's item no longer exists. */
 export function focusAssignment(goal: Goal, c: ScopeCatalog): FocusAssignment | null {
   const base: FocusAssignment = { description: goal.name.trim(), project_id: null, task_id: null, tag_ids: [] }
+  // Combined scope (project/task + tags, several tags): the filter is the source of truth.
+  const f = goal.filter && typeof goal.filter === 'object' ? goal.filter : null
+  if (f) {
+    const task = f.task_id ? c.task(f.task_id) : undefined
+    if (f.task_id && !task) return null
+    const projectId = task?.project_id ?? f.project_id ?? null
+    if (projectId && !c.project(projectId)) return null
+    const tags = [...new Set(Array.isArray(f.tag_ids) ? f.tag_ids : [])]
+    const live = tags.filter((id) => !!c.tag(id))
+    if (tags.length && !live.length && !projectId) return null
+    return { ...base, project_id: projectId, task_id: task?.id ?? null, tag_ids: live }
+  }
   const s = goal.scope
   switch (s.type) {
     case 'all':

@@ -23,6 +23,7 @@ import {
 } from './timer'
 import { endOfDay, startOfDay } from './time'
 import { normalizeIcon } from './icons'
+import { applyGoalPatch, effectiveGoalFilter, normalizeGoal } from './scope'
 import {
   DEFAULT_SETTINGS,
   EMPTY_CATALOG,
@@ -101,6 +102,36 @@ class LocalError extends Error {
 
 const nowIso = () => new Date().toISOString()
 const clean = <T extends object>(b: unknown): Partial<T> => (b && typeof b === 'object' ? { ...(b as Partial<T>) } : {})
+
+const isFilterObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+/** Same limit as the server (`MAX_TAGS_PER_ENTRY`). */
+const MAX_GOAL_TAGS = 100
+
+/**
+ * Goal checks of the server (`Goal::validate` + `check_refs`): filter tags
+ * well-formed (≤ 100, no duplicates), then `scope` ↔ `filter` normalized, then
+ * every referenced project / task / tag must exist and a task must belong to
+ * the filter's project.
+ */
+function checkGoal(d: LocalDb, g: Goal): Goal {
+  if (isFilterObject(g.filter)) {
+    const tags = g.filter.tag_ids
+    if (tags !== undefined && (!Array.isArray(tags) || tags.some((t) => typeof t !== 'string' || !t)))
+      throw new LocalError(422, 'Etiquetas no válidas', 'filter.tag_ids')
+    if (Array.isArray(tags) && tags.length > MAX_GOAL_TAGS) throw new LocalError(422, `Como máximo ${MAX_GOAL_TAGS} etiquetas`, 'filter.tag_ids')
+    if (Array.isArray(tags) && new Set(tags).size !== tags.length) throw new LocalError(422, 'Etiquetas repetidas', 'filter.tag_ids')
+  }
+  const out = normalizeGoal(g)
+  const f = effectiveGoalFilter(out)
+  if (f.project_id && !d.projects.some((p) => p.id === f.project_id)) throw new LocalError(422, 'Proyecto desconocido', 'project_id')
+  if (f.task_id) {
+    const task = d.tasks.find((t) => t.id === f.task_id)
+    if (!task) throw new LocalError(422, 'Tarea desconocida', 'task_id')
+    if (f.project_id && task.project_id !== f.project_id) throw new LocalError(422, 'La tarea no pertenece al proyecto', 'task_id')
+  }
+  for (const t of f.tag_ids) if (!d.tags.some((x) => x.id === t)) throw new LocalError(422, 'Etiqueta desconocida', 'tag_ids')
+  return out
+}
 
 type CollectionName = 'clients' | 'projects' | 'tasks' | 'tags' | 'quick_activities'
 const COLLECTIONS: Record<string, CollectionName> = {
@@ -635,7 +666,9 @@ async function route(method: string, path: string, opts: RequestOptions): Promis
       const b = clean<Goal>(body)
       if (!b.name?.trim()) throw new LocalError(422, 'El nombre es obligatorio', 'name')
       if (!b.target_seconds || b.target_seconds <= 0) throw new LocalError(422, 'La meta debe ser mayor que cero', 'target_seconds')
-      const g = { archived: false, scope: { type: 'all' }, period: 'weekly', ...b, id: uid(), user_id: d.user.id, revision: 1, updated_at: at } as Goal
+      const raw = { archived: false, scope: { type: 'all' }, period: 'weekly', ...b, id: uid(), user_id: d.user.id, revision: 1, updated_at: at } as Goal
+      if (!isFilterObject(raw.filter)) delete raw.filter
+      const g = checkGoal(d, raw)
       d.goals.push(g)
       save()
       return g
@@ -643,7 +676,8 @@ async function route(method: string, path: string, opts: RequestOptions): Promis
     const gi = d.goals.findIndex((g) => g.id === id)
     if (gi < 0) throw new LocalError(404, 'Objetivo no encontrado')
     if (method === 'PATCH') {
-      d.goals[gi] = { ...d.goals[gi], ...clean<Goal>(body), id, updated_at: at }
+      const g = checkGoal(d, applyGoalPatch(d.goals[gi], { ...clean<Record<string, unknown>>(body), id, updated_at: at }))
+      d.goals[gi] = { ...g, revision: (d.goals[gi].revision ?? 0) + 1 }
       save()
       return d.goals[gi]
     }

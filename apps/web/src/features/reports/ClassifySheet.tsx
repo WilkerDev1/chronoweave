@@ -14,8 +14,14 @@ const CONCURRENCY = 4
 
 interface Applied {
   id: string
-  project: string
+  /** Project this batch wrote (null: only tags were added). */
+  project: string | null
+  /** Tags before and after the batch, when it changed them. */
+  prevTags?: string[]
+  nextTags?: string[]
 }
+
+const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x) => b.includes(x))
 
 async function eachLimited<T>(items: T[], fn: (item: T) => Promise<void>) {
   let i = 0
@@ -30,19 +36,23 @@ async function undoBatch(applied: Applied[]) {
   let reverted = 0
   let kept = 0
   let failed = 0
-  await eachLimited(applied, async ({ id, project }) => {
-    if (!canRevert(findEntry(id), project)) {
+  await eachLimited(applied, async ({ id, project, prevTags, nextTags }) => {
+    const e = findEntry(id)
+    const patch: { project_id?: null; tag_ids?: string[] } = {}
+    if (project && canRevert(e, project)) patch.project_id = null
+    if (e && !e.deleted_at && prevTags && nextTags && sameSet(e.tag_ids ?? [], nextTags)) patch.tag_ids = prevTags
+    if (!Object.keys(patch).length) {
       kept++
       return
     }
     try {
-      await updateEntry(id, { project_id: null })
+      await updateEntry(id, patch)
       reverted++
     } catch {
       failed++
     }
   })
-  const parts = [`${reverted} ${reverted === 1 ? 'vuelve' : 'vuelven'} a Sin proyecto`]
+  const parts = [`${reverted} ${reverted === 1 ? 'revertido' : 'revertidos'}`]
   if (kept) parts.push(`${kept} con cambios posteriores se ${kept === 1 ? 'conserva' : 'conservan'}`)
   if (failed) parts.push(`${failed} no se ${failed === 1 ? 'pudo' : 'pudieron'} deshacer`)
   showSnack(parts.join(' · '), failed ? { tone: 'error' } : undefined)
@@ -51,7 +61,8 @@ async function undoBatch(applied: Applied[]) {
 /**
  * «Clasificar»: the unassigned entries frozen when the hint was pressed, grouped by
  * description. Every group starts checked, so one tap on a project assigns the whole
- * batch. Only `project_id` is written: tags, notes and times stay.
+ * batch. Tags picked above are added too (never removed); «Solo etiquetas» adds them
+ * without a project. Notes and times stay.
  */
 export function ClassifySheet({ open, groups, df, onClose }: { open: boolean; groups: ClassifyGroup[]; df: DurationFormat; onClose: () => void }) {
   const { catalog } = useApp()
@@ -59,7 +70,9 @@ export function ClassifySheet({ open, groups, df, onClose }: { open: boolean; gr
   const [checked, setChecked] = useState<Set<string>>(() => new Set())
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
-  const [result, setResult] = useState<(BatchSummary & { project: string }) | null>(null)
+  const [result, setResult] = useState<(BatchSummary & { project: string | null; tags: string[] }) | null>(null)
+  const [tags, setTags] = useState<string[]>([])
+  const tagList = useMemo(() => [...catalog.tags].filter((t) => !t.archived).sort((a, b) => a.name.localeCompare(b.name, 'es')), [catalog.tags])
   const busyRef = useRef(false)
   const applied = useRef<Applied[]>([])
 
@@ -68,6 +81,7 @@ export function ClassifySheet({ open, groups, df, onClose }: { open: boolean; gr
     if (!open) return
     setChecked(new Set(groups.map((g) => g.key)))
     setQuery('')
+    setTags([])
     setResult(null)
     applied.current = []
   }, [open, groups])
@@ -90,20 +104,35 @@ export function ClassifySheet({ open, groups, df, onClose }: { open: boolean; gr
     haptic.light()
   }
 
-  const run = async (project: string, batch: string[]) => {
-    if (busyRef.current || !batch.length) return
+  const toggleTag = (id: string) => {
+    setTags((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]))
+    haptic.light()
+  }
+
+  const run = async (project: string | null, batch: string[], addTags: string[] = tags) => {
+    if (busyRef.current || !batch.length || (!project && !addTags.length)) return
     busyRef.current = true
     setBusy(true)
     const sum: BatchSummary = { confirmed: [], queued: [], failed: [], skipped: [] }
+    const done: Applied[] = []
     try {
       await eachLimited(batch, async (id) => {
-        if (assignBlocker(findEntry(id), project, (t) => lk.task(t)?.project_id)) {
+        const e = findEntry(id)
+        if (project ? assignBlocker(e, project, (t) => lk.task(t)?.project_id) : !e || e.deleted_at || e.kind !== 'logged') {
+          sum.skipped.push(id)
+          return
+        }
+        const prevTags = [...(e!.tag_ids ?? [])]
+        const nextTags = [...prevTags, ...addTags.filter((t) => !prevTags.includes(t))]
+        const tagsChanged = nextTags.length !== prevTags.length
+        if (!project && !tagsChanged) {
           sum.skipped.push(id)
           return
         }
         try {
-          const saved = await updateEntry(id, { project_id: project })
+          const saved = await updateEntry(id, { ...(project ? { project_id: project } : {}), ...(tagsChanged ? { tag_ids: nextTags } : {}) })
           ;(saved ? sum.confirmed : sum.queued).push(id)
+          done.push({ id, project, ...(tagsChanged ? { prevTags, nextTags } : {}) })
         } catch {
           sum.failed.push(id)
         }
@@ -112,10 +141,10 @@ export function ClassifySheet({ open, groups, df, onClose }: { open: boolean; gr
       busyRef.current = false
       setBusy(false)
     }
-    applied.current.push(...[...sum.confirmed, ...sum.queued].map((id) => ({ id, project })))
+    applied.current.push(...done)
     if (sum.failed.length) {
       haptic.error()
-      setResult({ ...sum, project })
+      setResult({ ...sum, project, tags: addTags })
       return
     }
     haptic.confirm()
@@ -161,6 +190,30 @@ export function ClassifySheet({ open, groups, df, onClose }: { open: boolean; gr
           </p>
         )}
 
+        {tagList.length > 0 && (
+          <div className="field w5b-classify-tags">
+            <span className="field-label" id="classify-tags-label">
+              Etiquetas <span className="muted small">· se añaden a los registros marcados</span>
+            </span>
+            <div className="w5b-tag-toggles" role="group" aria-labelledby="classify-tags-label">
+              {tagList.map((t) => {
+                const on = tags.includes(t.id)
+                return (
+                  <button key={t.id} type="button" className="cw-chip w5b-tag-toggle" aria-pressed={on} disabled={busy} onClick={() => toggleTag(t.id)}>
+                    <Icon name={on ? 'check' : 'sell'} size={16} />
+                    {t.name}
+                  </button>
+                )
+              })}
+            </div>
+            {tags.length > 0 && (
+              <button type="button" className="cw-button w5b-classify-tags-only" data-tone="tonal" disabled={busy || count === 0} onClick={() => void run(null, ids)}>
+                <Icon name="sell" size={18} /> Solo añadir {tags.length === 1 ? 'la etiqueta' : `${tags.length} etiquetas`} a <span className="cw-metric">{count}</span>
+              </button>
+            )}
+          </div>
+        )}
+
         <label className="field classify-search">
           <span className="field-label">Proyecto</span>
           <input
@@ -189,7 +242,7 @@ export function ClassifySheet({ open, groups, df, onClose }: { open: boolean; gr
                   type="button"
                   className="classify-project"
                   disabled={busy || count === 0}
-                  aria-label={`Asignar ${count} a ${p.name}`}
+                  aria-label={`Asignar ${count} a ${p.name}${tags.length ? ` con ${tags.length} ${tags.length === 1 ? 'etiqueta' : 'etiquetas'}` : ''}`}
                   onClick={() => void run(p.id, ids)}
                 >
                   <ProjectMark swatch={lk.swatch(p.id)} size="sm" />
@@ -197,6 +250,11 @@ export function ClassifySheet({ open, groups, df, onClose }: { open: boolean; gr
                     Asignar <span className="cw-metric">{count}</span> a
                   </span>
                   <span className="classify-project-name">{p.name}</span>
+                  {tags.length > 0 && (
+                    <span className="w5b-classify-plus">
+                      + <span className="cw-metric">{tags.length}</span> <Icon name="sell" size={16} />
+                    </span>
+                  )}
                 </button>
               </li>
             ))}
@@ -208,7 +266,7 @@ export function ClassifySheet({ open, groups, df, onClose }: { open: boolean; gr
           {!busy && result && (
             <>
               <span>{summaryText(result)}.</span>
-              <button type="button" className="cw-button" data-tone="tonal" onClick={() => void run(result.project, result.failed)}>
+              <button type="button" className="cw-button" data-tone="tonal" onClick={() => void run(result.project, result.failed, result.tags)}>
                 <Icon name="refresh" size={20} /> Reintentar {result.failed.length} {result.failed.length === 1 ? 'fallida' : 'fallidas'}
               </button>
             </>

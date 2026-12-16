@@ -136,3 +136,102 @@ async fn edit_actions_over_http() {
         assert!(!acks.iter().any(|a| a == id), "{id}");
     }
 }
+
+/// Wave 5: combined goal scopes over HTTP (`filter` on goals, the watch
+/// summary's additive fields) and a goal launched from the watch with
+/// `task_id` + `tag_ids`.
+#[tokio::test]
+async fn combined_goal_scope_and_goal_start_over_http() {
+    let t = TestApp::new().await;
+    let sess = t.register("w5@example.com", "UTC").await;
+    let tok = sess.access.as_str();
+    let (_, project) = t
+        .post("/api/v1/projects", tok, json!({"name": "Tesis"}))
+        .await;
+    let pid = project["id"].as_str().unwrap().to_string();
+    let (_, task) = t
+        .post(
+            "/api/v1/tasks",
+            tok,
+            json!({"name": "Capítulo 1", "project_id": pid}),
+        )
+        .await;
+    let tid = task["id"].as_str().unwrap().to_string();
+    let (_, a) = t.post("/api/v1/tags", tok, json!({"name": "deep"})).await;
+    let (_, b) = t
+        .post("/api/v1/tags", tok, json!({"name": "lectura"}))
+        .await;
+    let (a, b) = (a["id"].clone(), b["id"].clone());
+
+    let (s, goal) = t
+        .post(
+            "/api/v1/goals",
+            tok,
+            json!({"name": "Tesis profunda", "target_seconds": 7200, "period": "daily",
+                   "filter": {"project_id": pid, "tag_ids": [a, b], "tag_match": "all"}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{goal}");
+    assert_eq!(goal["scope"], json!({"type": "project", "id": pid}));
+    assert_eq!(goal["filter"]["tag_match"], "all");
+    let gid = goal["id"].as_str().unwrap().to_string();
+
+    // Unknown tag in a filter: 422 like any other bad reference.
+    let (s, _) = t
+        .post(
+            "/api/v1/goals",
+            tok,
+            json!({"name": "X", "target_seconds": 60, "period": "daily",
+                   "filter": {"tag_ids": [a, uuid::Uuid::new_v4()]}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Older client PATCH (same fallback scope, no filter) keeps it.
+    let (s, patched) = t
+        .call(
+            "PATCH",
+            &format!("/api/v1/goals/{gid}"),
+            Some(tok),
+            Some(json!({"name": "Renombrada", "scope": {"type": "project", "id": pid}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{patched}");
+    assert_eq!(patched["filter"], goal["filter"]);
+
+    // Start the goal's scope from the watch.
+    let (s, snap) = t
+        .post(
+            "/api/v1/wear/action",
+            tok,
+            json!({"action": "start", "client_action_id": "goal-1", "task_id": tid,
+                   "tag_ids": [a, b], "client_ts_ms": Utc::now().timestamp_millis()}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{snap}");
+    let timer = &snap["active_timers"][0];
+    assert_eq!(timer["project_id"], json!(pid));
+    assert_eq!(timer["tag_ids"], json!([a, b]));
+    assert!(snap.to_string().len() < 4095);
+    let summary = snap["goals_summary"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["id"] == json!(gid))
+        .unwrap();
+    assert_eq!(summary["scope"], json!({"type": "project", "id": pid}));
+    assert_eq!(summary["project_id"], json!(pid));
+    assert_eq!(summary["tag_ids"], json!([a, b]));
+    assert_eq!(summary["tag_match"], "all");
+    assert!(snap.get("daily_goal_target_ms").is_none_or(Value::is_null));
+
+    // `task_id` on a non-start action is a 422.
+    let (s, _) = t
+        .post(
+            "/api/v1/wear/action",
+            tok,
+            json!({"action": "pause", "entry_id": timer["id"], "task_id": tid}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+}

@@ -15,6 +15,8 @@ object DeepLinks {
     const val ACTION_PAUSE = "pause"
     const val ACTION_RESUME = "resume"
     const val ACTION_START = "start"
+    /** One free clock without filters, from a Tile with nothing running. */
+    const val ACTION_START_FREE = "start_free"
     const val ACTION_OPEN_DETAIL = "open_detail"
     const val ACTION_OPEN_DECK = "open_deck"
     const val ACTION_OPEN_GOALS = "open_goals"

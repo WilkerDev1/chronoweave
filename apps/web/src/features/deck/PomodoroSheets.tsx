@@ -14,7 +14,7 @@ import { Sheet } from '../../components/Sheet'
 import { useMentions } from './ExpressComposer'
 import { PomodoroRing } from './PomodoroRing'
 import { DEFAULT_CYCLES, MAX_CYCLES, MAX_MINUTES, PRESETS, cleanTitle, fmtCountdown, presetConfig, presetIdOf, stepValue, validateCustom, type CustomInput, type PomodoroConfig, type PomodoroView } from './pomodoro'
-import { getPomodoroDraft, setPomodoroConfig, setPomodoroDraft, usePomodoroConfig } from './pomodoroState'
+import { getPomodoroDraft, setPomodoroConfig, setPomodoroDraft, usePomodoroConfig, usePomodoroSuggestion } from './pomodoroState'
 import { setChimeEnabled, useChimeEnabled } from './pomodoroSound'
 
 // ---------------------------------------------------------------------------
@@ -24,11 +24,11 @@ import { setChimeEnabled, useChimeEnabled } from './pomodoroSound'
 type Field = keyof CustomInput
 type Form = Record<Field, string>
 
-const FIELDS: ReadonlyArray<{ key: Field; label: string; unit: string; step: number; max: number }> = [
-  { key: 'focus', label: 'Enfoque', unit: 'min', step: 5, max: MAX_MINUTES },
-  { key: 'short', label: 'Descanso corto', unit: 'min', step: 1, max: MAX_MINUTES },
-  { key: 'long', label: 'Descanso largo', unit: 'min', step: 5, max: MAX_MINUTES },
-  { key: 'cycles', label: 'Rondas hasta el descanso largo', unit: '', step: 1, max: MAX_CYCLES },
+const FIELDS: ReadonlyArray<{ key: Field; label: string; hint: string; unit: string; step: number; max: number }> = [
+  { key: 'focus', label: 'Enfoque', hint: 'Cada bloque de trabajo', unit: 'min', step: 5, max: MAX_MINUTES },
+  { key: 'short', label: 'Descanso corto', hint: 'Entre bloques', unit: 'min', step: 1, max: MAX_MINUTES },
+  { key: 'long', label: 'Descanso largo', hint: 'Al cerrar una serie', unit: 'min', step: 5, max: MAX_MINUTES },
+  { key: 'cycles', label: 'Rondas por serie', hint: 'Bloques hasta el descanso largo', unit: 'rondas', step: 1, max: MAX_CYCLES },
 ]
 
 const formOf = (c: PomodoroConfig): Form => ({
@@ -38,8 +38,14 @@ const formOf = (c: PomodoroConfig): Form => ({
   cycles: String(c.cycles_per_long_break ?? DEFAULT_CYCLES),
 })
 
+/**
+ * «Ajustes de Pomodoro»: three tappable preset cards (focus figure first, break
+ * second), then one stepper row per duration and the sound switch. Every valid
+ * change applies at once; a goal's transient suggestion is only described here.
+ */
 function SettingsPanel({ active, deviceOnly }: { active: boolean; deviceOnly: boolean }) {
   const config = usePomodoroConfig()
+  const suggestion = usePomodoroSuggestion()
   const sound = useChimeEnabled()
   const uid = useId()
   const [form, setForm] = useState<Form>(() => formOf(config))
@@ -55,85 +61,129 @@ function SettingsPanel({ active, deviceOnly }: { active: boolean; deviceOnly: bo
   }
 
   return (
-    <div className="cw-pomoset" data-dirty="false">
+    <div className="cw-pomoset cw-pomoset--w5" data-dirty="false">
       {active && (
         <p className="cw-pomoset__note">
           <Icon name="info" size={18} /> Los cambios se aplican al próximo bloque.
         </p>
       )}
-      <div className="cw-pomoset__presets" role="group" aria-label="Duraciones rápidas">
-        {PRESETS.map((p) => (
-          <button
-            key={p.id}
-            type="button"
-            className="cw-pomo__preset"
-            aria-pressed={preset === p.id}
-            aria-label={`${p.focus} minutos de enfoque y ${p.short} de descanso`}
-            onClick={() => {
-              apply(formOf(presetConfig(p, config.cycles_per_long_break)))
-              haptic.light()
-            }}
-          >
-            {p.label}
-          </button>
-        ))}
-      </div>
-      <div className="cw-pomoset__rows">
-        {FIELDS.map((f) => {
-          const err = errors[f.key]
-          const n = Number(form[f.key])
-          const base = Number.isFinite(n) ? n : 0
-          const bump = (dir: 1 | -1) => {
-            apply({ ...form, [f.key]: String(stepValue(base, dir, f.step, f.max)) })
-            haptic.tick()
-          }
-          return (
-            <div key={f.key} className="cw-pomoset__row" role="group" aria-labelledby={`${uid}-${f.key}`}>
-              <span className="cw-pomoset__label" id={`${uid}-${f.key}`}>
-                {f.label}
-                {f.unit && <span className="cw-pomoset__unit"> ({f.unit})</span>}
-              </span>
-              <span className="cw-pomoset__stepper">
-                <button type="button" className="cw-pomo__tool" aria-label={`Reducir: ${f.label}`} disabled={!err && n <= 1} onClick={() => bump(-1)}>
-                  <Icon name="remove" size={20} />
-                </button>
-                <input
-                  className="input cw-pomoset__input cw-metric"
-                  inputMode="numeric"
-                  pattern="[0-9]*"
-                  autoComplete="off"
-                  value={form[f.key]}
-                  aria-labelledby={`${uid}-${f.key}`}
-                  aria-invalid={err ? true : undefined}
-                  aria-describedby={err ? `${uid}-${f.key}-err` : undefined}
-                  onChange={(e) => apply({ ...form, [f.key]: e.target.value })}
-                />
-                <button type="button" className="cw-pomo__tool" aria-label={`Aumentar: ${f.label}`} disabled={!err && n >= f.max} onClick={() => bump(1)}>
-                  <Icon name="add" size={20} />
-                </button>
-              </span>
-              {err && (
-                <span className="cw-pomo__err" id={`${uid}-${f.key}-err`} role="alert">
-                  {err}
+      {suggestion && (
+        <p className="cw-pomoset__note" data-tone="goal">
+          <Icon name="flag" size={18} filled />
+          <span>
+            Próximo bloque: <span className="cw-metric">{Math.round(suggestion.focus_seconds / 60)} min</span>
+            {suggestion.goalName ? ` sugeridos por «${suggestion.goalName}»` : ' sugeridos por tu meta'}. Tus ajustes no cambian; elegir uno aquí la descarta.
+          </span>
+        </p>
+      )}
+
+      <section className="cw-pomoset__group" aria-labelledby={`${uid}-presets`}>
+        <h3 className="cw-pomoset__heading" id={`${uid}-presets`}>
+          Ritmos
+        </h3>
+        <div className="cw-pomoset__presets" role="group" aria-labelledby={`${uid}-presets`}>
+          {PRESETS.map((p) => {
+            const on = preset === p.id
+            return (
+              <button
+                key={p.id}
+                type="button"
+                className="cw-pomoset__preset"
+                aria-pressed={on}
+                aria-label={`${p.focus} minutos de enfoque y ${p.short} de descanso`}
+                onClick={() => {
+                  apply(formOf(presetConfig(p, config.cycles_per_long_break)))
+                  haptic.light()
+                }}
+              >
+                <span className="cw-pomoset__preset-check" aria-hidden="true">
+                  {on && <Icon name="check" size={18} />}
                 </span>
-              )}
-            </div>
-          )
-        })}
-        <label className="cw-pomoset__row">
+                <span className="cw-pomoset__preset-focus cw-metric">{p.focus}</span>
+                <span className="cw-pomoset__preset-unit">min enfoque</span>
+                <span className="cw-pomoset__preset-break cw-metric">+{p.short} descanso</span>
+              </button>
+            )
+          })}
+        </div>
+        {preset === 'custom' && <p className="cw-pomoset__custom">Ritmo propio: {Math.round(config.focus_seconds / 60)}/{Math.round(config.short_seconds / 60)}</p>}
+      </section>
+
+      <section className="cw-pomoset__group" aria-labelledby={`${uid}-custom`}>
+        <h3 className="cw-pomoset__heading" id={`${uid}-custom`}>
+          Ajuste fino
+        </h3>
+        <div className="cw-pomoset__rows">
+          {FIELDS.map((f) => {
+            const err = errors[f.key]
+            const n = Number(form[f.key])
+            const base = Number.isFinite(n) ? n : 0
+            const bump = (dir: 1 | -1) => {
+              apply({ ...form, [f.key]: String(stepValue(base, dir, f.step, f.max)) })
+              haptic.tick()
+            }
+            return (
+              <div key={f.key} className="cw-pomoset__row" role="group" aria-labelledby={`${uid}-${f.key}`} data-invalid={err ? 'true' : undefined}>
+                <span className="cw-pomoset__text">
+                  <span className="cw-pomoset__label" id={`${uid}-${f.key}`}>
+                    {f.label}
+                  </span>
+                  <span className="cw-pomoset__hint">{f.hint}</span>
+                </span>
+                <span className="cw-pomoset__stepper">
+                  <button type="button" className="cw-pomoset__step" aria-label={`Reducir: ${f.label}`} disabled={!err && n <= 1} onClick={() => bump(-1)}>
+                    <Icon name="remove" size={22} />
+                  </button>
+                  <span className="cw-pomoset__value">
+                    <input
+                      className="cw-pomoset__input cw-metric"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      autoComplete="off"
+                      value={form[f.key]}
+                      aria-labelledby={`${uid}-${f.key}`}
+                      aria-invalid={err ? true : undefined}
+                      aria-describedby={err ? `${uid}-${f.key}-err` : undefined}
+                      onChange={(e) => apply({ ...form, [f.key]: e.target.value })}
+                    />
+                    <span className="cw-pomoset__value-unit" aria-hidden="true">
+                      {f.unit}
+                    </span>
+                  </span>
+                  <button type="button" className="cw-pomoset__step" aria-label={`Aumentar: ${f.label}`} disabled={!err && n >= f.max} onClick={() => bump(1)}>
+                    <Icon name="add" size={22} />
+                  </button>
+                </span>
+                {err && (
+                  <span className="cw-pomo__err" id={`${uid}-${f.key}-err`} role="alert">
+                    {err}
+                  </span>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      </section>
+
+      <label className="cw-pomoset__sound">
+        <span className="cw-pomoset__sound-icon" aria-hidden="true">
+          <Icon name={sound ? 'notifications_active' : 'notifications_off'} size={22} />
+        </span>
+        <span className="cw-pomoset__text">
           <span className="cw-pomoset__label">Sonido al terminar</span>
-          <input
-            type="checkbox"
-            role="switch"
-            className="m3-switch"
-            checked={sound}
-            onChange={(e) => {
-              setChimeEnabled(e.target.checked)
-              haptic.light()
-            }}
-          />
-        </label>
-      </div>
+          <span className="cw-pomoset__hint">{sound ? 'Una campana breve al cerrar cada fase' : 'Solo vibración y aviso en pantalla'}</span>
+        </span>
+        <input
+          type="checkbox"
+          role="switch"
+          className="m3-switch"
+          checked={sound}
+          onChange={(e) => {
+            setChimeEnabled(e.target.checked)
+            haptic.light()
+          }}
+        />
+      </label>
       {deviceOnly && (
         <p className="cw-pomoset__note">
           <Icon name="phone_android" size={18} /> Solo en este dispositivo: el servidor no admite ciclos Pomodoro. Los bloques se registran como temporizadores normales.

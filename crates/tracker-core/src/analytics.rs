@@ -201,6 +201,36 @@ pub fn daily_totals_ms_within(
     map
 }
 
+/// Like [`daily_totals_ms_within`] but counts *unique* time: intervals of
+/// the accepted entries are merged first, so two simultaneous timers make
+/// one hour out of one hour (the Deck's «Único» total).
+pub fn daily_union_ms_within(
+    entries: &[TimeEntry],
+    tz: Tz,
+    now: DateTime<Utc>,
+    bounds: Option<Interval>,
+    filter: impl Fn(&TimeEntry) -> bool,
+) -> BTreeMap<NaiveDate, i64> {
+    let mut ivs = Vec::new();
+    for e in live(entries).filter(|e| e.kind == EntryKind::Logged && filter(e)) {
+        for iv in e.intervals(now) {
+            if let Some(iv) = match bounds {
+                Some(b) => clip(iv, b),
+                None => Some(iv),
+            } {
+                ivs.push(iv);
+            }
+        }
+    }
+    let mut map = BTreeMap::new();
+    for (s, t) in union_intervals(ivs) {
+        for slice in split_by_local_day(s, t, tz) {
+            *map.entry(slice.date).or_insert(0) += slice.ms();
+        }
+    }
+    map
+}
+
 /// Current and best streak of consecutive productive days. "Today" not yet
 /// being productive does not break the current streak.
 pub fn compute_streaks(
@@ -711,7 +741,8 @@ fn goal_progress_inner(
         local_midnight(window.0 - Duration::days(lookback_days), tz),
         end_utc,
     );
-    let day_ms = daily_totals_ms_within(entries, tz, now, Some(bounds), |e| goal.scope.matches(e));
+    // Unique time: overlapping matching timers count once.
+    let day_ms = daily_union_ms_within(entries, tz, now, Some(bounds), |e| goal.matches_entry(e));
     let sum =
         |(s, e): (NaiveDate, NaiveDate)| -> i64 { day_ms.range(s..=e).map(|(_, ms)| *ms).sum() };
     let actual = secs(sum(window));
@@ -1226,6 +1257,7 @@ mod tests {
             target_seconds: 7200,
             period: GoalPeriod::Daily,
             scope: GoalScope::All,
+            filter: None,
             start_date: None,
             end_date: None,
             archived: false,
@@ -1268,6 +1300,144 @@ mod tests {
         assert_eq!(w.period_end, date(8));
         assert_eq!(w.actual_seconds, 8 * 3600);
         assert_eq!(w.pacing_status, PacingStatus::Met);
+    }
+
+    fn goal_with(filter: Option<crate::models::GoalFilter>, scope: GoalScope) -> Goal {
+        let mut g = Goal {
+            id: Uuid::new_v4(),
+            user_id: Uuid::nil(),
+            name: "G".into(),
+            target_seconds: 7200,
+            period: GoalPeriod::Daily,
+            scope,
+            filter,
+            start_date: None,
+            end_date: None,
+            archived: false,
+            revision: 1,
+            updated_at: utc(1, 0, 0),
+            deleted_at: None,
+        };
+        g.validate().unwrap();
+        g
+    }
+
+    fn tagged(
+        user: Uuid,
+        project: Option<Uuid>,
+        tags: &[Uuid],
+        s: DateTime<Utc>,
+        e: DateTime<Utc>,
+    ) -> TimeEntry {
+        let mut t = logged(user, project, s, e);
+        t.tag_ids = tags.to_vec();
+        t
+    }
+
+    #[test]
+    fn goal_progress_counts_overlapping_timers_once() {
+        let tz = chrono_tz::UTC;
+        let u = Uuid::new_v4();
+        let p = Uuid::new_v4();
+        let all = goal_with(None, GoalScope::All);
+        // Two simultaneous timers 9:00-10:00 plus a half-overlap 9:30-10:30.
+        let entries = vec![
+            logged(u, Some(p), utc(5, 9, 0), utc(5, 10, 0)),
+            logged(u, None, utc(5, 9, 0), utc(5, 10, 0)),
+            logged(u, Some(p), utc(5, 9, 30), utc(5, 10, 30)),
+        ];
+        let g = goal_progress(&all, &entries, tz, 1, utc(5, 12, 0));
+        assert_eq!(g.actual_seconds, 5400, "union 9:00-10:30");
+        let proj = goal_with(None, GoalScope::Project(p));
+        let g = goal_progress(&proj, &entries, tz, 1, utc(5, 12, 0));
+        assert_eq!(g.actual_seconds, 5400);
+        // Non-overlapping entries keep their plain sum.
+        let apart = vec![
+            logged(u, None, utc(5, 8, 0), utc(5, 9, 0)),
+            logged(u, None, utc(5, 10, 0), utc(5, 11, 0)),
+        ];
+        assert_eq!(
+            goal_progress(&all, &apart, tz, 1, utc(5, 12, 0)).actual_seconds,
+            7200
+        );
+        // A running timer overlapping a finished one counts once too.
+        let mut running = logged(u, None, utc(5, 9, 0), utc(5, 9, 1));
+        running.end_time = None;
+        running.state = crate::models::TimerState::Running;
+        running.segments = vec![crate::models::TimerSegment {
+            started_at: utc(5, 9, 0),
+            ended_at: None,
+        }];
+        let live_now = vec![running, logged(u, None, utc(5, 9, 0), utc(5, 10, 0))];
+        assert_eq!(
+            goal_current_progress(&all, &live_now, tz, 1, utc(5, 11, 0)).actual_seconds,
+            7200
+        );
+    }
+
+    #[test]
+    fn goal_progress_honours_combined_filters() {
+        use crate::models::{GoalFilter, TagMatch};
+        let tz = chrono_tz::UTC;
+        let u = Uuid::new_v4();
+        let (p, q) = (Uuid::new_v4(), Uuid::new_v4());
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let entries = vec![
+            tagged(u, Some(p), &[a], utc(5, 8, 0), utc(5, 9, 0)),
+            tagged(u, Some(p), &[a, b], utc(5, 9, 0), utc(5, 10, 0)),
+            tagged(u, Some(q), &[a, b], utc(5, 10, 0), utc(5, 11, 0)),
+            tagged(u, Some(p), &[], utc(5, 11, 0), utc(5, 12, 0)),
+        ];
+        let at = utc(5, 13, 0);
+        let pa = goal_with(
+            Some(GoalFilter {
+                project_id: Some(p),
+                tag_ids: vec![a],
+                ..Default::default()
+            }),
+            GoalScope::All,
+        );
+        assert_eq!(pa.scope, GoalScope::Project(p), "fallback scope");
+        assert_eq!(goal_progress(&pa, &entries, tz, 1, at).actual_seconds, 7200);
+        let any = goal_with(
+            Some(GoalFilter {
+                tag_ids: vec![a, b],
+                ..Default::default()
+            }),
+            GoalScope::All,
+        );
+        assert_eq!(any.scope, GoalScope::Tag(a));
+        assert_eq!(
+            goal_progress(&any, &entries, tz, 1, at).actual_seconds,
+            3 * 3600
+        );
+        let all = goal_with(
+            Some(GoalFilter {
+                tag_ids: vec![a, b],
+                tag_match: TagMatch::All,
+                ..Default::default()
+            }),
+            GoalScope::All,
+        );
+        assert_eq!(
+            goal_progress(&all, &entries, tz, 1, at).actual_seconds,
+            7200
+        );
+        // A single-tag filter collapses into the legacy scope.
+        let single = goal_with(
+            Some(GoalFilter {
+                tag_ids: vec![b],
+                tag_match: TagMatch::All,
+                ..Default::default()
+            }),
+            GoalScope::All,
+        );
+        assert_eq!(single.scope, GoalScope::Tag(b));
+        assert!(single.filter.is_none());
+        assert_eq!(
+            goal_progress(&single, &entries, tz, 1, at).actual_seconds,
+            7200
+        );
     }
 
     #[test]

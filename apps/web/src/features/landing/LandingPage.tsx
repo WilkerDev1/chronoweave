@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Icon } from '../../components/Icon'
 import { setThemeMode } from '../../lib/store'
 import { GoogleMark } from '../auth/AuthScreen'
@@ -106,8 +106,7 @@ function drift(node: SVGSVGElement, t: number) {
 }
 
 function Threads() {
-  const ref = useRef<SVGSVGElement>(null)
-  useMotion(ref, drift)
+  const ref = useMotion(drift)
   return (
     <svg ref={ref} className="layer lp-weave" viewBox="0 0 1440 820" preserveAspectRatio="none" aria-hidden="true" fill="none">
       <path stroke="var(--cw-secondary)" d={initial[0]} />
@@ -117,10 +116,10 @@ function Threads() {
 }
 
 const flow = [
-  ['watch', 'Galaxy Watch6 Classic', 'Inicia un boceto con un toque. Si empezaste antes, gira el bisel para recuperar esos minutos.'],
+  ['watch', 'Reloj con Wear OS', 'Inicia una sesión de lectura con un toque. Si ya habías empezado, ajusta la hora de inicio.'],
   ['bluetooth', 'Android', 'Vincula el reloj por Bluetooth sin teclear códigos. Pausa o detén la sesión desde la notificación.'],
-  ['menu_book', 'Bitácora', 'Busca el bloque en El hilo del día y añade una foto del boceto o una nota de voz.'],
-  ['insights', 'Reportes y metas', 'Revisa cuánto llevas de tu meta semanal y a qué horas sueles dibujar en la matriz de 7 × 24.'],
+  ['menu_book', 'Bitácora', 'Busca el bloque en El hilo del día y añade una foto de tus apuntes o una nota de voz.'],
+  ['insights', 'Reportes y metas', 'Consulta tu meta semanal y usa la matriz de 7 × 24 para ver a qué horas sueles leer.'],
 ]
 
 function Workflow() {
@@ -186,9 +185,9 @@ export default function LandingPage(access: Access) {
         <section id="reloj" className="lp-section lp-wear">
           <div className="wrap lp-wrap">
             <div>
-              <div className="lp-eyebrow"><Icon name="watch" />Wear OS · Galaxy Watch</div>
+              <div className="lp-eyebrow"><Icon name="watch" />Wear OS</div>
               <h2>El reloj en tu muñeca</h2>
-              <p>¿Ya habías empezado? Prueba a arrastrar el bisel para ajustar el inicio. Marca un momento y vuelve a él desde la bitácora.</p>
+              <p>¿Ya habías empezado? En relojes compatibles, gira el bisel o la corona hacia la izquierda para sumar minutos o hacia la derecha para restarlos. Marca un momento y vuelve a él desde la bitácora.</p>
               <div id="privacidad">
                 <h3>Tus registros, incluso sin conexión</h3>
                 <p>El reloj guarda cada cambio y lo sincroniza por Bluetooth cuando tu teléfono Android está cerca.</p>
@@ -204,7 +203,7 @@ export default function LandingPage(access: Access) {
             <h2>ChronoWeave en tus dispositivos</h2>
             <div className="lp-downloads">
               {devices.map(([icon, name, text]) => (
-                <a key={name} href={name === 'Web' ? './#/entrar' : repo + '/releases'}>
+                <a key={name} href={name === 'Web' ? './#/entrar' : repo + '/releases/latest'}>
                   <Icon name={icon} size={30} /><strong>{name}</strong>
                   <span>{text} <Icon name="arrow_outward" size={18} /></span>
                 </a>

@@ -9,6 +9,8 @@
 // off for the session after the first `unsupported_on_desktop` answer (Linux/Windows
 // builds), so callers never need to check the platform.
 
+import { computeGoalProgress, liveGoalProgress } from './analytics'
+import { effectiveGoalFilter, isCombinedScope, normalizeGoal } from './scope'
 import type { Catalog, Goal, GoalProgress, PomodoroSession, TimeEntry } from './types'
 
 interface TauriInternals {
@@ -156,6 +158,11 @@ export interface OfflineWearInput {
   catalog: Catalog
   goals: Goal[]
   progress: Record<string, GoalProgress>
+  /** When `progress` was computed: with `tz` it ticks live while timers run (`liveGoalProgress`). */
+  progressAt?: number
+  /** Account timezone and week start, for live / locally computed goal progress. */
+  tz?: string
+  weekStart?: number
   pomodoro?: PomodoroSession | null
   /** Accent of the last server snapshot, else the preset's dark tone. */
   accentDarkHex?: string | null
@@ -207,6 +214,12 @@ function localDayBounds(now: number): [number, number] {
 }
 
 const PERIOD: Record<string, string> = { daily: 'day', weekly: 'week', monthly: 'month', custom: 'custom' }
+const PERIOD_RANK: Record<string, number> = { daily: 0, weekly: 1, monthly: 2, custom: 3 }
+
+function dedupeEntries(list: TimeEntry[]): TimeEntry[] {
+  const seen = new Set<string>()
+  return list.filter((e) => !seen.has(e.id) && !!seen.add(e.id))
+}
 
 /**
  * Optimistic `WearSnapshot` from the phone's local state, in the shape of
@@ -255,11 +268,32 @@ export function buildOfflineWearSnapshot(i: OfflineWearInput): Record<string, un
 
   const live = <T extends { archived?: boolean; deleted_at?: string | null }>(x: T) => !x.archived && !x.deleted_at
   const byName = (a: { name: string }, b: { name: string }) => a.name.toLowerCase().localeCompare(b.name.toLowerCase())
-  const goals = i.goals.filter(live)
-  const daily = goals.find((g) => g.period === 'daily')
+  // Same order as the server: period (day → custom), all-time goals first, then by name.
+  const goals = i.goals
+    .filter(live)
+    .map((g) => normalizeGoal(g))
+    .sort(
+      (a, b) =>
+        (PERIOD_RANK[a.period] ?? 9) - (PERIOD_RANK[b.period] ?? 9) ||
+        Number(a.scope.type !== 'all') - Number(b.scope.type !== 'all') ||
+        a.name.toLowerCase().localeCompare(b.name.toLowerCase()),
+    )
+  // Only an all-time daily goal describes «today's total».
+  const daily = goals.find((g) => g.period === 'daily' && g.scope.type === 'all' && !g.filter)
+  const tz = i.tz
+  const allEntries = dedupeEntries([...i.timers, ...i.entries])
   const goals_summary = goals.slice(0, MAX_WEAR_GOALS).flatMap((g) => {
-    const p = i.progress[g.id]
+    const base = i.progress[g.id]
+    let p: GoalProgress | undefined = base
+    if (tz) {
+      // Ticks with running timers; a goal created offline (no server progress yet) is computed locally.
+      p = base
+        ? liveGoalProgress(g, base, i.timers, tz, i.weekStart ?? 1, i.now, i.progressAt ?? i.now)
+        : computeGoalProgress(g, allEntries, tz, i.weekStart ?? 1, i.now)
+    }
     if (!p) return []
+    const f = effectiveGoalFilter(g)
+    const combined = isCombinedScope(g)
     return [{
       id: g.id,
       name: g.name,
@@ -267,8 +301,29 @@ export function buildOfflineWearSnapshot(i: OfflineWearInput): Record<string, un
       target_ms: Math.max(0, p.target_seconds) * 1000,
       pacing: p.pacing_status,
       ...(PERIOD[g.period] ? { period: PERIOD[g.period] } : {}),
+      scope: g.scope,
+      // Combined scope (additive, like the server): only when `scope` alone cannot say it.
+      ...(combined && f.project_id ? { project_id: f.project_id } : {}),
+      ...(combined && f.task_id ? { task_id: f.task_id } : {}),
+      ...(combined && f.tag_ids.length ? { tag_ids: f.tag_ids } : {}),
+      ...(combined && f.tag_match === 'all' ? { tag_match: 'all' } : {}),
     }]
   })
+  // Quick Start offers what the goals measure first (the lists stay alphabetical).
+  const goalProjects = new Set<string>()
+  const goalTags = new Set<string>()
+  for (const g of goals) {
+    const f = effectiveGoalFilter(g)
+    const pid = f.project_id ?? (f.task_id ? i.catalog.tasks.find((t) => t.id === f.task_id)?.project_id : undefined)
+    if (pid) goalProjects.add(pid)
+    for (const t of f.tag_ids) goalTags.add(t)
+  }
+  const pick = <T extends { id: string; name: string }>(list: T[], prio: Set<string>, max: number) =>
+    list
+      .filter(live as (x: T) => boolean)
+      .sort((a, b) => Number(!prio.has(a.id)) - Number(!prio.has(b.id)) || byName(a, b))
+      .slice(0, max)
+      .sort(byName)
 
   const pomodoro = i.pomodoro && i.pomodoro.focus_seconds > 0
     ? {
@@ -298,15 +353,9 @@ export function buildOfflineWearSnapshot(i: OfflineWearInput): Record<string, un
       .sort((a, b) => a.sort_order - b.sort_order)
       .map((q) => ({ id: q.id, name: q.name, color: q.color, ...(q.icon ? { icon: q.icon } : {}) })),
     goals_summary,
-    projects: i.catalog.projects
-      .filter(live)
-      .sort(byName)
-      .slice(0, MAX_WEAR_PROJECTS)
+    projects: pick(i.catalog.projects, goalProjects, MAX_WEAR_PROJECTS)
       .map((p) => ({ id: p.id, name: p.name, color: p.color, ...(p.icon ? { icon: p.icon } : {}) })),
-    tags: i.catalog.tags
-      .filter(live)
-      .sort(byName)
-      .slice(0, MAX_WEAR_TAGS)
+    tags: pick(i.catalog.tags, goalTags, MAX_WEAR_TAGS)
       .map((t) => ({ id: t.id, name: t.name, ...(t.color ? { color: t.color } : {}), ...(t.icon ? { icon: t.icon } : {}) })),
     ...(accent ? { accent_dark_hex: accent } : {}),
     ...(pomodoro ? { pomodoro } : {}),

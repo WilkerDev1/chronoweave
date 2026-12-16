@@ -23,7 +23,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -87,8 +86,9 @@ fun rememberNowState(ticking: Boolean): State<Long> {
 fun rememberNow(ticking: Boolean): Long = rememberNowState(ticking).value
 
 /**
- * Ambient frame: pure black, no filled shapes, no seconds, no motion. A small static time + active count +
- * focused timer in h:mm. Shifts a few px each minute when burn-in protection is required.
+ * Ambient frame: pure black, no filled shapes, no seconds, no motion, no bezel and no haptics. Only the time, the
+ * focused clock to the minute and the active count; never a name. Low-bit panels get pure white, and the frame
+ * shifts a few px each minute when burn-in protection is required.
  */
 @Composable
 fun AmbientScreen(state: WearState?, ambient: AmbientUi) {
@@ -116,24 +116,18 @@ fun AmbientScreen(state: WearState?, ambient: AmbientUi) {
             Spacer(Modifier.height(8.dp))
             if (state != null) {
                 val focused = state.focusedTimer
-                Text(GlanceText.countLabel(context, state), style = ChronoType.meta, color = fg, textAlign = TextAlign.Center)
-                // Static Pomodoro phase (no seconds, no ring fill) so the wrist still tells focus from break.
-                GlanceText.pomodoroLabel(context, state)?.let { Text(it, style = ChronoType.meta, color = fg, maxLines = 1) }
+                val count = GlanceText.countLabel(context, state)
                 if (focused != null) {
-                    val title = GlanceText.title(context, state, focused)
                     val hm = TimeMath.hm(focused.currentElapsedMs(now))
-                    Spacer(Modifier.height(4.dp))
-                    Text(title, style = ChronoType.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         hm,
                         style = ChronoType.elapsedHero,
                         color = Color.White,
-                        modifier = Modifier.semantics { contentDescription = "$title $hm" },
+                        modifier = Modifier.semantics { contentDescription = "$hm, $count" },
                     )
+                    Spacer(Modifier.height(4.dp))
                 }
-                if (state.pendingActions.isNotEmpty()) {
-                    Text("⟳ ${state.pendingActions.size}", style = ChronoType.meta, color = fg)
-                }
+                Text(count, style = ChronoType.meta, color = fg, textAlign = TextAlign.Center, maxLines = 1)
             }
         }
     }

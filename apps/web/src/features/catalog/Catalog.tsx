@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { SWATCH_GLYPHS, SWATCH_LABELS, seriesOrder, swatchHex, swatchKey, swatchVar, type ProjectColor } from '../../lib/colors'
-import { useLookup } from '../../lib/lookup'
+import { useLookup, type Lookup } from '../../lib/lookup'
+import { navigateWithIntent } from '../../lib/navigation'
+import { canonicalFilter, compactFilter, effectiveGoalFilter } from '../../lib/scope'
 import { haptic } from '../../lib/haptics'
 import { deleteCatalogItem, saveCatalogItem, showSnack, useApp, type CatalogKind } from '../../lib/store'
-import type { Client, Project, QuickActivity, Tag, Task } from '../../lib/types'
+import type { Client, Goal, GoalFilter, Project, QuickActivity, Tag, Task } from '../../lib/types'
 import { AssignPicker, type Assignment } from '../../components/AssignPicker'
 import { EmptyState } from '../../components/EmptyState'
 import { Icon } from '../../components/Icon'
@@ -14,8 +16,23 @@ import { Sheet } from '../../components/Sheet'
 import { CwSelect } from '../../components/CwSelect'
 import { dirtyAttr } from '../../components/dirty'
 import { useCompact } from '../deck/useMedia'
+import { GoalLine, RowMenu, goalsForProject, goalsForTag, startScopePomodoro, startScopeTimer, type RowMenuItem } from './scopeActions'
+import '../../styles/wave5-front-b.css'
 
 const tagIcon = (t: Client | Tag): string | null => ('icon' in t && t.icon?.trim()) || null
+
+const openGoal = (g: Goal) => navigateWithIntent({ route: 'goals', highlightGoalId: g.id })
+
+/** Actions shared by a project or tag row: start, Pomodoro, new goal and the views filtered by it. */
+function scopeMenu(filter: GoalFilter, lk: Lookup, views: { journal: () => void; reports: () => void }): RowMenuItem[] {
+  return [
+    { key: 'start', icon: 'play_arrow', label: 'Iniciar temporizador', onSelect: () => void startScopeTimer(filter, lk) },
+    { key: 'pomodoro', icon: 'timer', label: 'Pomodoro', onSelect: () => startScopePomodoro(filter, lk) },
+    { key: 'goal', icon: 'flag', label: 'Nueva meta', onSelect: () => navigateWithIntent({ route: 'goals', createFilter: compactFilter(canonicalFilter(filter)) }) },
+    { key: 'journal', icon: 'auto_stories', label: 'Ver en Bitácora', onSelect: views.journal },
+    { key: 'reports', icon: 'bar_chart', label: 'Ver en Reportes', onSelect: views.reports },
+  ]
+}
 
 type Tab = 'projects' | 'tasks' | 'clients' | 'tags' | 'quick_activities'
 const TABS: Array<{ id: Tab; label: string; icon: string; add: string }> = [
@@ -248,7 +265,7 @@ function InlineAdd({ placeholder, onAdd }: { placeholder: string; onAdd: (name: 
 // ---------------------------------------------------------------------------
 
 function ProjectsTab({ creating, onCreated }: TabProps) {
-  const { catalog } = useApp()
+  const { catalog, goals, settings } = useApp()
   const lk = useLookup(catalog)
   const [editing, setEditing] = useState<Project | 'new' | null>(null)
   return (
@@ -260,6 +277,7 @@ function ProjectsTab({ creating, onCreated }: TabProps) {
           {lk.projects.map((p) => {
             const client = lk.client(p.client_id)
             const tasks = lk.tasksOf(p.id).length
+            const projectGoals = goalsForProject(goals, p.id, lk)
             return (
               <li key={p.id} className="cat-row" data-archived={p.archived ? 'true' : undefined}>
                 <span className="cat-symbol">
@@ -279,6 +297,7 @@ function ProjectsTab({ creating, onCreated }: TabProps) {
                       {p.archived && <span className="tag-pill">Archivado</span>}
                     </span>
                   )}
+                  <GoalLine goals={projectGoals} lk={lk} df={settings.duration_format} onOpen={openGoal} />
                 </span>
                 <span className="cat-count muted">
                   <span className="cw-metric">{tasks}</span> {tasks === 1 ? 'tarea' : 'tareas'}
@@ -297,6 +316,13 @@ function ProjectsTab({ creating, onCreated }: TabProps) {
                   <button type="button" className="icon-btn" aria-label={`Editar ${p.name}`} title="Editar" onClick={() => setEditing(p)}>
                     <Icon name="edit" />
                   </button>
+                  <RowMenu
+                    label={`Acciones de ${p.name}`}
+                    items={scopeMenu({ project_id: p.id }, lk, {
+                      journal: () => navigateWithIntent({ route: 'journal', projectId: p.id }),
+                      reports: () => navigateWithIntent({ route: 'reports', projectIds: [p.id] }),
+                    })}
+                  />
                 </span>
               </li>
             )
@@ -317,6 +343,16 @@ function ProjectsTab({ creating, onCreated }: TabProps) {
 
 function ProjectForm({ editing, onClose, clients }: { editing: Project | 'new' | null; onClose: () => void; clients: Client[] }) {
   const p = editing && editing !== 'new' ? editing : null
+  const { goals, catalog } = useApp()
+  const lk = useLookup(catalog)
+  // Goals (also archived ones) whose scope names this project or one of its tasks.
+  const affectedGoals = p
+    ? goals.filter((g) => {
+        if (g.deleted_at) return false
+        const f = effectiveGoalFilter(g)
+        return f.project_id === p.id || (!!f.task_id && lk.task(f.task_id)?.project_id === p.id)
+      })
+    : []
   const [name, setName] = useState('')
   const [color, setColor] = useState<ProjectColor>('copper')
   const [clientId, setClientId] = useState('')
@@ -412,6 +448,23 @@ function ProjectForm({ editing, onClose, clients }: { editing: Project | 'new' |
           <p className="form-error" role="alert">
             Se eliminarán también sus tareas. Los registros conservan su tiempo sin proyecto.
           </p>
+        )}
+        {confirmDelete && affectedGoals.length > 0 && (
+          <div className="w5b-goal-warning" role="alert">
+            <Icon name="flag" size={20} />
+            <div>
+              <p className="w5b-goal-warning-title">
+                {affectedGoals.length === 1 ? '1 meta apunta a este proyecto' : `${affectedGoals.length} metas apuntan a este proyecto`}
+              </p>
+              <p className="w5b-goal-warning-body">
+                {affectedGoals
+                  .slice(0, 3)
+                  .map((g) => `«${g.name}»`)
+                  .join(', ')}
+                {affectedGoals.length > 3 ? ` y ${affectedGoals.length - 3} más` : ''}. Dejarán de sumar tiempo nuevo hasta que cambies su alcance en Metas.
+              </p>
+            </div>
+          </div>
         )}
       </form>
     </Sheet>
@@ -537,14 +590,20 @@ function AutoClose({ onClose }: { onClose: () => void }) {
 // ---------------------------------------------------------------------------
 
 function SimpleTab({ kind, noun, icon, creating, onCreated }: { kind: Extract<CatalogKind, 'clients' | 'tags'>; noun: string; icon: string } & TabProps) {
-  const { catalog } = useApp()
+  const { catalog, goals, settings } = useApp()
+  const lk = useLookup(catalog)
   const items = [...(catalog[kind] as Array<Client | Tag>)].sort((a, b) => a.name.localeCompare(b.name, 'es'))
   const [editing, setEditing] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [newIcon, setNewIcon] = useState<string | null>(null)
+  const [newColor, setNewColor] = useState<ProjectColor | null>(null)
+  const [coloring, setColoring] = useState<Tag | null>(null)
   const isClient = kind === 'clients'
   useEffect(() => {
-    if (creating) setNewIcon(null)
+    if (creating) {
+      setNewIcon(null)
+      setNewColor(null)
+    }
   }, [creating])
   return (
     <>
@@ -589,9 +648,11 @@ function SimpleTab({ kind, noun, icon, creating, onCreated }: { kind: Extract<Ca
                       <span className="tag-pill">Archivado</span>
                     </span>
                   )}
+                  {!isClient && <GoalLine goals={goalsForTag(goals, it.id)} lk={lk} df={settings.duration_format} onOpen={openGoal} />}
                 </span>
               )}
               <span className="cat-actions">
+                {!isClient && <TagColorButton tag={it as Tag} onOpen={() => setColoring(it as Tag)} />}
                 <button type="button" className="text-btn" onClick={() => void saveCatalogItem<Client | Tag>(kind, it.id, { archived: !it.archived })}>
                   {it.archived ? 'Restaurar' : 'Archivar'}
                 </button>
@@ -610,6 +671,15 @@ function SimpleTab({ kind, noun, icon, creating, onCreated }: { kind: Extract<Ca
                 <button type="button" className="icon-btn" aria-label={`Eliminar ${it.name}`} title="Eliminar" onClick={() => void deleteCatalogItem(kind, it.id)}>
                   <Icon name="delete" />
                 </button>
+                {!isClient && (
+                  <RowMenu
+                    label={`Acciones de ${it.name}`}
+                    items={scopeMenu({ tag_ids: [it.id] }, lk, {
+                      journal: () => navigateWithIntent({ route: 'journal', tagIds: [it.id] }),
+                      reports: () => navigateWithIntent({ route: 'reports', tagIds: [it.id] }),
+                    })}
+                  />
+                )}
               </span>
             </li>
           ))}
@@ -620,20 +690,98 @@ function SimpleTab({ kind, noun, icon, creating, onCreated }: { kind: Extract<Ca
         title={isClient ? 'Nuevo cliente' : 'Nueva etiqueta'}
         label={isClient ? 'Empresa o persona' : `Nombre de la ${noun}`}
         onClose={onCreated}
-        onSave={(name) => void (isClient ? saveCatalogItem<Client>(kind, null, { name }) : saveCatalogItem<Tag>('tags', null, { name, icon: newIcon }))}
+        onSave={(name) =>
+          void (isClient
+            ? saveCatalogItem<Client>(kind, null, { name })
+            : saveCatalogItem<Tag>('tags', null, { name, icon: newIcon, color: newColor ? swatchHex(newColor) : null }))
+        }
       >
         {!isClient && (
-          <div className="field">
-            <span className="field-label">Distintivo (opcional)</span>
-            <EmojiPicker value={newIcon} label="Distintivo de la etiqueta" onChange={setNewIcon} />
-          </div>
+          <>
+            <div className="field">
+              <span className="field-label">Distintivo (opcional)</span>
+              <EmojiPicker value={newIcon} color={newColor ? swatchHex(newColor) : undefined} label="Distintivo de la etiqueta" onChange={setNewIcon} />
+            </div>
+            <div className="field">
+              <span className="field-label">Color (opcional)</span>
+              <TagSwatches value={newColor} onChange={setNewColor} />
+            </div>
+          </>
         )}
       </NameSheet>
+      <TagColorSheet tag={coloring} onClose={() => setColoring(null)} />
     </>
   )
 }
 
 // ---------------------------------------------------------------------------
+
+/** ChronoWeave swatches plus «Sin color» (tags may have none). */
+function TagSwatches({ value, onChange }: { value: ProjectColor | null; onChange: (k: ProjectColor | null) => void }) {
+  return (
+    <div className="w5b-tag-swatches">
+      <SwatchPicker value={value ?? ('' as ProjectColor)} onChange={onChange} />
+      <button type="button" className="w5b-no-color" aria-pressed={value === null} onClick={() => onChange(null)}>
+        <Icon name="format_color_reset" size={18} /> Sin color
+      </button>
+    </div>
+  )
+}
+
+function TagColorButton({ tag, onOpen }: { tag: Tag; onOpen: () => void }) {
+  const has = !!tag.color?.trim()
+  const key = has ? swatchKey(tag.color) : null
+  return (
+    <button
+      type="button"
+      className="icon-btn w5b-color-btn"
+      aria-label={`Color de ${tag.name}: ${key ? SWATCH_LABELS[key] : 'sin color'}`}
+      title="Color"
+      onClick={onOpen}
+    >
+      {key ? (
+        <span className="w5b-color-chip" aria-hidden="true" style={{ ['--w5b-ink' as string]: swatchVar(key) }}>
+          {SWATCH_GLYPHS[key]}
+        </span>
+      ) : (
+        <Icon name="palette" />
+      )}
+    </button>
+  )
+}
+
+function TagColorSheet({ tag, onClose }: { tag: Tag | null; onClose: () => void }) {
+  const [color, setColor] = useState<ProjectColor | null>(null)
+  useEffect(() => {
+    if (tag) setColor(tag.color?.trim() ? swatchKey(tag.color) : null)
+  }, [tag])
+  const save = async () => {
+    if (!tag) return
+    await saveCatalogItem<Tag>('tags', tag.id, { color: color ? swatchHex(color) : null })
+    haptic.confirm()
+    onClose()
+  }
+  return (
+    <Sheet
+      open={!!tag}
+      onClose={onClose}
+      title={tag ? `Color de #${tag.name}` : 'Color'}
+      footer={
+        <>
+          <span className="spacer" />
+          <button type="button" className="cw-button" onClick={() => void save()}>
+            Guardar
+          </button>
+        </>
+      }
+    >
+      <div className="form-stack">
+        <p className="muted small">Las metas y gráficos de esta etiqueta heredan su color cuando no hay proyecto.</p>
+        <TagSwatches value={color} onChange={setColor} />
+      </div>
+    </Sheet>
+  )
+}
 
 const ICON_CHOICES = ['bolt', 'code', 'edit_note', 'menu_book', 'call', 'groups', 'fitness_center', 'school', 'brush', 'mail', 'coffee', 'self_improvement']
 const ICON_LABELS: Record<string, string> = {

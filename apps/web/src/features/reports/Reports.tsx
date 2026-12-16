@@ -20,6 +20,8 @@ import { useCompact, useMedia } from '../deck/useMedia'
 import { onTablistKey } from '../../components/tabs'
 import { ActivityGrid, Donut, Heatmap, ProportionBar, StackedBars, type DonutSlice } from './Charts'
 import { ReportHint } from './ReportHint'
+import { ReportGoals } from './ReportGoals'
+import { useNavIntent } from '../../lib/navigation'
 import { prefersBar } from './reportHint'
 import './reportActions.css'
 import './reports-desktop.css'
@@ -152,6 +154,24 @@ export function Reports() {
     storage.setUi('reports.focus', m)
     haptic.light()
   }
+
+  // «Ver en Reportes» (Catálogo, Metas, Bitácora): the intent's filters and range replace the current ones.
+  useNavIntent('reports', (intent) => {
+    const uniq = (ids?: string[]) => (ids ?? []).filter((id, i, all) => !!id && all.indexOf(id) === i)
+    setProjectIds(uniq(intent.projectIds))
+    setTagIds(uniq(intent.tagIds))
+    const isKey = (k?: string) => !!k && /^\d{4}-\d{2}-\d{2}$/.test(k)
+    if (isKey(intent.from) || isKey(intent.toDate)) {
+      const a = isKey(intent.from) ? intent.from! : intent.toDate!
+      const b = isKey(intent.toDate) ? intent.toDate! : today
+      setCustomFrom(a <= b ? a : b)
+      setCustomTo(a <= b ? b : a)
+      // Not remembered as the default period: it is this visit's range.
+      setPeriodState('custom')
+      setOffset(0)
+    }
+    pageRef.current?.closest('.shell-main')?.scrollTo({ top: 0 })
+  })
 
   const openFilters = () => {
     haptic.light()
@@ -611,6 +631,7 @@ export function Reports() {
           df={df}
           fallbackFocusId="rd-total-title"
         />
+        <ReportGoals projectIds={projectIds} tagIds={tagIds} lk={lk} df={df} />
         <div className="rd-charts">
           <section className="report-section rd-bars" aria-labelledby="rd-bars-title">
             <h2 id="rd-bars-title" className="report-section-title">
@@ -850,6 +871,7 @@ export function Reports() {
                     df={df}
                     fallbackFocusId="total-title"
                   />
+                  <ReportGoals projectIds={projectIds} tagIds={tagIds} lk={lk} df={df} />
                   <StackedBars
                     days={bars}
                     lk={lk}

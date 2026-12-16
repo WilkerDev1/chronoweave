@@ -1117,6 +1117,107 @@ impl GoalScope {
     }
 }
 
+/// How a [`GoalFilter`] with several tags matches an entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TagMatch {
+    /// The entry carries at least one of the tags.
+    #[default]
+    Any,
+    /// The entry carries every tag.
+    All,
+}
+
+impl TagMatch {
+    fn is_any(&self) -> bool {
+        *self == Self::Any
+    }
+}
+
+/// Combined goal scope (additive to [`GoalScope`]): every present condition
+/// must hold. JSON omits `None` / empty / default fields, so `{}` = all time.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub struct GoalFilter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tag_ids: Vec<Uuid>,
+    #[serde(default, skip_serializing_if = "TagMatch::is_any")]
+    pub tag_match: TagMatch,
+}
+
+impl GoalFilter {
+    /// The filter equivalent to a single-scope goal.
+    pub fn from_scope(scope: GoalScope) -> Self {
+        match scope {
+            GoalScope::All => Self::default(),
+            GoalScope::Project(id) => Self {
+                project_id: Some(id),
+                ..Self::default()
+            },
+            GoalScope::Task(id) => Self {
+                task_id: Some(id),
+                ..Self::default()
+            },
+            GoalScope::Tag(id) => Self {
+                tag_ids: vec![id],
+                ..Self::default()
+            },
+        }
+    }
+
+    pub fn matches(&self, entry: &TimeEntry) -> bool {
+        if self.project_id.is_some_and(|p| entry.project_id != Some(p)) {
+            return false;
+        }
+        if self.task_id.is_some_and(|t| entry.task_id != Some(t)) {
+            return false;
+        }
+        if self.tag_ids.is_empty() {
+            return true;
+        }
+        match self.tag_match {
+            TagMatch::Any => self.tag_ids.iter().any(|t| entry.tag_ids.contains(t)),
+            TagMatch::All => self.tag_ids.iter().all(|t| entry.tag_ids.contains(t)),
+        }
+    }
+
+    /// Canonical form: duplicate tags dropped, `tag_match` reset to `Any`
+    /// unless several tags make it meaningful.
+    pub fn canonical(mut self) -> Self {
+        let mut seen = std::collections::HashSet::with_capacity(self.tag_ids.len());
+        self.tag_ids.retain(|t| seen.insert(*t));
+        if self.tag_ids.len() < 2 {
+            self.tag_match = TagMatch::Any;
+        }
+        self
+    }
+
+    /// `(scope, filter)`: a filter one [`GoalScope`] can express collapses
+    /// into it (`filter = None`); a combined one keeps the filter plus a
+    /// fallback scope (task, else project, else first tag) older clients
+    /// still parse.
+    pub fn to_scope(&self) -> (GoalScope, Option<GoalFilter>) {
+        let f = self.clone().canonical();
+        match (f.project_id, f.task_id, f.tag_ids.as_slice()) {
+            (None, None, []) => (GoalScope::All, None),
+            (Some(p), None, []) => (GoalScope::Project(p), None),
+            (_, Some(t), []) => (GoalScope::Task(t), None),
+            (None, None, [tag]) => (GoalScope::Tag(*tag), None),
+            (p, t, tags) => {
+                let fallback = match (t, p) {
+                    (Some(t), _) => GoalScope::Task(t),
+                    (None, Some(p)) => GoalScope::Project(p),
+                    (None, None) => GoalScope::Tag(tags[0]),
+                };
+                (fallback, Some(f))
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Goal {
     pub id: Uuid,
@@ -1128,6 +1229,11 @@ pub struct Goal {
     pub target_seconds: i64,
     pub period: GoalPeriod,
     pub scope: GoalScope,
+    /// Combined scope (project + task + tags). When present it is the source
+    /// of truth and `scope` holds a fallback for older clients; absent for
+    /// goals a single `scope` describes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<GoalFilter>,
     #[serde(default)]
     pub start_date: Option<NaiveDate>,
     #[serde(default)]
@@ -1142,7 +1248,32 @@ pub struct Goal {
 }
 
 impl Goal {
+    /// What counts toward the goal: `filter` when present, else `scope`.
+    pub fn effective_filter(&self) -> GoalFilter {
+        self.filter
+            .clone()
+            .unwrap_or_else(|| GoalFilter::from_scope(self.scope))
+    }
+
+    /// Keeps `scope` and `filter` in step (see [`GoalFilter::to_scope`]).
+    pub fn normalize_scope(&mut self) {
+        let (scope, filter) = self.effective_filter().to_scope();
+        self.scope = scope;
+        self.filter = filter;
+    }
+
+    pub fn matches_entry(&self, entry: &TimeEntry) -> bool {
+        match &self.filter {
+            Some(f) => f.matches(entry),
+            None => self.scope.matches(entry),
+        }
+    }
+
     pub fn validate(&mut self) -> CoreResult<()> {
+        if let Some(f) = &self.filter {
+            validate_tag_ids("filter.tag_ids", &f.tag_ids)?;
+        }
+        self.normalize_scope();
         self.name = validate_name("name", &self.name)?;
         if self.target_seconds <= 0 || self.target_seconds > MAX_GOAL_TARGET_SECONDS {
             return Err(CoreError::validation(
@@ -1925,6 +2056,198 @@ mod tests {
             serde_json::from_str(r#"{"theme_mode":"dark","time_format":"12h"}"#).unwrap();
         assert_eq!(parsed.theme_mode, ThemeMode::Dark);
         assert!(parsed.allow_multiple_timers);
+    }
+
+    fn goal(scope: GoalScope, filter: Option<GoalFilter>) -> Goal {
+        Goal {
+            id: Uuid::new_v4(),
+            user_id: Uuid::nil(),
+            name: "Meta".into(),
+            target_seconds: 3600,
+            period: GoalPeriod::Weekly,
+            scope,
+            filter,
+            start_date: None,
+            end_date: None,
+            archived: false,
+            revision: 0,
+            updated_at: Utc::now(),
+            deleted_at: None,
+        }
+    }
+
+    #[test]
+    fn goal_filter_normalizes_scope_both_ways() {
+        let (p, t, a, b) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
+        let f = |project_id, task_id, tag_ids: Vec<Uuid>, tag_match| GoalFilter {
+            project_id,
+            task_id,
+            tag_ids,
+            tag_match,
+        };
+        // (filter, expected scope, filter kept?)
+        let table = [
+            (f(None, None, vec![], TagMatch::All), GoalScope::All, false),
+            (
+                f(Some(p), None, vec![], TagMatch::Any),
+                GoalScope::Project(p),
+                false,
+            ),
+            (
+                f(Some(p), Some(t), vec![], TagMatch::Any),
+                GoalScope::Task(t),
+                false,
+            ),
+            (
+                f(None, Some(t), vec![], TagMatch::Any),
+                GoalScope::Task(t),
+                false,
+            ),
+            (
+                f(None, None, vec![a], TagMatch::All),
+                GoalScope::Tag(a),
+                false,
+            ),
+            (
+                f(None, None, vec![a, b], TagMatch::Any),
+                GoalScope::Tag(a),
+                true,
+            ),
+            (
+                f(Some(p), None, vec![a], TagMatch::Any),
+                GoalScope::Project(p),
+                true,
+            ),
+            (
+                f(Some(p), Some(t), vec![b], TagMatch::Any),
+                GoalScope::Task(t),
+                true,
+            ),
+            (
+                f(None, Some(t), vec![a, b], TagMatch::All),
+                GoalScope::Task(t),
+                true,
+            ),
+        ];
+        for (filter, scope, kept) in table {
+            let mut g = goal(GoalScope::All, Some(filter.clone()));
+            g.validate().unwrap();
+            assert_eq!(g.scope, scope, "{filter:?}");
+            assert_eq!(g.filter.is_some(), kept, "{filter:?}");
+            if kept {
+                assert_eq!(g.filter.as_ref(), Some(&filter));
+            }
+            // Idempotent.
+            let before = g.clone();
+            g.validate().unwrap();
+            assert_eq!(g, before);
+        }
+        // Legacy single scopes never grow a filter.
+        for scope in [
+            GoalScope::All,
+            GoalScope::Project(p),
+            GoalScope::Task(t),
+            GoalScope::Tag(a),
+        ] {
+            let mut g = goal(scope, None);
+            g.validate().unwrap();
+            assert_eq!((g.scope, g.filter.is_none()), (scope, true));
+            assert_eq!(g.effective_filter(), GoalFilter::from_scope(scope));
+        }
+        // Single-tag `all` canonicalizes to the default match.
+        let one = f(Some(p), None, vec![a, a], TagMatch::All).canonical();
+        assert_eq!(one.tag_ids, vec![a]);
+        assert_eq!(one.tag_match, TagMatch::Any);
+        // Duplicate tags in a stored filter are rejected by validation.
+        let mut dup = goal(
+            GoalScope::All,
+            Some(f(None, None, vec![a, a], TagMatch::Any)),
+        );
+        assert!(dup.validate().is_err());
+    }
+
+    #[test]
+    fn goal_filter_json_is_additive() {
+        let (p, a, b) = (Uuid::nil(), Uuid::from_u128(1), Uuid::from_u128(2));
+        let mut g = goal(
+            GoalScope::All,
+            Some(GoalFilter {
+                project_id: Some(p),
+                tag_ids: vec![a, b],
+                tag_match: TagMatch::All,
+                task_id: None,
+            }),
+        );
+        g.validate().unwrap();
+        let v = serde_json::to_value(&g).unwrap();
+        assert_eq!(v["scope"], serde_json::json!({"type": "project", "id": p}));
+        assert_eq!(
+            v["filter"],
+            serde_json::json!({"project_id": p, "tag_ids": [a, b], "tag_match": "all"})
+        );
+        // Older documents (no filter) still parse; simple goals omit it.
+        let mut legacy = v.clone();
+        legacy.as_object_mut().unwrap().remove("filter");
+        let parsed: Goal = serde_json::from_value(legacy).unwrap();
+        assert_eq!(parsed.filter, None);
+        let mut simple = goal(GoalScope::Tag(a), None);
+        simple.validate().unwrap();
+        assert!(
+            serde_json::to_value(&simple)
+                .unwrap()
+                .get("filter")
+                .is_none()
+        );
+        let parsed: GoalFilter = serde_json::from_str("{}").unwrap();
+        assert_eq!(parsed, GoalFilter::default());
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), "{}");
+    }
+
+    #[test]
+    fn goal_matches_entry_by_filter() {
+        let (p, t, a, b) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
+        let mut e = TimeEntry::start_running(
+            Uuid::new_v4(),
+            Uuid::nil(),
+            EntryFields {
+                project_id: Some(p),
+                task_id: Some(t),
+                tag_ids: vec![a],
+                ..Default::default()
+            },
+            Utc::now(),
+            Utc::now(),
+        );
+        let mut g = goal(
+            GoalScope::All,
+            Some(GoalFilter {
+                project_id: Some(p),
+                tag_ids: vec![a, b],
+                tag_match: TagMatch::All,
+                task_id: None,
+            }),
+        );
+        g.validate().unwrap();
+        assert!(!g.matches_entry(&e));
+        e.tag_ids.push(b);
+        assert!(g.matches_entry(&e));
+        g.filter.as_mut().unwrap().tag_match = TagMatch::Any;
+        e.tag_ids = vec![b];
+        assert!(g.matches_entry(&e));
+        e.project_id = None;
+        assert!(!g.matches_entry(&e));
+        let task = goal(GoalScope::Task(t), None);
+        assert!(task.matches_entry(&e));
     }
 
     #[test]

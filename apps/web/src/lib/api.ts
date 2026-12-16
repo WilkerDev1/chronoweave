@@ -568,6 +568,24 @@ function parseSupabase(raw: unknown): SupabaseAuthConfig | null {
 /** Inside the native Android app (Tauri on Android), not an Android browser. */
 export const isNativeAndroid = () => isTauri() && typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)
 
+/** Inside the native Desktop app (Tauri on Linux/macOS/Windows, not Android). */
+export const isNativeDesktop = () => isTauri() && !isNativeAndroid()
+
+/**
+ * Starts the ephemeral localhost OAuth callback server on desktop Tauri and
+ * returns its `http://127.0.0.1:<port>/auth/callback` redirect URI.
+ */
+export async function startDesktopOAuthLoopback(): Promise<string | null> {
+  const t = tauri()
+  if (!t || !isNativeDesktop()) return null
+  try {
+    const uri = await t.invoke('start_oauth_loopback')
+    return typeof uri === 'string' && uri.startsWith('http://127.0.0.1:') ? uri : null
+  } catch {
+    return null
+  }
+}
+
 /**
  * Opens a URL outside the app: the real system browser on Android (via MainActivity's
  * `__cwAndroid.openBrowser` Intent.ACTION_VIEW, never inside the embedded WebView),

@@ -483,6 +483,7 @@ async fn goals_carry_scope_and_end_and_daily_target_is_all_scoped() {
                 scope: GoalScope::Project(p.id),
                 start_date: None,
                 end_date: None,
+                filter: None,
             },
         )
         .await
@@ -507,6 +508,7 @@ async fn goals_carry_scope_and_end_and_daily_target_is_all_scoped() {
                 scope: GoalScope::All,
                 start_date: None,
                 end_date: None,
+                filter: None,
             },
         )
         .await
@@ -522,6 +524,7 @@ async fn goals_carry_scope_and_end_and_daily_target_is_all_scoped() {
                 scope: GoalScope::All,
                 start_date: None,
                 end_date: None,
+                filter: None,
             },
         )
         .await

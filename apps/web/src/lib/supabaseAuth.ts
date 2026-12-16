@@ -211,7 +211,9 @@ export function extractOAuthCallback(url: string, opts: { acceptCode?: boolean }
   const acceptCode = opts.acceptCode ?? true
   const query = u.searchParams
   const hash = new URLSearchParams(u.hash.replace(/^#\/?/, ''))
-  const native = u.protocol === 'chronoweave:'
+  const native =
+    u.protocol === 'chronoweave:' ||
+    (u.protocol === 'http:' && u.hostname === '127.0.0.1' && u.pathname === '/auth/callback')
 
   for (const p of [query, hash]) {
     const desc = p.get('error_description')

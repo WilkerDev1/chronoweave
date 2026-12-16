@@ -2,14 +2,22 @@
 
 package dev.chronoweave.wear.sync
 
+import dev.chronoweave.wear.data.DraftKind
+import dev.chronoweave.wear.data.EntryText
 import dev.chronoweave.wear.data.FREE_TIMER_COLOR_HEX
 import dev.chronoweave.wear.data.GoalPeriod
+import dev.chronoweave.wear.data.GoalScopeType
 import dev.chronoweave.wear.data.Pacing
 import dev.chronoweave.wear.data.PendingWearAction
 import dev.chronoweave.wear.data.PomodoroPhase
 import dev.chronoweave.wear.data.WearPomodoro
 import dev.chronoweave.wear.data.TimerState
 import dev.chronoweave.wear.data.WearActionType
+import dev.chronoweave.wear.data.WearDay
+import dev.chronoweave.wear.data.WearDayBlock
+import dev.chronoweave.wear.data.WearDayMark
+import dev.chronoweave.wear.data.WearDayTint
+import dev.chronoweave.wear.data.WearGoalScope
 import dev.chronoweave.wear.data.WearGoalSummary
 import dev.chronoweave.wear.data.WearProject
 import dev.chronoweave.wear.data.WearTag
@@ -19,9 +27,14 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNames
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 
 /**
  * Canonical Wear wire contract, shared byte-for-byte with the Rust `tracker-server`
@@ -76,7 +89,13 @@ object WearProtocol {
     const val MAX_FOCUS_TARGET_SECS = 24L * 60L * 60L
     const val MAX_ENTRY_CLIENT_REF_CHARS = 128
 
-    private val CLIENT_ACTION_ID = Regex("^[A-Za-z0-9_-]{8,64}$")
+    /** A plain `client_ts_ms` is only honoured for 10 min by the server: retained gestures ask for a replay before that. */
+    const val OFFLINE_MARK_AGE_MS = 5L * 60_000L
+    /** Oldest replay the server accepts (its receipt retention). */
+    const val MAX_OFFLINE_AGE_MS = 30L * 24L * 60L * 60_000L
+
+    // Same rule as the phone bridge: the spec examples use ids as short as `a1`.
+    private val CLIENT_ACTION_ID = Regex("^[A-Za-z0-9_-]{1,64}$")
     private val SIX_DIGITS = Regex("^[0-9]{6}$")
 
     fun isValidClientActionId(id: String): Boolean = CLIENT_ACTION_ID.matches(id)
@@ -123,6 +142,10 @@ data class TimerDto(
     @SerialName("focus_target_secs") val focusTargetSecs: Long? = null,
     /** Optional emoji of the entry's activity (falls back to the favorite's icon, then the color dot). */
     val icon: String? = null,
+    /** With [tagIds] and [revision] present, an omitted project means "no project"; without them the scope is unknown. */
+    @SerialName("project_id") val projectId: String? = null,
+    @SerialName("tag_ids") val tagIds: List<String>? = null,
+    val revision: Long? = null,
 ) {
     val isRunning: Boolean
         get() = state?.equals("running", ignoreCase = true) ?: (runningSinceMs != null)
@@ -168,7 +191,20 @@ data class GoalDto(
     /** Optional extensions (not part of the canonical server payload). */
     @JsonNames("color_hex") val color: String? = null,
     @SerialName("activity_ids") val activityIds: List<String> = emptyList(),
+    /** Server `GoalScope`: `{"type":"all"}` or `{"type":"project|tag|task","id":"…"}`. */
+    val scope: GoalScopeDto? = null,
+    /** Exclusive end of the account's current period. */
+    @SerialName("until_ms") val untilMs: Long? = null,
 )
+
+@Serializable
+data class GoalScopeDto(val type: String = "", val id: String? = null) {
+    fun toModel(): WearGoalScope? {
+        val t = GoalScopeType.parse(type) ?: return null
+        if (t != GoalScopeType.ALL && id.isNullOrBlank()) return null
+        return WearGoalScope(t, id.takeIf { t != GoalScopeType.ALL })
+    }
+}
 
 @Serializable
 data class SnapshotDto(
@@ -194,6 +230,12 @@ data class SnapshotDto(
     @SerialName("accent_dark_hex") val accentDarkHex: String? = null,
     /** Optional guided Pomodoro summary (newer servers or a phone bridge that fetched `/api/v1/pomodoro`). */
     val pomodoro: PomodoroDto? = null,
+    /** Bits of [dev.chronoweave.wear.data.WearCaps]; absent = classic contract (drafts stay on the watch). */
+    @SerialName("wear_caps") val wearCaps: Int? = null,
+    /** «El Hilo del día»; kept raw so a malformed one never costs the rest of the snapshot. See [parseHilo]. */
+    val hilo: JsonElement? = null,
+    /** Permanent refusals, told apart from transport acks: a rejection always prevails over an ack. */
+    @SerialName("rejected_action_ids") val rejectedActionIds: List<String> = emptyList(),
 )
 
 /**
@@ -280,7 +322,7 @@ fun parsePomodoroConflict(body: String): PomodoroDto? =
 @Serializable
 data class ActionRequestDto(
     @SerialName("client_action_id") val clientActionId: String,
-    /** "start" | "pause" | "resume" | "stop" | "adjust" | "bookmark" */
+    /** "start" | "pause" | "resume" | "stop" | "adjust" | "bookmark" | "assign" | "title" | "note" */
     val action: String,
     @SerialName("quick_activity_id") val quickActivityId: String? = null,
     /** START from a project (Por proyecto). */
@@ -293,7 +335,20 @@ data class ActionRequestDto(
     @SerialName("adjust_delta_secs") val adjustDeltaSecs: Long? = null,
     @SerialName("focus_target_secs") val focusTargetSecs: Long? = null,
     @SerialName("client_ts_ms") val clientTsMs: Long,
+    /** ASSIGN: exactly one of `project_id`, `clear_project`, `add_tag_id`, `remove_tag_id`. */
+    @SerialName("clear_project") val clearProject: Boolean? = null,
+    @SerialName("add_tag_id") val addTagId: String? = null,
+    @SerialName("remove_tag_id") val removeTagId: String? = null,
+    /** TITLE / NOTE: one line, 1..80 / 1..240 characters. Private: never logged. */
+    val text: String? = null,
+    /** Revision the user saw; required for a title or project change addressed by [entryId]. */
+    @SerialName("if_revision") val ifRevision: Long? = null,
+    /** A retained gesture: the server keeps its original [clientTsMs] (needs `wear_caps` bit 1). */
+    val offline: Boolean? = null,
 ) {
+    /** Never log the transcribed text. */
+    override fun toString(): String = "ActionRequestDto(id=$clientActionId, action=$action, ts=$clientTsMs, offline=$offline)"
+
     /**
      * Mirrors the phone bridge's `WearAction.validate()`. An action that fails here would be dropped by
      * the phone without an ack (and resent forever), so the watch discards it instead of sending it.
@@ -317,11 +372,30 @@ data class ActionRequestDto(
                 if (!hasEntry || bothEntries) return "entry"
                 if (quickActivityId != null) return "quick_activity_id"
             }
+            "assign" -> {
+                if (!hasEntry || bothEntries) return "entry"
+                if (quickActivityId != null) return "quick_activity_id"
+                val targets = (if (projectId != null) 1 else 0) + (if (clearProject == true) 1 else 0) +
+                    (if (addTagId != null) 1 else 0) + (if (removeTagId != null) 1 else 0)
+                if (targets != 1 || clearProject == false || addTagId?.isBlank() == true || removeTagId?.isBlank() == true) return "assign"
+                if ((projectId != null || clearProject == true) && entryId != null && ifRevision == null) return "if_revision"
+            }
+            "title", "note" -> {
+                if (!hasEntry || bothEntries) return "entry"
+                if (quickActivityId != null) return "quick_activity_id"
+                val kind = if (action == "title") DraftKind.TITLE else DraftKind.NOTE
+                if (text == null || !EntryText.isValid(kind, text)) return "text"
+                if (kind == DraftKind.TITLE && entryId != null && ifRevision == null) return "if_revision"
+            }
             else -> return "action"
         }
+        val edit = action == "assign" || action == "title" || action == "note"
+        if (action != "assign" && (clearProject != null || addTagId != null || removeTagId != null)) return "assign"
+        if (text != null && action != "title" && action != "note") return "text"
+        if (ifRevision != null && (!edit || ifRevision < 0L)) return "if_revision"
         if (action != "adjust" && adjustDeltaSecs != null) return "adjust_delta_secs"
         if (quickActivityId?.isBlank() == true) return "quick_activity_id"
-        projectId?.let { if (action != "start" || it.isBlank()) return "project_id" }
+        projectId?.let { if ((action != "start" && action != "assign") || it.isBlank()) return "project_id" }
         tagId?.let { if (action != "start" || it.isBlank()) return "tag_id" }
         focusTargetSecs?.let { if (action != "start" || it <= 0L || it > WearProtocol.MAX_FOCUS_TARGET_SECS) return "focus_target_secs" }
         entryClientRef?.let { if (it.isBlank() || it.length > WearProtocol.MAX_ENTRY_CLIENT_REF_CHARS) return "entry_client_ref" }
@@ -387,24 +461,81 @@ data class PairExchangeResponseDto(
 @Serializable
 data class RefreshRequestDto(@SerialName("refresh_token") val refreshToken: String)
 
-fun PendingWearAction.toRequest(): ActionRequestDto {
+/** [offline] marks a retained gesture whose original time must survive the replay (`wear_caps` bit 1 only). */
+fun PendingWearAction.toRequest(offline: Boolean = false): ActionRequestDto {
     // Watch-local entries (`local-<startClientActionId>`) have no server id yet: address them by reference.
     val local = timerId?.startsWith(LOCAL_PREFIX) == true
     val entryAddressed = type != WearActionType.START
+    // Edits made on a still-local entry keep that reference even once the server id is known.
+    val ref = entryRef?.takeIf { type.isEdit } ?: timerId?.takeIf { entryAddressed && local }?.removePrefix(LOCAL_PREFIX)
     return ActionRequestDto(
         clientActionId = clientActionId,
         action = type.wire,
-        // A bookmark addresses only its entry: never a favorite.
-        quickActivityId = quickActivityId?.takeIf { type != WearActionType.BOOKMARK },
-        projectId = projectId?.takeIf { type == WearActionType.START },
+        // A bookmark or an edit addresses only its entry: never a favorite.
+        quickActivityId = quickActivityId?.takeIf { type != WearActionType.BOOKMARK && !type.isEdit },
+        projectId = projectId?.takeIf { type == WearActionType.START || type == WearActionType.ASSIGN },
         tagId = tagId?.takeIf { type == WearActionType.START },
-        entryId = timerId?.takeIf { entryAddressed && !local },
-        entryClientRef = timerId?.takeIf { entryAddressed && local }?.removePrefix(LOCAL_PREFIX),
+        entryId = timerId?.takeIf { entryAddressed && ref == null },
+        entryClientRef = ref,
         adjustDeltaSecs = adjustDeltaSecs.takeIf { type == WearActionType.ADJUST },
         focusTargetSecs = focusTargetMs?.takeIf { type == WearActionType.START }?.let { it / 1000L }?.takeIf { it > 0L },
         clientTsMs = clientTsMs,
+        clearProject = true.takeIf { type == WearActionType.ASSIGN && clearProject },
+        addTagId = addTagId?.takeIf { type == WearActionType.ASSIGN },
+        removeTagId = removeTagId?.takeIf { type == WearActionType.ASSIGN },
+        text = text?.takeIf { type == WearActionType.TITLE || type == WearActionType.NOTE },
+        ifRevision = ifRevision?.takeIf { type.isEdit && ref == null },
+        offline = true.takeIf { offline },
     )
 }
+
+/** Title and project changes of a server entry must state the revision the user saw. */
+val PendingWearAction.needsRevision: Boolean
+    get() = entryRef == null && timerId?.startsWith(LOCAL_PREFIX) != true &&
+        (type == WearActionType.TITLE || (type == WearActionType.ASSIGN && (projectId != null || clearProject)))
+
+/** Whether [text] fits the 1024-byte action message with real-size ids (emoji and escapes weigh more than one byte). */
+fun fitsActionBudget(kind: DraftKind, text: String): Boolean {
+    val id = "00000000-0000-0000-0000-000000000000"
+    return ActionRequestDto(
+        clientActionId = id,
+        action = if (kind == DraftKind.TITLE) WearActionType.TITLE.wire else WearActionType.NOTE.wire,
+        entryId = id, clientTsMs = Long.MAX_VALUE, text = text, ifRevision = Int.MAX_VALUE.toLong(), offline = true,
+    ).encode().size < WearProtocol.MAX_ACTION_BYTES
+}
+
+/**
+ * Strict read of `hilo`: one malformed tuple or dangling index drops the whole picture, so indices of two versions
+ * are never mixed. Null = absent or unusable (the watch keeps the last dated view of the same day).
+ */
+fun parseHilo(raw: JsonElement?, asOfMs: Long, skewMs: Long): WearDay? = runCatching {
+    val o = raw?.jsonObject ?: return null
+    fun tuples(key: String) = o[key]?.jsonArray?.map { it.jsonArray } ?: emptyList()
+    val minutes = o.getValue("n").jsonPrimitive.int
+    val tints = tuples("p").map { t ->
+        val rgb = t[0].jsonPrimitive.content
+        require(HILO_RGB.matches(rgb))
+        WearDayTint("#" + rgb.uppercase(), t[1].jsonPrimitive.content)
+    }
+    val blocks = tuples("b").map { t -> WearDayBlock(t[0].jsonPrimitive.int, t[1].jsonPrimitive.int, t[2].jsonPrimitive.int) }
+    val marks = tuples("m").map { t -> WearDayMark(t[0].jsonPrimitive.int, t[1].jsonPrimitive.int) }
+    require(minutes in 1..2_880)
+    require(blocks.all { it.startMin >= 0 && it.durMin >= 1 && it.tint in tints.indices })
+    require(marks.all { it.min >= 0 && it.block in blocks.indices })
+    WearDay(
+        dayStartMs = o.getValue("d").jsonPrimitive.long,
+        zone = o.getValue("z").jsonPrimitive.content.also { java.time.ZoneId.of(it) },
+        minutes = minutes,
+        tints = tints,
+        blocks = blocks,
+        marks = marks,
+        cut = o["cut"]?.jsonPrimitive?.int?.let { it != 0 } ?: false,
+        asOfMs = asOfMs,
+        skewMs = skewMs,
+    )
+}.getOrNull()
+
+private val HILO_RGB = Regex("^[0-9A-Fa-f]{6}$")
 
 private const val LOCAL_PREFIX = "local-"
 
@@ -438,6 +569,11 @@ fun TimerDto.toModel(serverTimeMs: Long, skewMs: Long, localNow: Long, previous:
         startedAtEpochMs = startedAt,
         clientRef = clientRef ?: previous?.clientRef,
         icon = icon ?: previous?.icon,
+        // Project, tags and revision travel as one group: a partial one (trimmed packet) keeps the last known scope.
+        projectId = if (tagIds != null) projectId else previous?.projectId,
+        tagIds = tagIds ?: previous?.tagIds,
+        revision = revision ?: previous?.revision,
+        spanStartEpochMs = if (running) runningSinceMs?.plus(skewMs) ?: previous?.spanStartEpochMs else null,
     )
 }
 
@@ -459,7 +595,7 @@ fun parseGoalPeriod(raw: String?): GoalPeriod? = when (raw?.trim()?.lowercase())
     else -> null
 }
 
-fun GoalDto.toModel(localNow: Long): WearGoalSummary {
+fun GoalDto.toModel(localNow: Long, skewMs: Long = 0L): WearGoalSummary {
     val parsed = parseGoalPeriod(period)
     return WearGoalSummary(
         id = id,
@@ -478,6 +614,8 @@ fun GoalDto.toModel(localNow: Long): WearGoalSummary {
             "behind" -> Pacing.BEHIND
             else -> null
         },
+        scope = scope?.toModel(),
+        untilEpochMs = untilMs?.takeIf { it > 0L }?.plus(skewMs),
     )
 }
 

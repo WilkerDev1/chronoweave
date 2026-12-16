@@ -44,11 +44,13 @@ export function focusDesktopTimerBar() {
 interface BarDraft {
   description: string
   project_id: string | null
+  /** Task of `project_id`, kept while the project stays the same (cleared when it changes). */
+  task_id: string | null
   tag_ids: string[]
   pomodoro: boolean
 }
 
-const EMPTY: BarDraft = { description: '', project_id: null, tag_ids: [], pomodoro: false }
+const EMPTY: BarDraft = { description: '', project_id: null, task_id: null, tag_ids: [], pomodoro: false }
 const draftKey = () => `desktop-bar:${getState().user?.id ?? 'local'}`
 
 let draft: BarDraft = EMPTY
@@ -73,6 +75,7 @@ function getDraft(): BarDraft {
       draft = {
         description: typeof d.description === 'string' ? d.description : '',
         project_id: typeof d.project_id === 'string' ? d.project_id : null,
+        task_id: typeof d.project_id === 'string' && typeof d.task_id === 'string' ? d.task_id : null,
         tag_ids: Array.isArray(d.tag_ids) ? uniqueIds(d.tag_ids.filter((x): x is string => typeof x === 'string')) : [],
         pomodoro: d.pomodoro === true,
       }
@@ -83,7 +86,11 @@ function getDraft(): BarDraft {
 }
 
 function setDraft(patch: Partial<BarDraft>) {
-  const next = { ...getDraft(), ...patch }
+  const cur = getDraft()
+  const next = { ...cur, ...patch }
+  // A task only makes sense inside its project: a new project drops it unless the patch names one.
+  if ('project_id' in patch && patch.project_id !== cur.project_id && !('task_id' in patch)) next.task_id = null
+  if (!next.project_id) next.task_id = null
   draft = next
   const keep = next.description || next.project_id || next.tag_ids.length || next.pomodoro
   storage.setDraft(draftKey(), keep ? JSON.stringify(next) : null)
@@ -215,6 +222,7 @@ export function DesktopTimerBar({ onPomodoro }: { onPomodoro: (start: boolean) =
   const value = current ? runText : d.description
   const projectId = current ? current.project_id ?? null : d.project_id
   const tagIds = current ? current.tag_ids ?? [] : d.tag_ids
+  const taskId = projectId ? (current ? current.task_id ?? null : d.task_id) : null
 
   const setValue = (v: string) => (current ? setRunText(v) : setDraft({ description: v }))
 
@@ -326,12 +334,12 @@ export function DesktopTimerBar({ onPomodoro }: { onPomodoro: (start: boolean) =
     setStarting(true)
     // Read the store, not the render: a chip toggled in the same tick must count.
     const cur = getDraft()
-    const fields = { description: cur.description.trim(), project_id: cur.project_id, task_id: null, tag_ids: cur.tag_ids }
+    const fields = { description: cur.description.trim(), project_id: cur.project_id, task_id: cur.project_id ? cur.task_id : null, tag_ids: cur.tag_ids }
     try {
       if (cur.pomodoro) {
         if (!getState().pomodoroSupported) {
           // Device-only Pomodoro lives in its own tab: hand it the draft and let it start.
-          setPomodoroDraft({ description: fields.description, project_id: fields.project_id, task_id: null, tag_ids: fields.tag_ids })
+          setPomodoroDraft({ description: fields.description, project_id: fields.project_id, task_id: fields.task_id, tag_ids: fields.tag_ids })
           setDraft(EMPTY)
           setComposing(false)
           onPomodoro(true)
@@ -525,7 +533,7 @@ export function DesktopTimerBar({ onPomodoro }: { onPomodoro: (start: boolean) =
       </div>
 
       <div className="dtb-meta">
-      <ProjectPicker projectId={projectId} onPick={applyProject} />
+      <ProjectPicker projectId={projectId} taskId={taskId} onPick={applyProject} />
       <TagPicker tagIds={tagIds} onChange={setTags} />
 
       {current ? (
@@ -619,7 +627,7 @@ async function createItem(kind: 'projects' | 'tags', name: string): Promise<{ id
 // «+ Proyecto»
 // ---------------------------------------------------------------------------
 
-function ProjectPicker({ projectId, onPick }: { projectId: string | null; onPick: (id: string | null) => void }) {
+function ProjectPicker({ projectId, taskId, onPick }: { projectId: string | null; taskId?: string | null; onPick: (id: string | null) => void }) {
   const app = useApp()
   const lk = useLookup(app.catalog)
   const { open, setOpen, root, trigger } = usePop()
@@ -632,6 +640,8 @@ function ProjectPicker({ projectId, onPick }: { projectId: string | null; onPick
   const list = useMemo(() => filterMentions(projects, q, recents, 200), [projects, q, recents])
   const project = lk.project(projectId)
   const name = projectId ? lk.projectName(projectId) : ''
+  // The assigned task stays visible (and is kept on start / edit) while its project is unchanged.
+  const taskName = taskId ? lk.taskName(taskId) : ''
 
   useEffect(() => {
     if (open) {
@@ -673,11 +683,14 @@ function ProjectPicker({ projectId, onPick }: { projectId: string | null; onPick
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? `${uid}-pop` : undefined}
-        aria-label={projectId ? `Proyecto: ${name}. Cambiar` : 'Añadir proyecto'}
+        aria-label={projectId ? `Proyecto: ${name}${taskName ? `, tarea ${taskName}` : ''}. Cambiar` : 'Añadir proyecto'}
         onClick={() => setOpen(!open)}
       >
         {projectId ? <ProjectMark swatch={lk.swatch(projectId)} /> : <Icon name="add" size={20} />}
-        <span className="tbar-chip-label">{projectId ? project?.name ?? name : 'Proyecto'}</span>
+        <span className="tbar-chip-label">
+          {projectId ? project?.name ?? name : 'Proyecto'}
+          {taskName && <span className="tbar-chip-task"> · {taskName}</span>}
+        </span>
       </button>
       {open && (
         <div className="tbar-pop" id={`${uid}-pop`} role="dialog" aria-label="Elegir proyecto" onKeyDown={onListKey}>

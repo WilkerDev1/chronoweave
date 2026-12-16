@@ -16,7 +16,7 @@ use tracker_core::api::{
 };
 use tracker_core::models::{
     DEFAULT_PROJECT_COLOR, EntryKind, Goal, GoalPeriod, GoalProgress, GoalScope, MAX_NOTES_LEN,
-    Project, QuickActivity, Tag, TimeEntry, TimerState,
+    Project, QuickActivity, Tag, Task, TimeEntry, TimerState,
 };
 use tracker_core::time::{day_bounds, days_after, days_before, local_date, range_bounds};
 use tracker_core::wear::{HiloMark, HiloSpan, WEAR_HILO_BUDGET_BYTES, build_hilo};
@@ -46,6 +46,7 @@ impl Store {
             target_seconds: input.target_seconds,
             period: input.period,
             scope: input.scope,
+            filter: input.filter,
             start_date: input.start_date,
             end_date: input.end_date,
             archived: false,
@@ -67,9 +68,7 @@ impl Store {
             if let Some(v) = p.period {
                 g.period = v;
             }
-            if let Some(v) = p.scope {
-                g.scope = v;
-            }
+            apply_goal_scope_patch(g, p.scope, p.filter);
             if let Some(v) = p.start_date {
                 g.start_date = v;
             }
@@ -261,14 +260,33 @@ impl Store {
                     )
                     .await?;
                     (Some(r.started.id), Some(r.started.id))
-                } else if req.project_id.is_some() || req.tag_id.is_some() {
-                    // Quick Start on a project and/or a tag.
+                } else if req.project_id.is_some()
+                    || req.task_id.is_some()
+                    || req.tag_id.is_some()
+                    || req.tag_ids.is_some()
+                {
+                    // Quick Start on a project / task and/or tags (also a
+                    // goal's combined scope).
+                    let project_id = match (req.project_id, req.task_id) {
+                        (Some(p), _) => Some(p),
+                        (None, Some(t)) => Some(
+                            fetch::<Task>(tx.conn(), user_id, t)
+                                .await?
+                                .filter(|t| t.deleted_at.is_none())
+                                .ok_or_else(|| {
+                                    StorageError::invalid("task_id", format!("unknown task_id {t}"))
+                                })?
+                                .project_id,
+                        ),
+                        (None, None) => None,
+                    };
                     let r = start_timer_in(
                         &mut tx,
                         user_id,
                         StartTimerRequest {
-                            project_id: req.project_id,
-                            tag_ids: req.tag_id.map(|t| vec![t]),
+                            project_id,
+                            task_id: req.task_id,
+                            tag_ids: req.start_tag_ids(),
                             started_at: Some(at),
                             ..Default::default()
                         },
@@ -572,6 +590,40 @@ fn append_bookmark(
     Ok(())
 }
 
+/// Scope part of a goal PATCH. An explicit `filter` wins (`scope` is then
+/// derived by `Goal::normalize_scope`). A `scope` alone that differs from
+/// the stored one replaces the whole scope (filter dropped); the same scope
+/// without `filter` (older clients echoing it) keeps the combined filter.
+pub(crate) fn apply_goal_scope_patch(
+    g: &mut Goal,
+    scope: Option<GoalScope>,
+    filter: Option<tracker_core::models::GoalFilter>,
+) {
+    match (scope, filter) {
+        (_, Some(f)) => g.filter = Some(f),
+        (Some(s), None) if s != g.scope => {
+            g.scope = s;
+            g.filter = None;
+        }
+        _ => {}
+    }
+}
+
+/// Byte budget of a serialized watch snapshot (one Data Layer item).
+pub const WEAR_SNAPSHOT_BUDGET_BYTES: usize = 4095;
+
+/// Sheds the optional combined-scope fields of goal summaries (newest
+/// first) until the snapshot fits [`WEAR_SNAPSHOT_BUDGET_BYTES`]: `scope`
+/// alone still describes every goal for older watches.
+fn fit_wear_budget(snap: &mut WearSnapshot) {
+    let len = |s: &WearSnapshot| serde_json::to_string(s).map_or(0, |j| j.len());
+    let mut i = snap.goals_summary.len();
+    while len(snap) >= WEAR_SNAPSHOT_BUDGET_BYTES && i > 0 {
+        i -= 1;
+        snap.goals_summary[i].strip_filter();
+    }
+}
+
 fn period_rank(p: GoalPeriod) -> u8 {
     match p {
         GoalPeriod::Daily => 0,
@@ -719,8 +771,31 @@ async fn wear_snapshot_in(
     // project or tag goal measures something else.
     let daily_goal_target_ms = goals
         .iter()
-        .find(|g| g.period == GoalPeriod::Daily && g.scope == GoalScope::All)
+        .find(|g| g.period == GoalPeriod::Daily && g.scope == GoalScope::All && g.filter.is_none())
         .map(|g| g.target_seconds.saturating_mul(1000));
+    // Quick Start offers what the goals measure first.
+    let mut priority_projects: Vec<Uuid> = Vec::new();
+    let mut priority_tags: Vec<Uuid> = Vec::new();
+    for g in &goals {
+        let f = g.effective_filter();
+        let project = match (f.project_id, f.task_id) {
+            (Some(p), _) => Some(p),
+            (None, Some(t)) => fetch::<Task>(&mut *c, user_id, t)
+                .await?
+                .map(|t| t.project_id),
+            (None, None) => None,
+        };
+        if let Some(p) = project
+            && !priority_projects.contains(&p)
+        {
+            priority_projects.push(p);
+        }
+        for t in f.tag_ids {
+            if !priority_tags.contains(&t) {
+                priority_tags.push(t);
+            }
+        }
+    }
     goals.truncate(WEAR_MAX_GOALS);
     let goals_summary = if goals.is_empty() {
         Vec::new()
@@ -755,7 +830,12 @@ async fn wear_snapshot_in(
                     },
                     scope: Some(g.scope),
                     until_ms: Some(day_bounds(p.period_end, tz).1.timestamp_millis()),
+                    project_id: None,
+                    task_id: None,
+                    tag_ids: None,
+                    tag_match: None,
                 }
+                .with_filter(g.filter.as_ref())
             })
             .collect()
     };
@@ -769,7 +849,7 @@ async fn wear_snapshot_in(
     .fetch_all(&mut *c)
     .await?;
 
-    Ok(WearSnapshot {
+    let mut snap = WearSnapshot {
         v: WEAR_PROTOCOL_VERSION,
         server_time_ms: now.timestamp_millis(),
         today_total_ms,
@@ -787,15 +867,17 @@ async fn wear_snapshot_in(
             .collect(),
         goals_summary,
         acked_action_ids,
-        projects: wear_projects(projects.into_values()),
-        tags: wear_tags(tags.into_values()),
+        projects: wear_projects(projects.into_values(), &priority_projects),
+        tags: wear_tags(tags.into_values(), &priority_tags),
         accent_dark_hex: Some(settings.wear_accent_dark_hex()),
         pomodoro: crate::pomodoro::latest_session(&mut *c, user_id)
             .await?
             .map(|s| WearPomodoro::from_session(&s, now)),
         wear_caps: WEAR_CAPS,
         hilo: Some(hilo),
-    })
+    };
+    fit_wear_budget(&mut snap);
+    Ok(snap)
 }
 
 /// Catalog lookups for the day thread's dictionary.
@@ -885,12 +967,15 @@ async fn wear_hilo(
 }
 
 /// Quick Start projects: live and non-archived, by name, capped.
-fn wear_projects(all: impl Iterator<Item = Project>) -> Vec<WearProject> {
+fn wear_projects(all: impl Iterator<Item = Project>, priority: &[Uuid]) -> Vec<WearProject> {
     let mut v: Vec<Project> = all
         .filter(|p| p.deleted_at.is_none() && !p.archived)
         .collect();
-    v.sort_by_cached_key(|p| (p.name.to_lowercase(), p.id));
+    // Goal-referenced projects claim the capped slots first; the list
+    // itself stays alphabetical.
+    v.sort_by_cached_key(|p| (!priority.contains(&p.id), p.name.to_lowercase(), p.id));
     v.truncate(WEAR_MAX_PROJECTS);
+    v.sort_by_cached_key(|p| (p.name.to_lowercase(), p.id));
     v.into_iter()
         .map(|p| WearProject {
             id: p.id,
@@ -903,12 +988,13 @@ fn wear_projects(all: impl Iterator<Item = Project>) -> Vec<WearProject> {
 
 /// Quick Start tags: live and non-archived, by name, capped. Tags without a
 /// color get the default project color.
-fn wear_tags(all: impl Iterator<Item = Tag>) -> Vec<WearTag> {
+fn wear_tags(all: impl Iterator<Item = Tag>, priority: &[Uuid]) -> Vec<WearTag> {
     let mut v: Vec<Tag> = all
         .filter(|t| t.deleted_at.is_none() && !t.archived)
         .collect();
-    v.sort_by_cached_key(|t| (t.name.to_lowercase(), t.id));
+    v.sort_by_cached_key(|t| (!priority.contains(&t.id), t.name.to_lowercase(), t.id));
     v.truncate(WEAR_MAX_TAGS);
+    v.sort_by_cached_key(|t| (t.name.to_lowercase(), t.id));
     v.into_iter()
         .map(|t| WearTag {
             id: t.id,

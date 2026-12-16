@@ -1,34 +1,30 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo } from 'react'
 import { haptic } from '../../lib/haptics'
 import { useLookup, type Lookup } from '../../lib/lookup'
-import { refreshProgress, saveGoal, useApp } from '../../lib/store'
-import { fmtDuration, todayKey } from '../../lib/time'
-import type { DurationFormat, Goal, GoalPeriod, GoalProgress, GoalScope } from '../../lib/types'
+import { navigateWithIntent } from '../../lib/navigation'
+import { describeScope, goalMatchesEntry, scopeIdentity } from '../../lib/scope'
+import { refreshProgress, useApp } from '../../lib/store'
+import { fmtDuration } from '../../lib/time'
+import { swatchVar } from '../../lib/colors'
+import type { DurationFormat, Goal, GoalProgress } from '../../lib/types'
+import { ActivityMark } from '../../components/ActivityMark'
 import { Icon } from '../../components/Icon'
-import { Sheet } from '../../components/Sheet'
-import { CwSelect } from '../../components/CwSelect'
-import { GoalTargetField } from '../../components/dials/GoalTargetField'
 import { PACING } from '../goals/Goals'
+import { progressRatio, startScopeTimer, useLiveGoalProgress } from '../catalog/scopeActions'
+import '../../styles/wave5-front-b.css'
 
 const PERIOD: Record<'daily' | 'weekly', string> = { daily: 'Diaria · hoy', weekly: 'Semanal · esta semana' }
 
-function scopeShort(scope: GoalScope, lk: Lookup): string {
-  if (scope.type === 'all') return 'Todo el tiempo'
-  if (scope.type === 'project') return lk.projectName(scope.id)
-  if (scope.type === 'task') return lk.taskName(scope.id) || 'Tarea eliminada'
-  return `#${lk.tagName(scope.id)}`
-}
-
 /** Small informative ring: the arc stops at 100 %, the number tells the real share. */
-function MiniRing({ p }: { p?: GoalProgress }) {
+function MiniRing({ p, ink }: { p?: GoalProgress; ink: string }) {
   const size = 48
   const stroke = 5
   const r = (size - stroke) / 2
   const c = 2 * Math.PI * r
-  const ratio = p ? (p.target_seconds > 0 ? p.actual_seconds / p.target_seconds : 0) : 0
+  const ratio = progressRatio(p)
   const fill = Math.min(1, Math.max(0, ratio))
   return (
-    <span className="cal-goal-ring" data-tone={p ? PACING[p.pacing_status].tone : undefined} aria-hidden="true">
+    <span className="cal-goal-ring" data-tone={p ? PACING[p.pacing_status].tone : undefined} aria-hidden="true" style={{ ['--w5b-ink' as string]: ink }}>
       <svg viewBox={`0 0 ${size} ${size}`} width={size} height={size}>
         <circle className="cal-goal-ring-track" cx={size / 2} cy={size / 2} r={r} strokeWidth={stroke} fill="none" />
         {fill > 0 && (
@@ -50,17 +46,25 @@ function MiniRing({ p }: { p?: GoalProgress }) {
   )
 }
 
-function GoalItem({ g, p, lk, df }: { g: Goal; p?: GoalProgress; lk: Lookup; df: DurationFormat }) {
+function GoalItem({ g, p, lk, df, running }: { g: Goal; p?: GoalProgress; lk: Lookup; df: DurationFormat; running: boolean }) {
   const status = p ? PACING[p.pacing_status] : null
   const over = p ? p.actual_seconds - p.target_seconds : 0
-  const ratio = p && p.target_seconds > 0 ? p.actual_seconds / p.target_seconds : 0
+  const ratio = progressRatio(p)
+  const scope = describeScope(g, lk)
+  const identity = scopeIdentity(g, lk)
+  const ink = swatchVar(identity.swatch)
   return (
-    <li className="cal-goal" aria-label={`${g.name}: ${p ? `${Math.round(ratio * 100)} %, ${status?.label}` : 'sin progreso'}`}>
-      <MiniRing p={p} />
+    <li className="cal-goal w5b-cal-goal" aria-label={`${g.name}: ${p ? `${Math.round(ratio * 100)} %, ${status?.label}` : 'sin progreso'}. ${scope.aria}`}>
+      <MiniRing p={p} ink={ink} />
       <div className="cal-goal-main">
-        <p className="cal-goal-name">{g.name}</p>
-        <p className="cal-goal-meta">
-          {PERIOD[g.period as 'daily' | 'weekly']} · {scopeShort(g.scope, lk)}
+        <p className="cal-goal-name">
+          {identity.icon && <ActivityMark icon={identity.icon} color={identity.color ?? undefined} size={16} />}
+          <button type="button" className="w5b-link" onClick={() => navigateWithIntent({ route: 'goals', highlightGoalId: g.id })}>
+            {g.name}
+          </button>
+        </p>
+        <p className="cal-goal-meta" title={scope.label}>
+          {PERIOD[g.period as 'daily' | 'weekly']} · {scope.short}
         </p>
         {p ? (
           <p className="cal-goal-nums">
@@ -75,6 +79,25 @@ function GoalItem({ g, p, lk, df }: { g: Goal; p?: GoalProgress; lk: Lookup; df:
             {over > 0 ? `+${fmtDuration(over * 1000, df)} de excedente` : `Faltan ${fmtDuration(p.remaining_seconds * 1000, df)}`}
           </p>
         )}
+        <div className="w5b-cal-goal-actions">
+          {running ? (
+            <span className="w5b-live">
+              <Icon name="radio_button_checked" size={16} /> Sumando ahora
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="w5b-start"
+              aria-label={`Iniciar temporizador para ${g.name}`}
+              onClick={() => {
+                haptic.light()
+                void startScopeTimer(g, lk)
+              }}
+            >
+              <Icon name="play_arrow" size={18} filled /> Iniciar
+            </button>
+          )}
+        </div>
       </div>
       {status && (
         <span className="cal-goal-status" data-tone={status.tone} title={status.label}>
@@ -86,23 +109,37 @@ function GoalItem({ g, p, lk, df }: { g: Goal; p?: GoalProgress; lk: Lookup; df:
   )
 }
 
+const newGoal = () => {
+  haptic.light()
+  navigateWithIntent({ route: 'goals', createFilter: {} })
+}
+
 /**
  * Right-hand «Metas» column of the wide Agenda (≥1180px): active daily and weekly goals
- * with their pacing, and «+» to create one, also when there are none.
+ * with live pacing (ticking while a compatible timer runs), «▶ Iniciar» to count
+ * toward one, and «+» to create one in Metas.
  */
 export function CalendarGoalsAside({ id }: { id: string }) {
   const app = useApp()
   const lk = useLookup(app.catalog)
   const df = app.settings.duration_format
-  const [creating, setCreating] = useState(false)
 
   useEffect(() => {
     void refreshProgress()
   }, [app.dataVersion])
 
-  const goals = app.goals
-    .filter((g) => !g.archived && !g.deleted_at && (g.period === 'daily' || g.period === 'weekly'))
-    .sort((a, b) => (a.period === b.period ? a.name.localeCompare(b.name, 'es') : a.period === 'daily' ? -1 : 1))
+  const goals = useMemo(
+    () =>
+      app.goals
+        .filter((g) => !g.archived && !g.deleted_at && (g.period === 'daily' || g.period === 'weekly'))
+        .sort((a, b) => (a.period === b.period ? a.name.localeCompare(b.name, 'es') : a.period === 'daily' ? -1 : 1)),
+    [app.goals],
+  )
+  const live = useLiveGoalProgress(goals)
+  const runningIds = useMemo(() => {
+    const running = app.timers.filter((t) => t.state === 'running' && t.kind === 'logged' && !t.deleted_at)
+    return new Set(goals.filter((g) => running.some((t) => goalMatchesEntry(g, t))).map((g) => g.id))
+  }, [goals, app.timers])
 
   return (
     <aside id={id} className="cal-goals" aria-labelledby={`${id}-title`}>
@@ -110,163 +147,27 @@ export function CalendarGoalsAside({ id }: { id: string }) {
         <h2 id={`${id}-title`} className="cal-goals-title">
           Metas <span className="cal-goals-count cw-metric">{goals.length}</span>
         </h2>
-        <button
-          type="button"
-          className="icon-btn cal-goals-add"
-          aria-label="Nueva meta"
-          title="Nueva meta"
-          onClick={() => {
-            haptic.light()
-            setCreating(true)
-          }}
-        >
-          <Icon name="add" size={22} />
+        <button type="button" className="cw-button w5b-new-goal" data-tone="tonal" onClick={newGoal}>
+          <Icon name="add" size={18} /> Nueva meta
         </button>
       </header>
       {goals.length === 0 ? (
         <div className="cal-goals-empty">
           <p>Sin metas diarias ni semanales activas.</p>
-          <button type="button" className="cw-button" data-tone="tonal" onClick={() => setCreating(true)}>
+          <button type="button" className="cw-button" data-tone="tonal" onClick={newGoal}>
             <Icon name="add" size={20} /> Crear meta
           </button>
         </div>
       ) : (
         <ul className="cal-goals-list">
           {goals.map((g) => (
-            <GoalItem key={g.id} g={g} p={app.progress[g.id]} lk={lk} df={df} />
+            <GoalItem key={g.id} g={g} p={live[g.id]} lk={lk} df={df} running={runningIds.has(g.id)} />
           ))}
         </ul>
       )}
       <a className="text-btn cal-goals-all" href="#/objetivos">
         Ver todas las metas <Icon name="arrow_forward" size={18} />
       </a>
-      <QuickGoalSheet open={creating} onClose={() => setCreating(false)} lk={lk} />
     </aside>
-  )
-}
-
-/** Compact creation of a daily or weekly goal (the full form lives in Metas). */
-function QuickGoalSheet({ open, onClose, lk }: { open: boolean; onClose: () => void; lk: Lookup }) {
-  const { catalog, settings } = useApp()
-  const [name, setName] = useState('')
-  const [seconds, setSeconds] = useState(20 * 3600)
-  const [period, setPeriod] = useState<GoalPeriod>('weekly')
-  const [scopeType, setScopeType] = useState<GoalScope['type']>('all')
-  const [scopeId, setScopeId] = useState('')
-  const [error, setError] = useState<string | null>(null)
-  const [saving, setSaving] = useState(false)
-  const today = todayKey(settings.timezone)
-
-  useEffect(() => {
-    if (!open) return
-    setName('')
-    setSeconds(20 * 3600)
-    setPeriod('weekly')
-    setScopeType('all')
-    setScopeId('')
-    setError(null)
-  }, [open])
-
-  const submit = async () => {
-    const fail = (m: string) => {
-      haptic.error()
-      setError(m)
-    }
-    if (!name.trim()) return fail('Ponle un nombre a la meta.')
-    if (seconds <= 0) return fail('La meta debe ser mayor que cero.')
-    if (scopeType !== 'all' && !scopeId) return fail('Elige a qué se aplica la meta.')
-    const scope: GoalScope = scopeType === 'all' ? { type: 'all' } : { type: scopeType, id: scopeId }
-    setSaving(true)
-    try {
-      await saveGoal(null, { name: name.trim(), target_seconds: seconds, period, scope, start_date: null, end_date: null, archived: false })
-      haptic.confirm()
-      onClose()
-    } catch {
-      setError('No se pudo crear la meta. Revisa los datos e inténtalo de nuevo.')
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const options =
-    scopeType === 'project'
-      ? lk.projects.filter((p) => !p.archived).map((p) => ({ id: p.id, name: p.name }))
-      : scopeType === 'tag'
-        ? catalog.tags.filter((t) => !t.archived).map((t) => ({ id: t.id, name: t.name }))
-        : []
-
-  return (
-    <Sheet
-      open={open}
-      onClose={onClose}
-      title="Nueva meta"
-      footer={
-        <>
-          <span className="spacer" />
-          <button type="button" className="cw-button" disabled={saving} onClick={() => void submit()}>
-            Guardar
-          </button>
-        </>
-      }
-    >
-      <form
-        className="form-stack"
-        onSubmit={(e) => {
-          e.preventDefault()
-          void submit()
-        }}
-      >
-        {error && (
-          <p className="form-error" role="alert">
-            {error}
-          </p>
-        )}
-        <label className="field">
-          <span className="field-label">Nombre</span>
-          <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Ej.: Escritura profunda" required />
-        </label>
-        <div className="field">
-          <span className="field-label" id="cal-goal-period">
-            Periodo
-          </span>
-          <div className="cw-segments" role="group" aria-labelledby="cal-goal-period">
-            {(['daily', 'weekly'] as const).map((p) => (
-              <button key={p} type="button" aria-pressed={period === p} onClick={() => setPeriod(p)}>
-                {period === p && <Icon name="check" size={18} />}
-                {p === 'daily' ? 'Diaria' : 'Semanal'}
-              </button>
-            ))}
-          </div>
-        </div>
-        <GoalTargetField seconds={seconds} period={period} startDate={today} endDate={today} tz={settings.timezone} onChange={setSeconds} />
-        <CwSelect<GoalScope['type']>
-          id="cal-goal-scope"
-          className="field"
-          label="Se aplica a"
-          value={scopeType}
-          onChange={(v) => {
-            setScopeType(v)
-            setScopeId('')
-          }}
-          options={[
-            { value: 'all', label: 'Todo el tiempo registrado' },
-            { value: 'project', label: 'Un proyecto' },
-            { value: 'tag', label: 'Una etiqueta' },
-          ]}
-        />
-        {scopeType !== 'all' && (
-          <CwSelect
-            key={scopeType}
-            id="cal-goal-scope-id"
-            className="field"
-            label={scopeType === 'project' ? 'Proyecto' : 'Etiqueta'}
-            value={scopeId}
-            onChange={setScopeId}
-            searchable={options.length > 12}
-            options={[{ value: '', label: 'Elige…' }, ...options.map((o) => ({ value: o.id, label: o.name }))]}
-          />
-        )}
-      </form>
-    </Sheet>
   )
 }

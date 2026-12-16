@@ -8,10 +8,9 @@ import type { Goal, GoalProgress } from '../../lib/types'
 import { Icon } from '../../components/Icon'
 import { pomodoroView } from '../deck/pomodoro'
 import { usePomodoro } from '../deck/Pomodoro'
-import { setPomodoroConfig, setPomodoroDraft, usePomodoroConfig } from '../deck/pomodoroState'
+import { navigateWithIntent } from '../../lib/navigation'
+import { setPomodoroDraft, setPomodoroSuggestion, usePomodoroConfig } from '../deck/pomodoroState'
 import { goalFocusMinutes, prepareFocus } from './prepareFocus'
-
-const TIMERS_HASH = '#/temporizadores'
 
 /** Focuses «Iniciar enfoque» once the Pomodoro tab renders (routes mount lazily). Never presses it. */
 function focusStartWhenReady() {
@@ -25,8 +24,8 @@ function focusStartWhenReady() {
 }
 
 /**
- * «Completar con X min de enfoque»: prepares the next Pomodoro block with what the goal
- * still lacks and opens Timers on «Iniciar enfoque». Shown only for active daily or
+ * «Completar con X min de enfoque»: prepares the next Pomodoro block (a one-off
+ * suggestion; the saved preset is never overwritten) with what the goal still lacks and opens Timers on «Iniciar enfoque». Shown only for active daily or
  * weekly goals with 5:00–1:30:00 left. Re-validated at the tap; when a Pomodoro is in
  * course or paused, or the scope is gone, it explains why and changes nothing.
  */
@@ -47,12 +46,12 @@ export function GoalFocusChip({ goal, progress, variant = 'row' }: { goal: Goal;
     const lk = makeLookup(s.catalog)
     const r = prepareFocus(g, s.progress[g.id], {
       config,
-      setConfig: setPomodoroConfig,
+      // Transient: the block gets the goal's minutes, the saved preset stays untouched.
+      setConfig: (c) => setPomodoroSuggestion({ focus_seconds: c.focus_seconds, goalId: g.id, goalName: g.name }),
       setDraft: setPomodoroDraft,
       setUi: (k, v) => storage.setUi(k, v),
       open: () => {
-        window.location.hash = TIMERS_HASH
-        window.dispatchEvent(new Event('cw-deck-show-pomodoro'))
+        navigateWithIntent({ route: 'deck', tab: 'pomodoro' })
         focusStartWhenReady()
       },
       catalog: { project: (id) => lk.project(id), task: (id) => lk.task(id), tag: (id) => lk.tag(id) },

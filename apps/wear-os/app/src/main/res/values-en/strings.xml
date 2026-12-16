@@ -37,7 +37,7 @@
     <string name="tile_stale">No longer active</string>
     <string name="a11y_open_detail">Open details</string>
     <string name="goals">Goals</string>
-    <string name="goals_empty">No goals</string>
+    <string name="goals_empty">No synced goals</string>
     <string name="goal_today">Today</string>
     <string name="goal_week">Week</string>
     <string name="goal_month">Month</string>
@@ -131,9 +131,97 @@
     <string name="a11y_start_target">Start %1$s</string>
     <!-- Wave 4 · "Started earlier" and "Bookmark moment" -->
     <string name="start_grace_hint">Since %1$s · Turn bezel</string>
+    <string name="a11y_add_minutes">Add %1$d min</string>
+    <string name="a11y_subtract_minutes">Subtract %1$d min</string>
     <string name="action_bookmark">Bookmark moment</string>
     <string name="bookmark_banner">Bookmark at %1$s · +%2$dm</string>
     <string name="bookmark_failed">Couldn\'t save the bookmark</string>
     <string name="bookmark_unsupported">Bookmarks not supported: update the server or phone</string>
     <string name="bookmark_rejected">Bookmark rejected: the timer wasn\'t running</string>
+    <!-- Deck dial -->
+    <string name="deck_more">More</string>
+    <string name="deck_next">Next</string>
+    <string name="deck_previous">Previous</string>
+    <string name="deck_today">Today %1$s</string>
+    <string name="deck_today_goal">Today %1$s · %2$d%%</string>
+    <string name="started_ago">I started…</string>
+    <string name="pomo_reset">Reset</string>
+    <string name="pomo_reset_confirm">Reset?</string>
+    <!-- El hilo del día -->
+    <string name="thread_title">The day\'s thread</string>
+    <string name="thread_now">Now</string>
+    <string name="thread_empty">Nothing recorded today</string>
+    <string name="thread_partial">Partial history</string>
+    <string name="thread_no_data">No data</string>
+    <string name="thread_gap">Not recorded</string>
+    <string name="thread_synced_at">Last sync %1$s</string>
+    <string name="thread_mark">Mark</string>
+    <string name="thread_mark_pending">Mark not sent yet</string>
+    <string name="thread_mode_events">By event</string>
+    <string name="thread_mode_minutes">Minute by minute</string>
+    <!-- Detail: edit and classify -->
+    <string name="detail_worked_time">Worked time</string>
+    <string name="classify_project">Project</string>
+    <string name="classify_tags">Tags</string>
+    <string name="classify_title">Title</string>
+    <string name="classify_note">Add note</string>
+    <string name="classify_none">No project</string>
+    <string name="classify_no_tags">No tags</string>
+    <string name="classify_unknown">Unconfirmed</string>
+    <string name="classify_draft">Unsaved draft</string>
+    <string name="classify_open">Classify</string>
+    <string name="action_assign">Assign</string>
+    <string name="action_remove">Remove</string>
+    <string name="action_see_clock">See clock</string>
+    <string name="assign_project_done">Project: %1$s</string>
+    <string name="assign_project_removed">No project</string>
+    <string name="assign_tag_added">Tag added: %1$s</string>
+    <string name="assign_tag_removed">Tag removed: %1$s</string>
+    <string name="assign_tag_on">Already on it</string>
+    <string name="edit_unsupported">Update the server or phone to edit</string>
+    <string name="edit_conflict">The entry changed elsewhere. Review it</string>
+    <string name="edit_task_conflict">Its task belongs to another project: it can\'t move</string>
+    <string name="edit_rejected">Change refused. Any text is kept as a draft</string>
+    <string name="edit_rejected_plain">The change could not be applied</string>
+    <!-- Dictation and review -->
+    <string name="text_dictate">Dictate</string>
+    <string name="text_type">Type</string>
+    <string name="text_save">Save</string>
+    <string name="text_discard">Discard</string>
+    <string name="text_for">On “%1$s”</string>
+    <string name="text_too_long">%1$d characters too many</string>
+    <string name="text_title_hint">Replaces the description</string>
+    <string name="text_note_hint">Adds one line to the log</string>
+    <string name="text_dictation_failed">Dictation failed. Use the keyboard</string>
+    <string name="text_keyboard_failed">No keyboard available</string>
+    <string name="text_rejected">Refused: fix it and save again</string>
+    <string name="text_saved_title">Title saved</string>
+    <string name="text_saved_note">Note saved</string>
+    <string name="text_kept">Kept as a draft</string>
+    <string name="drafts">Drafts</string>
+    <!-- Goals dial -->
+    <string name="goal_remaining">%1$s left</string>
+    <string name="goal_excess">+%1$s over</string>
+    <string name="goal_pending">Pending</string>
+    <string name="goal_expired">Period over</string>
+    <string name="goal_combine">Combine</string>
+    <string name="goal_uncombine">Split</string>
+    <string name="goal_combine_pick">Pick the second goal</string>
+    <string name="goal_view_only">View only</string>
+    <string name="goal_toggle">change reading</string>
+    <!-- Tile -->
+    <string name="tile_stale_running">Something is already running</string>
+    <string name="tile_favorite_a11y">Start favorite %1$s</string>
+    <plurals name="mark_count">
+        <item quantity="one">%d mark</item>
+        <item quantity="other">%d marks</item>
+    </plurals>
+    <plurals name="goal_count">
+        <item quantity="one">%d goal</item>
+        <item quantity="other">%d goals</item>
+    </plurals>
+    <plurals name="draft_count">
+        <item quantity="one">%d draft</item>
+        <item quantity="other">%d drafts</item>
+    </plurals>
 </resources>

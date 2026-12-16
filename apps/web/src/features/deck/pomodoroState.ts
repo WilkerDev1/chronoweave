@@ -22,6 +22,8 @@ const subscribe = (cb: () => void) => {
 let config: PomodoroConfig = normalizeConfig(storage.getUi<unknown>(CONFIG_KEY, null))
 
 export function setPomodoroConfig(next: PomodoroConfig) {
+  // An explicit choice replaces any duration a goal suggested for the next block.
+  suggestion = null
   config = next
   storage.setUi(CONFIG_KEY, next)
   if (presetIdOf(next) === 'custom') storage.setUi(CUSTOM_KEY, next)
@@ -29,12 +31,46 @@ export function setPomodoroConfig(next: PomodoroConfig) {
 }
 /** One tap on the dial's phase pill: 25/5 → 50/10 → 45/15 → your own durations. */
 export function cyclePomodoroConfig() {
+  // With a goal's suggestion showing, the first tap just goes back to the user's own durations.
+  if (suggestion) {
+    clearPomodoroSuggestion()
+    return
+  }
   // A custom config saved before CUSTOM_KEY existed is kept the first time it is cycled away.
   if (presetIdOf(config) === 'custom') storage.setUi(CUSTOM_KEY, config)
   const custom = storage.getUi<unknown>(CUSTOM_KEY, null)
   setPomodoroConfig(cycleConfig(config, custom ? normalizeConfig(custom) : null))
 }
 export const usePomodoroConfig = () => useSyncExternalStore(subscribe, () => config)
+
+// ---------------------------------------------------------------------------
+// Transient focus duration suggested by a goal («Pomodoro» on a goal card,
+// «Completar con X min»). In memory only: it applies to the next block and is
+// never written over the user's saved durations or presets.
+
+export interface PomodoroSuggestion {
+  focus_seconds: number
+  /** Goal that suggested it, for the «Sugerido por …» note. */
+  goalId?: string
+  goalName?: string
+}
+
+let suggestion: PomodoroSuggestion | null = null
+
+export function setPomodoroSuggestion(next: PomodoroSuggestion | null) {
+  const clean = next && Number.isFinite(next.focus_seconds) && next.focus_seconds >= 60 ? { ...next, focus_seconds: Math.round(next.focus_seconds / 60) * 60 } : null
+  if (JSON.stringify(clean) === JSON.stringify(suggestion)) return
+  suggestion = clean
+  emit()
+}
+export const clearPomodoroSuggestion = () => setPomodoroSuggestion(null)
+export const getPomodoroSuggestion = () => suggestion
+export const usePomodoroSuggestion = () => useSyncExternalStore(subscribe, () => suggestion)
+
+/** The durations the next block uses: the saved config, with a goal's focus length when one is pending. */
+export function effectivePomodoroConfig(cfg: PomodoroConfig, s: PomodoroSuggestion | null): PomodoroConfig {
+  return s && s.focus_seconds !== cfg.focus_seconds ? { ...cfg, focus_seconds: s.focus_seconds } : cfg
+}
 
 // ---------------------------------------------------------------------------
 
@@ -82,6 +118,7 @@ export const clearPomodoroDraft = () => setPomodoroDraft(EMPTY)
 export const usePomodoroDraft = () => useSyncExternalStore(subscribe, getPomodoroDraft)
 
 onSignOut(() => {
+  suggestion = null
   draft = EMPTY
   owner = null
   emit()

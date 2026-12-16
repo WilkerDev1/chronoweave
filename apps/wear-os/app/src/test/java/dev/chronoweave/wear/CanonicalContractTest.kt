@@ -1,11 +1,18 @@
 package dev.chronoweave.wear
 
+import dev.chronoweave.wear.data.DraftKind
+import dev.chronoweave.wear.data.GoalMath
 import dev.chronoweave.wear.data.GoalPeriod
+import dev.chronoweave.wear.data.GoalScopeType
 import dev.chronoweave.wear.data.Pacing
 import dev.chronoweave.wear.data.PendingWearAction
 import dev.chronoweave.wear.data.SyncChannel
 import dev.chronoweave.wear.data.TimerState
 import dev.chronoweave.wear.data.WearActionType
+import dev.chronoweave.wear.data.WearDayBlock
+import dev.chronoweave.wear.data.WearDayMark
+import dev.chronoweave.wear.data.WearDayTint
+import dev.chronoweave.wear.data.WearGoalScope
 import dev.chronoweave.wear.data.WearQuickActivity
 import dev.chronoweave.wear.data.WearState
 import dev.chronoweave.wear.data.WearTimer
@@ -15,6 +22,7 @@ import dev.chronoweave.wear.sync.Reconciler
 import dev.chronoweave.wear.sync.SyncEngine
 import dev.chronoweave.wear.sync.WearProtocol
 import dev.chronoweave.wear.sync.WireJson
+import dev.chronoweave.wear.sync.parseHilo
 import dev.chronoweave.wear.sync.parseSnapshotEnvelope
 import dev.chronoweave.wear.sync.toRequest
 import kotlinx.serialization.json.jsonObject
@@ -65,7 +73,7 @@ class CanonicalContractTest {
         val bridge = File("../../android-wear-bridge/wear-bridge")
         assumeTrue("phone bridge not checked out next to wear-os", bridge.isDirectory)
         val bridgeTest = File(bridge, "src/test/java/dev/chronoweave/wearbridge/protocol/CanonicalContractTest.kt").readText()
-        for (fixture in listOf(CANONICAL_SNAPSHOT, MINIMAL_SNAPSHOT, CANONICAL_ACTION, OFFLINE_PAUSE_ACTION)) {
+        for (fixture in listOf(CANONICAL_SNAPSHOT, MINIMAL_SNAPSHOT, CANONICAL_ACTION, OFFLINE_PAUSE_ACTION, FLAGSHIP_SNAPSHOT, SPEC_HILO) + SPEC_EDIT_ACTIONS) {
             assertTrue("fixture drifted from the bridge copy", bridgeTest.contains(fixture))
         }
         val bridgeXml = File(bridge, "src/main/res/values/wear.xml").readText()
@@ -189,7 +197,9 @@ class CanonicalContractTest {
     fun actions_the_phone_would_reject_are_flagged() {
         val ok = ActionRequestDto("valid-id-0001", "pause", entryId = "e", clientTsMs = 1)
         assertNull(ok.validationError())
-        assertNotNull(ok.copy(clientActionId = "short").validationError())
+        assertNull("the bridge takes ids as short as the spec examples", ok.copy(clientActionId = "a1").validationError())
+        assertNotNull(ok.copy(clientActionId = "bad id!").validationError())
+        assertNotNull(ok.copy(clientActionId = "").validationError())
         assertNotNull(ok.copy(entryId = null).validationError())
         assertNotNull(ok.copy(action = "adjust", adjustDeltaSecs = 0).validationError())
         assertNotNull(ok.copy(focusTargetSecs = 60).validationError())
@@ -232,7 +242,158 @@ class CanonicalContractTest {
         assertNull(PairConfigDto.decode("nope".toByteArray()))
     }
 
+
+    // ---------------------------------------------------------------- W1 ↔ W2 flagship contract ----
+
+    @Test
+    fun flagship_snapshot_maps_scope_revision_goals_hilo_caps_and_rejections() {
+        val s = parseSnapshotEnvelope(FLAGSHIP_SNAPSHOT)!!
+        assertEquals(3, s.wearCaps)
+        assertEquals(listOf("a3"), s.rejectedActionIds)
+        val localNow = s.serverTimeMs + 2_000 // watch 2 s ahead
+        val title = PendingWearAction("a3", WearActionType.TITLE, timerId = "33333333-3333-4333-8333-333333333333", clientTsMs = 1_797_426_020_000, text = "Revisión de planos", entryRef = "s1")
+        val before = WearState(
+            serverUrl = "http://x",
+            pendingActions = listOf(
+                PendingWearAction("a1", WearActionType.ASSIGN, timerId = "local-s1", clientTsMs = 1_797_426_000_000, projectId = "11111111-1111-4111-8111-111111111111", entryRef = "s1"),
+                PendingWearAction("a2", WearActionType.ASSIGN, timerId = "local-s1", clientTsMs = 1_797_426_010_000, addTagId = "22222222-2222-4222-8222-222222222222", entryRef = "s1"),
+                title,
+            ),
+        )
+        val m = Reconciler.apply(before, s, localNow, SyncChannel.DIRECT)
+        assertEquals(3, m.capsDirect)
+        assertTrue(m.canEditEntries)
+        val (diseno, libre) = m.activeTimers
+        assertEquals("11111111-1111-4111-8111-111111111111", diseno.projectId)
+        assertEquals(listOf("22222222-2222-4222-8222-222222222222"), diseno.tagIds)
+        assertEquals(7L, diseno.revision)
+        assertTrue(diseno.isScopeKnown)
+        assertNull("free timer: revision + empty tags, project omitted = no project", libre.projectId)
+        assertTrue(libre.isScopeKnown)
+        assertEquals(4_800_000L, diseno.currentElapsedMs(localNow))
+        // Acked edits leave the queue; the refused title comes back as a draft of its own entry, never silently lost.
+        assertTrue(m.pendingActions.isEmpty())
+        val draft = m.drafts.single()
+        assertEquals(DraftKind.TITLE, draft.kind)
+        assertEquals("Revisión de planos", draft.text)
+        assertTrue(draft.rejected)
+        val (g1, g2) = m.goals
+        assertEquals(WearGoalScope(GoalScopeType.PROJECT, "11111111-1111-4111-8111-111111111111"), g1.scope)
+        assertEquals(WearGoalScope(GoalScopeType.ALL), g2.scope)
+        assertEquals(1_797_480_000_000 + 2_000, g1.untilEpochMs) // on the local clock
+        val hilo = m.hilo!!
+        assertEquals(1_797_393_600_000, hilo.dayStartMs)
+        assertEquals("America/Santo_Domingo", hilo.zone)
+        assertEquals(1440, hilo.minutes)
+        assertEquals(listOf(WearDayTint("#FFAF91", "Diseño"), WearDayTint("#A5D3B7", "Lectura")), hilo.tints)
+        assertEquals(listOf(WearDayBlock(540, 80, 0), WearDayBlock(600, 30, 1)), hilo.blocks)
+        assertEquals(listOf(WearDayMark(585, 0)), hilo.marks)
+        assertFalse(hilo.cut)
+        // A running «Diseño» feeds its project goal and the «Total» one, once each.
+        val later = localNow + 10 * 60_000L
+        assertEquals(4_800_000L + 600_000L, GoalMath.elapsedNow(g1, m.activeTimers, later))
+        assertEquals(6_600_000L + 600_000L, GoalMath.elapsedNow(g2, m.activeTimers, later))
+        assertEquals(GoalMath.DailyGoal(21_600_000L, g2), GoalMath.dailyGoal(m, later))
+    }
+
+    @Test
+    fun spec_hilo_is_163_bytes_and_parses_with_its_reading_test() {
+        assertEquals(163, SPEC_HILO.toByteArray(Charsets.UTF_8).size)
+        val raw = WireJson.parseToJsonElement(SPEC_HILO).jsonObject["hilo"]
+        val day = parseHilo(raw, asOfMs = 1_797_429_000_000, skewMs = 0)!!
+        assertEquals(listOf(WearDayBlock(540, 80, 0), WearDayBlock(600, 30, 1)), day.blocks)
+        // A dangling index drops the whole picture instead of mixing versions.
+        assertNull(parseHilo(WireJson.parseToJsonElement(SPEC_HILO.replace("[[585,0]]", "[[585,9]]")).jsonObject["hilo"], 0, 0))
+    }
+
+    @Test
+    fun watch_edit_actions_encode_exactly_the_spec_bodies() {
+        val local = "local-s1"
+        val built = listOf(
+            PendingWearAction("a1", WearActionType.ASSIGN, timerId = local, clientTsMs = 1_797_426_000_000, projectId = "11111111-1111-4111-8111-111111111111", entryRef = "s1"),
+            PendingWearAction("a2", WearActionType.ASSIGN, timerId = local, clientTsMs = 1_797_426_010_000, addTagId = "22222222-2222-4222-8222-222222222222", entryRef = "s1"),
+            PendingWearAction("a3", WearActionType.TITLE, timerId = local, clientTsMs = 1_797_426_020_000, text = "Revisión de planos", entryRef = "s1"),
+            PendingWearAction("a4", WearActionType.NOTE, timerId = local, clientTsMs = 1_797_426_030_000, text = "Falta la medida del patio.", entryRef = "s1"),
+        )
+        for ((pending, body) in built.zip(SPEC_EDIT_ACTIONS)) {
+            val expected = WireJson.decodeFromString(ActionRequestDto.serializer(), body)
+            val request = pending.toRequest()
+            assertEquals(expected, request)
+            assertNull(request.validationError())
+            assertTrue(request.encode().size < WearProtocol.MAX_ACTION_BYTES)
+            // Same keys as the spec body: nothing extra travels (no entry_id, no if_revision on a local entry).
+            val keys = WireJson.parseToJsonElement(request.encode().toString(Charsets.UTF_8)).jsonObject.keys
+            assertEquals(WireJson.parseToJsonElement(body).jsonObject.keys, keys)
+            // The transcribed text never reaches a log line.
+            assertFalse(pending.toString().contains("planos") || pending.toString().contains("patio"))
+            assertFalse(request.toString().contains("planos") || request.toString().contains("patio"))
+        }
+    }
+
+    @Test
+    fun remote_edits_need_the_revision_the_user_saw() {
+        val remote = PendingWearAction("t1", WearActionType.TITLE, timerId = "33333333-3333-4333-8333-333333333333", clientTsMs = 1, text = "Hola")
+        assertEquals("if_revision", remote.toRequest().validationError())
+        assertNull(remote.copy(ifRevision = 7).toRequest().validationError())
+        val tag = PendingWearAction("t2", WearActionType.ASSIGN, timerId = "33333333-3333-4333-8333-333333333333", clientTsMs = 1, addTagId = "g")
+        assertNull("adding a tag never needs a revision", tag.toRequest().validationError())
+        assertNotNull(remote.copy(ifRevision = 7, text = "a\nb").toRequest().validationError())
+        assertNotNull(remote.copy(ifRevision = 7, text = "x".repeat(81)).toRequest().validationError())
+        assertNull(remote.copy(ifRevision = 7, text = "ñ".repeat(80)).toRequest().validationError())
+    }
+
     companion object {
+        /** The spec's «El Hilo en bytes» example, minified exactly as tracker-server writes it. */
+        const val SPEC_HILO =
+            """{"hilo":{"d":1797393600000,"z":"America/Santo_Domingo","n":1440,"p":[["FFAF91","Diseño"],["A5D3B7","Lectura"]],"b":[[540,80,0],[600,30,1]],"m":[[585,0]],"cut":0}}"""
+
+        /** The four independent bodies of the spec («Acciones»), byte-for-byte. */
+        val SPEC_EDIT_ACTIONS = listOf(
+            """{"action":"assign","client_action_id":"a1","client_ts_ms":1797426000000,"entry_client_ref":"s1","project_id":"11111111-1111-4111-8111-111111111111"}""",
+            """{"action":"assign","client_action_id":"a2","client_ts_ms":1797426010000,"entry_client_ref":"s1","add_tag_id":"22222222-2222-4222-8222-222222222222"}""",
+            """{"action":"title","client_action_id":"a3","client_ts_ms":1797426020000,"entry_client_ref":"s1","text":"Revisión de planos"}""",
+            """{"action":"note","client_action_id":"a4","client_ts_ms":1797426030000,"entry_client_ref":"s1","text":"Falta la medida del patio."}""",
+        )
+
+        /** Flagship server snapshot (16 Dec 2026, Santo Domingo) with every additive field. */
+        const val FLAGSHIP_SNAPSHOT = """{
+  "v": 1,
+  "server_time_ms": 1797429000000,
+  "today_total_ms": 6600000,
+  "daily_goal_target_ms": 21600000,
+  "wear_caps": 3,
+  "active_timers": [
+    {
+      "entry_id": "33333333-3333-4333-8333-333333333333",
+      "name": "Diseño",
+      "color": "#FFAF91",
+      "state": "running",
+      "elapsed_ms": 4800000,
+      "client_ref": "s1",
+      "project_id": "11111111-1111-4111-8111-111111111111",
+      "tag_ids": ["22222222-2222-4222-8222-222222222222"],
+      "revision": 7
+    },
+    {
+      "entry_id": "44444444-4444-4444-8444-444444444444",
+      "name": "",
+      "color": "#943B20",
+      "state": "paused",
+      "elapsed_ms": 60000,
+      "tag_ids": [],
+      "revision": 2
+    }
+  ],
+  "quick_activities": [],
+  "goals_summary": [
+    { "id": "55555555-5555-4555-8555-555555555555", "name": "Diseño diario", "actual_ms": 4800000, "target_ms": 7200000, "pacing": "on_track", "period": "day", "scope": {"type":"project","id":"11111111-1111-4111-8111-111111111111"}, "until_ms": 1797480000000 },
+    { "id": "66666666-6666-4666-8666-666666666666", "name": "Total", "actual_ms": 6600000, "target_ms": 21600000, "pacing": "behind", "period": "day", "scope": {"type":"all"}, "until_ms": 1797480000000 }
+  ],
+  "acked_action_ids": ["a1", "a2"],
+  "rejected_action_ids": ["a3"],
+  "hilo": {"d":1797393600000,"z":"America/Santo_Domingo","n":1440,"p":[["FFAF91","Diseño"],["A5D3B7","Lectura"]],"b":[[540,80,0],[600,30,1]],"m":[[585,0]],"cut":0}
+}"""
+
         const val CANONICAL_SNAPSHOT = """{
   "v": 1,
   "server_time_ms": 1765800000000,

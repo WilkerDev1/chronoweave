@@ -3,6 +3,8 @@ package dev.chronoweave.wear.tile
 import android.content.Context
 import androidx.concurrent.futures.CallbackToFutureAdapter
 import androidx.wear.protolayout.ActionBuilders
+import androidx.wear.protolayout.ColorBuilders
+import androidx.wear.protolayout.DimensionBuilders
 import androidx.wear.protolayout.LayoutElementBuilders
 import androidx.wear.protolayout.ModifiersBuilders
 import androidx.wear.protolayout.ResourceBuilders
@@ -44,11 +46,12 @@ import kotlinx.coroutines.launch
 import java.time.Instant
 
 /**
- * Three-slot ProtoLayout Material 3 Tile (DESIGN_WEAR.md › Glance surfaces):
- * - top: active count ("2 activas · 1 pausada") or "Favoritos";
- * - middle: focused timer name + elapsed h:mm driven by a platform [DynamicInstant] (ticks with zero app wakeups),
- *   or the first favorite; tap opens its detail;
- * - bottom: one edge-hugging button (Pausar / Reanudar / Iniciar) that opens the app to revalidate + execute.
+ * ProtoLayout Material 3 Tile, the same instrument in miniature:
+ * - two lateral arcs of engraved indices, inked with the focused clock's state (copper running, ochre paused);
+ * - north pole: the active count ("2 activas · 1 pausada"), or the Pomodoro phase while one is in progress;
+ * - centre: focused clock name + elapsed h:mm driven by a platform [DynamicInstant] (zero app wakeups); tap opens its
+ *   detail. With nothing running: the free start, and the first favorite as a second way in;
+ * - south: one control (Pausar / Reanudar / Iniciar) that opens the app, which revalidates ID and state first.
  * Freshness interval is 0: the tile is only rebuilt when [dev.chronoweave.wear.services.SurfaceRefresher] asks.
  */
 class ChronoTileService : TileService() {
@@ -122,7 +125,21 @@ class ChronoTileService : TileService() {
                 deviceConfiguration = request.deviceConfiguration,
                 allowDynamicTheme = false,
                 defaultColorScheme = TileColors,
-            ) { layout(context, state, now) }
+            ) {
+                val timer = state.focusedTimer
+                val ink = when {
+                    timer == null -> ChronoPalette.outlineVariant
+                    timer.isRunning -> OledAccent.resolve(state.accentDarkHex)
+                    else -> ChronoPalette.tertiary
+                }
+                LayoutElementBuilders.Box.Builder()
+                    .setWidth(DimensionBuilders.expand())
+                    .setHeight(DimensionBuilders.expand())
+                    .addContent(indexArc(90f, ink))
+                    .addContent(indexArc(270f, ink))
+                    .addContent(layout(context, state, now))
+                    .build()
+            }
             return TileBuilders.Tile.Builder()
                 .setResourcesVersion(RESOURCES_VERSION)
                 .setFreshnessIntervalMillis(0) // push-only; never polls
@@ -133,6 +150,7 @@ class ChronoTileService : TileService() {
         private fun MaterialScope.layout(context: Context, state: WearState, now: Long): LayoutElementBuilders.LayoutElement {
             val timer = state.focusedTimer
             val favorite = state.quickActivities.firstOrNull()
+            val freeTitle = context.getString(R.string.free_timer)
             // A Pomodoro in progress owns the top slot («Enfoque · 1/4»); otherwise the active count.
             val top = GlanceText.pomodoroLabel(context, state) ?: GlanceText.countLabel(context, state)
 
@@ -141,8 +159,8 @@ class ChronoTileService : TileService() {
                 mainSlot = {
                     when {
                         timer != null -> timerMain(context, state, timer, now)
-                        favorite != null -> favoriteMain(context, GlanceText.markedTitle(context, state, favorite.title, favorite.icon), favorite.id)
-                        else -> text(LayoutString(context.getString(R.string.nothing_running)), typography = Typography.TITLE_MEDIUM)
+                        favorite != null -> favoriteMain(context, state, freeTitle, GlanceText.markedTitle(context, state, favorite.title, favorite.icon), favorite.id)
+                        else -> text(LayoutString(freeTitle), typography = Typography.TITLE_MEDIUM, color = c(ChronoPalette.onSurface))
                     }
                 },
                 bottomSlot = {
@@ -157,15 +175,16 @@ class ChronoTileService : TileService() {
                             launch(context, "tile_resume", DeepLinks.ACTION_RESUME, timerId = timer.id, expected = "PAUSED"),
                             ButtonColors(containerColor = c(ChronoPalette.tertiary), labelColor = c(ChronoPalette.onTertiary)),
                         )
-                        favorite != null -> edge(
-                            context.getString(R.string.action_start),
-                            launch(context, "tile_start", DeepLinks.ACTION_START, activityId = favorite.id),
-                            ButtonColors(containerColor = c(ChronoPalette.secondary), labelColor = c(ChronoPalette.onSecondary)),
-                        )
+                        // No clocks: one tap starts free time, without filters.
                         else -> edge(
-                            context.getString(R.string.action_open),
-                            launch(context, "tile_open", DeepLinks.ACTION_OPEN_DECK),
-                            ButtonColors(containerColor = c(ChronoPalette.surfaceContainerHigh), labelColor = c(ChronoPalette.onSurface)),
+                            context.getString(R.string.action_start),
+                            launch(context, "tile_start_free", DeepLinks.ACTION_START_FREE),
+                            OledAccent.resolve(state.accentDarkHex).let { accent ->
+                                ButtonColors(
+                                    containerColor = c(accent),
+                                    labelColor = c(if (accent == OledAccent.COPPER_EMBER) ChronoPalette.onPrimary else 0xFF000000.toInt()),
+                                )
+                            },
                         )
                     }
                 },
@@ -203,15 +222,55 @@ class ChronoTileService : TileService() {
                 .build()
         }
 
-        private fun MaterialScope.favoriteMain(context: Context, title: String, activityId: String): LayoutElementBuilders.LayoutElement =
+        /** Free time first (the control below starts it); the favorite under it starts with its own tap. */
+        private fun MaterialScope.favoriteMain(
+            context: Context,
+            state: WearState,
+            freeTitle: String,
+            title: String,
+            activityId: String,
+        ): LayoutElementBuilders.LayoutElement =
             LayoutElementBuilders.Column.Builder()
-                .setModifiers(
-                    ModifiersBuilders.Modifiers.Builder()
-                        .setClickable(clickable(launch(context, "tile_fav", DeepLinks.ACTION_OPEN_DECK, activityId = activityId), "tile_fav"))
+                .addContent(text(LayoutString(freeTitle), typography = Typography.TITLE_MEDIUM, color = c(ChronoPalette.onSurface), maxLines = 1))
+                .addContent(
+                    LayoutElementBuilders.Box.Builder()
+                        .setModifiers(
+                            ModifiersBuilders.Modifiers.Builder()
+                                .setClickable(clickable(launch(context, "tile_fav", DeepLinks.ACTION_START, activityId = activityId), "tile_fav"))
+                                .setSemantics(
+                                    ModifiersBuilders.Semantics.Builder()
+                                        .setContentDescription(
+                                            context.getString(R.string.tile_favorite_a11y, GlanceText.favoriteTitle(context, state, title)),
+                                        )
+                                        .build(),
+                                )
+                                .build(),
+                        )
+                        .addContent(text(LayoutString("★ $title"), typography = Typography.LABEL_MEDIUM, color = c(ChronoPalette.secondary), maxLines = 1))
                         .build(),
                 )
-                .addContent(text(LayoutString(title), typography = Typography.TITLE_MEDIUM, color = c(ChronoPalette.secondary), maxLines = 2))
                 .build()
+
+        /** Nine engraved indices on one side of the rim, every fourth longer. */
+        private fun indexArc(anchorDeg: Float, ink: Int): LayoutElementBuilders.LayoutElement {
+            val arc = LayoutElementBuilders.Arc.Builder()
+                .setAnchorAngle(DimensionBuilders.degrees(anchorDeg))
+                .setAnchorType(LayoutElementBuilders.ARC_ANCHOR_CENTER)
+            for (i in 0 until ARC_TICKS) {
+                if (i > 0) arc.addContent(LayoutElementBuilders.ArcSpacer.Builder().setLength(DimensionBuilders.degrees(ARC_GAP_DEG)).build())
+                arc.addContent(
+                    LayoutElementBuilders.ArcLine.Builder()
+                        .setLength(DimensionBuilders.degrees(if (i % 4 == 0) 1.6f else 1.1f))
+                        .setThickness(DimensionBuilders.dp(if (i % 4 == 0) 7f else 4f))
+                        .setColor(ColorBuilders.argb(ink))
+                        .build(),
+                )
+            }
+            return arc.build()
+        }
+
+        private const val ARC_TICKS = 9
+        private const val ARC_GAP_DEG = 6f
 
         /** `H:MM` evaluated by the tile renderer from platform time — no app process, no wakeups. */
         private fun dynamicElapsedHm(effectiveStartEpochMs: Long): DynamicString {

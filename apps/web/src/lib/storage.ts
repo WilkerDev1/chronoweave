@@ -36,6 +36,8 @@ export interface CachedState {
   settings: UserSettings | null
   goals: Goal[]
   progress: GoalProgress[]
+  /** When `progress` was computed (epoch ms; absent in older caches). */
+  progressAt?: number
   /** Last known Pomodoro session (absent in caches written by older builds). */
   pomodoro?: PomodoroSession | null
   /** `false` once the server answered that it has no Pomodoro routes. */

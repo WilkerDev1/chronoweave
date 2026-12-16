@@ -1,18 +1,23 @@
-import { useEffect, useRef, type RefObject } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 
 /** Local animation time freezes outside the viewport, including hidden tabs. */
-export function useMotion<T extends SVGElement>(ref: RefObject<T>, draw: (node: T, time: number) => void, running = true) {
+export function useMotion<T extends SVGElement>(draw: (node: T, time: number) => void, state: 'running' | 'paused' | 'idle' = 'running') {
+  // Keep the clock alive when the dial moves between the page and the dialog.
+  const [node, attach] = useState<T | null>(null)
   const time = useRef(0)
   const speed = useRef(0)
-  useEffect(() => {
-    const node = ref.current
+  useLayoutEffect(() => {
+    if (state === 'idle') time.current = speed.current = 0
     if (!node) return
+    draw(node, time.current)
+    const running = state === 'running'
+    if (!running && !speed.current) return
     const reduced = matchMedia('(prefers-reduced-motion: reduce)')
     let visible = false
     let frame = 0
     let last = 0
     function tick(now: number) {
-      const dt = Math.min((now - last) / 1000, .05)
+      const dt = Math.max(0, Math.min((now - last) / 1000, .05))
       last = now
       speed.current = Math.max(0, Math.min(1, speed.current + (running ? 4 : -4) * dt))
       time.current += dt * speed.current
@@ -38,5 +43,6 @@ export function useMotion<T extends SVGElement>(ref: RefObject<T>, draw: (node: 
       reduced.removeEventListener('change', update)
       document.removeEventListener('visibilitychange', update)
     }
-  }, [ref, draw, running])
+  }, [node, draw, state])
+  return attach
 }

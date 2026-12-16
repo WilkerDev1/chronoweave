@@ -5,6 +5,7 @@
 // rendered, so a malformed record can no longer white-screen the app.
 import type { AttachmentMeta, Catalog, Goal, GoalProgress, PomodoroPhase, PomodoroSession, TimeEntry, TimerSegment, User } from './types'
 import { EMPTY_CATALOG } from './types'
+import { normalizeGoal } from './scope'
 
 type Rec = Record<string, unknown>
 
@@ -194,8 +195,22 @@ export function normalizeUser(raw: unknown): User | null {
   return hasId(raw) ? (raw as unknown as User) : null
 }
 
+/**
+ * Goals with a valid `scope`; `filter` is sanitised (ids must be strings,
+ * duplicates dropped) and kept only when it is a real combined scope, with
+ * `scope` re-derived from it (same rules as the server: see scope.ts).
+ */
 export function normalizeGoals(raw: unknown): Goal[] {
-  return list<Goal>(raw, (v) => named(v) && isRec((v as Rec).scope) && typeof (v as Rec).target_seconds === 'number')
+  return list<Goal>(raw, (v) => named(v) && isRec((v as Rec).scope) && typeof (v as Rec).target_seconds === 'number').map((g) => {
+    const rec = g as unknown as Rec
+    if (!('filter' in rec)) return g
+    if (!isRec(rec.filter)) {
+      const rest = { ...rec }
+      delete rest.filter
+      return rest as unknown as Goal
+    }
+    return normalizeGoal(g)
+  })
 }
 
 export function normalizeProgress(raw: unknown): GoalProgress[] {

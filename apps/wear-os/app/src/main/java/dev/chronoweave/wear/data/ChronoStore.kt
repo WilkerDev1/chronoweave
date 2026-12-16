@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -90,6 +91,11 @@ class ChronoStore(context: Context, private val defaultServerUrl: String) : Wear
         pomodoro = this[K.pomodoro]?.let { raw -> runCatching { StoreJson.decodeFromString(WearPomodoro.serializer(), raw) }.getOrNull() },
         accentDarkHex = this[K.accent],
         pomodoroServer = this[K.pomodoroServer],
+        capsPhone = this[K.capsPhone] ?: 0,
+        capsDirect = this[K.capsDirect] ?: 0,
+        hilo = this[K.hilo]?.let { raw -> runCatching { StoreJson.decodeFromString(WearDay.serializer(), raw) }.getOrNull() },
+        goalLinks = decode(this[K.goalLinks], linksSer),
+        drafts = decode(this[K.drafts], draftsSer),
     )
 
     private fun MutablePreferences.writeDiff(prev: WearState?, s: WearState) {
@@ -127,6 +133,13 @@ class ChronoStore(context: Context, private val defaultServerUrl: String) : Wear
         }
         if (prev == null || prev.accentDarkHex != s.accentDarkHex) setOrRemove(K.accent, s.accentDarkHex)
         if (prev == null || prev.pomodoroServer != s.pomodoroServer) setOrRemove(K.pomodoroServer, s.pomodoroServer)
+        if (prev == null || prev.capsPhone != s.capsPhone) this[K.capsPhone] = s.capsPhone
+        if (prev == null || prev.capsDirect != s.capsDirect) this[K.capsDirect] = s.capsDirect
+        if (prev == null || (prev.hilo !== s.hilo && prev.hilo != s.hilo)) {
+            setOrRemove(K.hilo, s.hilo?.let { StoreJson.encodeToString(WearDay.serializer(), it) })
+        }
+        if (prev == null || prev.goalLinks != s.goalLinks) this[K.goalLinks] = StoreJson.encodeToString(linksSer, s.goalLinks)
+        if (prev == null || prev.drafts != s.drafts) this[K.drafts] = StoreJson.encodeToString(draftsSer, s.drafts)
     }
 
     private fun <T> MutablePreferences.setOrRemove(key: Preferences.Key<T>, value: T?) {
@@ -154,6 +167,11 @@ class ChronoStore(context: Context, private val defaultServerUrl: String) : Wear
         val pomodoro = stringPreferencesKey("pomodoro")
         val accent = stringPreferencesKey("accent_dark_hex")
         val pomodoroServer = booleanPreferencesKey("pomodoro_server")
+        val capsPhone = intPreferencesKey("wear_caps_phone")
+        val capsDirect = intPreferencesKey("wear_caps_direct")
+        val hilo = stringPreferencesKey("hilo")
+        val goalLinks = stringPreferencesKey("goal_links")
+        val drafts = stringPreferencesKey("drafts")
     }
 
     companion object {
@@ -163,6 +181,8 @@ class ChronoStore(context: Context, private val defaultServerUrl: String) : Wear
         private val projectsSer = ListSerializer(WearProject.serializer())
         private val tagsSer = ListSerializer(WearTag.serializer())
         private val goalsSer = ListSerializer(WearGoalSummary.serializer())
+        private val linksSer = ListSerializer(WearGoalLink.serializer())
+        private val draftsSer = ListSerializer(WearDraft.serializer())
         private val pendingSer = ListSerializer(PendingWearAction.serializer())
 
         private fun <T> decode(raw: String?, ser: kotlinx.serialization.KSerializer<List<T>>): List<T> =

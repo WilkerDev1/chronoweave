@@ -319,6 +319,23 @@ export type GoalScope =
   | { type: 'task'; id: Uuid }
   | { type: 'tag'; id: Uuid }
 
+/** How a {@link GoalFilter} with several tags matches an entry (`any` when omitted). */
+export type TagMatch = 'any' | 'all'
+
+/**
+ * Combined goal scope (mirror of `tracker-core::models::GoalFilter`): every
+ * present condition must hold. Omitted / null / empty fields impose nothing,
+ * so `{}` means all time. A goal one {@link GoalScope} can describe carries no
+ * filter; a combined one carries it and `scope` holds a fallback for older
+ * clients (see `normalizeGoalScope` in scope.ts).
+ */
+export interface GoalFilter {
+  project_id?: Uuid | null
+  task_id?: Uuid | null
+  tag_ids?: Uuid[]
+  tag_match?: TagMatch
+}
+
 export interface Goal extends Synced {
   id: Uuid
   user_id?: Uuid
@@ -326,13 +343,22 @@ export interface Goal extends Synced {
   target_seconds: number
   period: GoalPeriod
   scope: GoalScope
+  /** Combined scope; when present it wins over `scope` (additive, older servers omit it). */
+  filter?: GoalFilter | null
   start_date?: string | null
   end_date?: string | null
   archived: boolean
 }
 
 export type GoalInput = Pick<Goal, 'name' | 'target_seconds' | 'period' | 'scope'> &
-  Partial<Pick<Goal, 'start_date' | 'end_date' | 'archived'>>
+  Partial<Pick<Goal, 'start_date' | 'end_date' | 'archived' | 'filter'>>
+/** `POST /goals` body. */
+export type GoalCreate = GoalInput
+/**
+ * `PATCH /goals/:id` body. `filter` replaces the combined scope (`{}` = all
+ * time); `scope` alone that differs from the stored one drops the filter.
+ */
+export type GoalPatch = Partial<GoalInput> & { expected_revision?: number }
 
 export type PacingStatus = 'ahead' | 'on_track' | 'behind' | 'met'
 

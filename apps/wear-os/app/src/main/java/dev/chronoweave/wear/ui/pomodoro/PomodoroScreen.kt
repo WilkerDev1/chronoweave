@@ -1,19 +1,28 @@
 package dev.chronoweave.wear.ui.pomodoro
 
 import androidx.compose.animation.Animatable
+import androidx.compose.animation.core.Animatable as FloatAnimatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import kotlinx.coroutines.delay
+import dev.chronoweave.wear.ui.theme.LocalReducedMotion
+import dev.chronoweave.wear.ui.components.verticalSteps
+import dev.chronoweave.wear.ui.components.WatchDial
+import dev.chronoweave.wear.ui.components.MandoForm
+import dev.chronoweave.wear.ui.components.InstrumentTimeText
+import dev.chronoweave.wear.ui.components.DialMando
+import dev.chronoweave.wear.ui.components.DialInk
+import dev.chronoweave.wear.ui.components.ChronoHaptics
+import androidx.compose.ui.unit.Dp
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
@@ -26,24 +35,19 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.wear.compose.material3.ButtonDefaults
-import androidx.wear.compose.material3.CompactButton
-import androidx.wear.compose.material3.EdgeButton
-import androidx.wear.compose.material3.EdgeButtonSize
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ScreenScaffold
@@ -63,11 +67,9 @@ import dev.chronoweave.wear.ui.components.ActivityMark
 import dev.chronoweave.wear.ui.components.BezelTick
 import dev.chronoweave.wear.ui.components.FixedScreenScrollInfo
 import dev.chronoweave.wear.ui.components.LocalNowState
-import dev.chronoweave.wear.ui.components.PerimeterArc
 import dev.chronoweave.wear.ui.components.activityColor
 import dev.chronoweave.wear.ui.components.bezelSteps
 import dev.chronoweave.wear.ui.components.rememberChronoHaptics
-import dev.chronoweave.wear.ui.goals.CLOCK_GAP_DEG
 import dev.chronoweave.wear.ui.theme.ChronoType
 import dev.chronoweave.wear.ui.theme.LocalChronoAccent
 import dev.chronoweave.wear.ui.theme.LocalChronoOnAccent
@@ -77,10 +79,11 @@ import kotlinx.coroutines.flow.take
 private val PomodoroHeroStyle = ChronoType.elapsedHero.copy(fontSize = 36.sp, lineHeight = 40.sp)
 
 /**
- * Pomodoro companion: a full-round OLED progress ring hugs the bezel edge (accent / Copper Ember during focus,
- * Mineral Sage during a break, Warm Ochre while paused), the centre shows the cycle, a big tabular countdown and the
- * activity. Idle: the bezel rotates between 25 / 45 / 50 min and one tap starts. Ring and countdown are recomputed
- * from the linked timer's segments or the break's due time on the shared 1 s foreground tick — never a timer loop.
+ * Page 1, the horological Pomodoro: the whole crown lights up with the preset and unwinds to 12 with the time left
+ * (accent / Copper Ember during focus, Mineral Sage during a break, Warm Ochre while paused). The centre shows the
+ * cycle, a tabular countdown and the activity; one control rests at 6. Idle, the bezel walks 25 / 45 / 50 min.
+ * PomodoroController keeps every rule of the cycle, the linked clock and the alarm: crown and digits are recomputed
+ * from the clock's segments or the break's due time on the shared 1 s foreground tick, never from a timer loop.
  */
 @Composable
 fun PomodoroScreen(
@@ -94,6 +97,8 @@ fun PomodoroScreen(
     onStop: () -> Unit,
     onCheckDue: () -> Unit,
     onRefresh: () -> Unit,
+    /** «Reiniciar»: back to block 1 and the preset; whatever was recorded stays. */
+    onReset: () -> Unit = {},
     nowState: State<Long> = LocalNowState.current,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -172,184 +177,262 @@ fun PomodoroScreen(
         breakActionLabel = takeBreakLabel,
     )
 
-    // Creative polish ③: when a focus block completes, the ring glides once from Copper Ember to Mineral Sage
-    // (#A5D3B7) instead of snapping; other tone changes cross-fade quickly. Read in Draw phase only.
+    // Completing a focus block shifts the ink from copper to sage in 200 ms; every other change is as short.
+    // Read in the Draw phase only.
+    val reduced = LocalReducedMotion.current
     val ring = remember { Animatable(if (breakReady) accent else ringColor) }
     LaunchedEffect(ringColor) {
-        ring.animateTo(
-            ringColor,
-            tween(durationMillis = if (breakReady) PomodoroA11y.SAGE_TRANSITION_MS else 300, easing = FastOutSlowInEasing),
-        )
+        if (reduced) ring.snapTo(ringColor) else ring.animateTo(ringColor, tween(PomodoroA11y.SAGE_TRANSITION_MS, easing = FastOutSlowInEasing))
+    }
+
+    // Entering a phase, the tip breathes once (draw phase only) and then stays still between seconds.
+    val breath = remember { FloatAnimatable(1f) }
+    val phaseKey = if (ready || breakReady) null else "$phase:${pomo?.blockId ?: pomo?.dueAtEpochMs}"
+    LaunchedEffect(phaseKey, isActivePage) {
+        breath.snapTo(1f)
+        if (phaseKey == null || !isActivePage || reduced) return@LaunchedEffect
+        breath.animateTo(PomodoroA11y.TIP_BREATH_SCALE, tween(PomodoroA11y.TIP_BREATH_MS / 2, easing = FastOutSlowInEasing))
+        breath.animateTo(1f, tween(PomodoroA11y.TIP_BREATH_MS / 2, easing = FastOutSlowInEasing))
+    }
+    val canReset = PomodoroA11y.canReset(pomo?.isActive == true, pomo?.cycleIndex ?: 1)
+    val unit = (LocalConfiguration.current.screenWidthDp / 192f).dp
+
+    val presetDescription = stringResource(R.string.pomo_a11y_preset, preset.focusMin, preset.shortMin)
+    val changePresetLabel = stringResource(R.string.pomo_a11y_change_preset)
+    val onCyclePreset = remember(presets.size, haptics) {
+        {
+            presetIndex = (presetIndex + 1).mod(presets.size)
+            haptics.segment()
+        }
     }
 
     ScreenScaffold(
         scrollInfoProvider = FixedScreenScrollInfo,
-        edgeButton = {
-            when {
-                // Always enabled: no favorite selected = an unfiltered block.
-                ready -> EdgeButton(
-                    onClick = { haptics.confirm(); onStart(activity?.id, preset) },
-                    buttonSize = EdgeButtonSize.ExtraSmall,
-                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
-                ) { Text(stringResource(R.string.pomo_start_preset, preset.focusMin)) }
-                breakReady -> EdgeButton(
-                    onClick = { haptics.confirm(); onStartBreak() },
-                    buttonSize = EdgeButtonSize.ExtraSmall,
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
-                ) { Text(takeBreakLabel, maxLines = 1) }
-                phase.isBreak -> EdgeButton(
-                    onClick = { haptics.confirm(); onSkip() },
-                    buttonSize = EdgeButtonSize.ExtraSmall,
-                    colors = ButtonDefaults.filledTonalButtonColors(),
-                ) { Text(stringResource(R.string.pomo_skip_break)) }
-                // Focus: the edge holds the one thumb action, Pause / Resume (Stop sits in the centre, never beside it).
-                else -> {
-                    val paused = tone == PomodoroTone.PAUSED
-                    EdgeButton(
-                        onClick = { if (linked == null) haptics.reject() else { haptics.confirm(); onTogglePause() } },
-                        enabled = linked != null,
-                        buttonSize = EdgeButtonSize.ExtraSmall,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (paused) colors.tertiary else accent,
-                            contentColor = if (paused) colors.onTertiary else onAccent,
-                        ),
-                    ) {
-                        Icon(painterResource(if (paused) R.drawable.ic_play else R.drawable.ic_pause), contentDescription = null, modifier = Modifier.size(18.dp))
-                        Text(stringResource(if (paused) R.string.action_resume else R.string.action_pause), modifier = Modifier.padding(start = 4.dp))
-                    }
-                }
-            }
-        },
+        timeText = { InstrumentTimeText(unit * 9) },
     ) { _ ->
         Box(
             Modifier
                 .fillMaxSize()
+                .verticalSteps(enabled = ready && isActivePage) { steps ->
+                    presetIndex = (presetIndex + steps).mod(presets.size)
+                    haptics.segment()
+                }
                 .bezelSteps(enabled = ready && isActivePage, tick = BezelTick.SEGMENT) { steps ->
                     presetIndex = (presetIndex + steps).mod(presets.size)
                 },
             contentAlignment = Alignment.Center,
         ) {
-            PerimeterArc(
+            PomodoroCrown(
                 fractionProvider = {
-                    if (ready) 0f
-                    else PomodoroEngine.progress(pomo, timers, if (counting) nowState.value else 0L)
+                    // The lit crown is the time left: whole when a block or break is on offer, unwinding back to 12.
+                    if (ready || breakReady) 1f
+                    else 1f - PomodoroEngine.progress(pomo, timers, if (counting) nowState.value else 0L)
                 },
                 colorProvider = { ring.value },
-                trackColor = colors.outlineVariant.copy(alpha = 0.35f),
-                stroke = 6.dp,
-                topGapDeg = CLOCK_GAP_DEG,
+                tipScaleProvider = { breath.value },
             )
-            Column(
-                // Clear of the curved TimeText at the top and the ExtraSmall EdgeButton at the bottom; sized so the
-                // tallest state (focus: label, countdown, activity, Stop chip) fits a 192dp round (432×432 @ 2.25x).
-                modifier = Modifier.padding(horizontal = 26.dp).padding(top = 28.dp, bottom = 50.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
+            CycleZone(
+                label = cycleLabel,
+                statusAnnouncement = statusAnnouncement,
+                color = if (tone == PomodoroTone.IDLE) DialInk.name else ringColor,
+                canReset = canReset,
+                unit = unit,
+                onReset = { haptics.stop(); onReset() },
+                haptics = haptics,
+            )
+            PomodoroCountdownText(
+                pomo = pomo,
+                timers = timers,
+                preset = preset,
+                ready = ready,
+                counting = counting,
+                paused = tone == PomodoroTone.PAUSED,
+                cycleLabel = cycleLabel,
+                presetDescription = presetDescription,
+                changePresetLabel = changePresetLabel,
+                onCyclePreset = onCyclePreset,
+                nowState = nowState,
+                modifier = Modifier.offset(y = unit * -25),
+            )
+
+            // Running block: its favorite, else the linked clock (free / project / tag), else «Sin filtro».
+            val unfilteredLabel = stringResource(R.string.free_timer)
+            val rowTitle = activity?.title ?: linked?.takeIf { !ready }?.title?.ifBlank { null } ?: unfilteredLabel
+            val rowIcon = if (activity != null) activity.icon else linked?.takeIf { !ready }?.icon
+            val rowColor = when {
+                activity != null -> activityColor(activity.colorHex)
+                !ready && linked != null -> activityColor(linked.colorHex)
+                else -> accent
+            }
+            val canPickActivity = ready && activityOptions.size > 1
+            val activityDescription = stringResource(R.string.pomo_a11y_activity, rowTitle)
+            val changeActivityLabel = stringResource(R.string.pomo_a11y_change_activity)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .offset(y = unit * 2)
+                    .widthIn(max = unit * 124)
+                    // H4: idle, tap the activity to pick another favorite for the next block.
+                    .then(
+                        if (canPickActivity) {
+                            Modifier.clickable(
+                                interactionSource = null, indication = null,
+                                onClickLabel = changeActivityLabel, role = Role.Button,
+                            ) { activityOffset++; haptics.segment() }
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .semantics(mergeDescendants = true) { contentDescription = activityDescription }
+                    .padding(vertical = 4.dp),
             ) {
-                PomodoroCycleLabel(
-                    cycleLabel = cycleLabel,
-                    statusAnnouncement = statusAnnouncement,
-                    idle = tone == PomodoroTone.IDLE,
-                    idleColor = colors.onSurfaceVariant,
-                    ringColorProvider = { ring.value },
+                ActivityMark(rowIcon, running = !ready && tone != PomodoroTone.PAUSED, color = rowColor, size = 14.dp)
+                Text(
+                    rowTitle,
+                    style = ChronoType.name,
+                    color = DialInk.name,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 4.dp).clearAndSetSemantics {},
                 )
-                val presetDescription = stringResource(R.string.pomo_a11y_preset, preset.focusMin, preset.shortMin)
-                val changePresetLabel = stringResource(R.string.pomo_a11y_change_preset)
-                val onCyclePreset = remember(presets.size, haptics) {
-                    {
-                        presetIndex = (presetIndex + 1).mod(presets.size)
-                        haptics.segment()
-                    }
-                }
-                PomodoroCountdownText(
-                    pomo = pomo,
-                    timers = timers,
-                    preset = preset,
-                    ready = ready,
-                    counting = counting,
-                    paused = tone == PomodoroTone.PAUSED,
-                    cycleLabel = cycleLabel,
-                    presetDescription = presetDescription,
-                    changePresetLabel = changePresetLabel,
-                    onCyclePreset = onCyclePreset,
-                    nowState = nowState,
+            }
+            val hint = when {
+                ready -> stringResource(R.string.pomo_preset_breaks, preset.shortMin)
+                breakReady -> takeBreakLabel
+                pomo?.local == true && phase.isBreak -> stringResource(R.string.pomo_local)
+                else -> null
+            }
+            if (hint != null) {
+                Text(
+                    hint,
+                    style = ChronoType.meta,
+                    color = if (breakReady) DialInk.sage else DialInk.name,
+                    maxLines = 1,
+                    modifier = Modifier.offset(y = unit * 18).clearAndSetSemantics {},
                 )
-                if (ready) {
-                    Text(
-                        stringResource(R.string.pomo_preset_breaks, preset.shortMin),
-                        style = ChronoType.meta,
-                        color = colors.onSurfaceVariant,
+            }
+
+            // The one thumb action rests at 6, inside the closed crown; its lesser companion on the same arc.
+            val south = Modifier.offset(y = unit * 50)
+            when {
+                ready -> DialMando(
+                    icon = R.drawable.ic_play,
+                    label = stringResource(R.string.pomo_start_preset, preset.focusMin),
+                    container = accent,
+                    content = onAccent,
+                    // Always enabled: no favorite selected = an unfiltered block.
+                    onClick = { haptics.confirm(); onStart(activity?.id, preset) },
+                    modifier = south,
+                )
+                breakReady -> {
+                    DialMando(
+                        icon = R.drawable.ic_play,
+                        label = takeBreakLabel,
+                        container = DialInk.sage,
+                        content = DialInk.onSage,
+                        onClick = { haptics.confirm(); onStartBreak() },
+                        modifier = south,
+                    )
+                    DialMando(
+                        icon = R.drawable.ic_skip,
+                        label = stringResource(R.string.pomo_skip),
+                        container = colors.surfaceContainerHigh,
+                        content = DialInk.name,
+                        onClick = { haptics.confirm(); onSkip() },
+                        modifier = Modifier.offset(x = unit * 52, y = unit * 31),
+                        iconSize = 22.dp,
                     )
                 }
-                Spacer(Modifier.height(2.dp))
-                run {
-                    // Running block: its favorite, else the linked clock (free / project / tag), else «Sin filtro».
-                    val unfilteredLabel = stringResource(R.string.unfiltered)
-                    val rowTitle = activity?.title ?: linked?.takeIf { !ready }?.title?.ifBlank { null } ?: unfilteredLabel
-                    val rowIcon = if (activity != null) activity.icon else linked?.takeIf { !ready }?.icon
-                    val rowColor = when {
-                        activity != null -> activityColor(activity.colorHex)
-                        !ready && linked != null -> activityColor(linked.colorHex)
-                        else -> accent
-                    }
-                    val canPickActivity = ready && activityOptions.size > 1
-                    val activityDescription = stringResource(R.string.pomo_a11y_activity, rowTitle)
-                    val changeActivityLabel = stringResource(R.string.pomo_a11y_change_activity)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            // H4: idle, tap the activity to pick another favorite for the next block.
-                            .clearAndSetSemantics {
-                                contentDescription = activityDescription
-                                if (canPickActivity) {
-                                    role = Role.Button
-                                    onClick(label = changeActivityLabel) { activityOffset++; haptics.segment(); true }
-                                }
-                            }
-                            .then(
-                                if (canPickActivity) {
-                                    Modifier.clickable(onClickLabel = changeActivityLabel, role = Role.Button) {
-                                        activityOffset++; haptics.segment()
-                                    }
-                                } else {
-                                    Modifier
-                                },
-                            ),
-                    ) {
-                        ActivityMark(rowIcon, running = !ready && tone != PomodoroTone.PAUSED, color = rowColor, size = 16.dp)
-                        Text(
-                            rowTitle,
-                            style = ChronoType.name,
-                            color = colors.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 4.dp),
-                        )
-                    }
+                phase.isBreak -> DialMando(
+                    icon = R.drawable.ic_skip,
+                    label = stringResource(R.string.pomo_skip_break),
+                    container = colors.secondaryContainer,
+                    content = DialInk.sage,
+                    onClick = { haptics.confirm(); onSkip() },
+                    modifier = south,
+                )
+                else -> {
+                    val paused = tone == PomodoroTone.PAUSED
+                    DialMando(
+                        icon = if (paused) R.drawable.ic_play else R.drawable.ic_pause,
+                        label = stringResource(if (paused) R.string.action_resume else R.string.action_pause),
+                        container = if (paused) DialInk.ochre else accent,
+                        content = if (paused) DialInk.onOchre else onAccent,
+                        onClick = { if (linked == null) haptics.reject() else { haptics.confirm(); onTogglePause() } },
+                        modifier = south,
+                        form = if (paused) MandoForm.PAUSED else MandoForm.RUNNING,
+                    )
+                    DialMando(
+                        icon = R.drawable.ic_stop,
+                        label = stringResource(R.string.action_stop),
+                        container = colors.surfaceContainerHigh,
+                        content = DialInk.name,
+                        onClick = { haptics.stop(); onStop() },
+                        modifier = Modifier.offset(x = unit * -52, y = unit * 31),
+                        iconSize = 20.dp,
+                    )
                 }
-                when {
-                    phase == PomodoroPhase.FOCUS -> {
-                        Spacer(Modifier.height(4.dp))
-                        CompactButton(
-                            onClick = { haptics.stop(); onStop() },
-                            icon = { Icon(painterResource(R.drawable.ic_stop), contentDescription = null, modifier = Modifier.size(14.dp)) },
-                            label = { Text(stringResource(R.string.action_stop), style = ChronoType.meta, maxLines = 1) },
-                            colors = ButtonDefaults.filledTonalButtonColors(),
-                        )
+            }
+        }
+    }
+}
+
+/** The closed crown of the countdown, driven only from the draw phase. */
+@Composable
+private fun PomodoroCrown(fractionProvider: () -> Float, colorProvider: () -> Color, tipScaleProvider: () -> Float) {
+    WatchDial(
+        position = { PomodoroA11y.crownPosition(fractionProvider()) },
+        ink = colorProvider,
+        tipScale = tipScaleProvider,
+    )
+}
+
+/**
+ * Phase and block, and the way back to block 1: a first tap asks «¿Reiniciar?», a second one within 3 s does it, so
+ * a brush of the sleeve never drops a running block. What was already recorded stays.
+ */
+@Composable
+private fun CycleZone(
+    label: String,
+    statusAnnouncement: String,
+    color: Color,
+    canReset: Boolean,
+    unit: Dp,
+    onReset: () -> Unit,
+    haptics: ChronoHaptics,
+) {
+    var asking by remember { mutableStateOf(false) }
+    LaunchedEffect(asking, canReset) {
+        if (!canReset) asking = false
+        if (asking) {
+            delay(3_000)
+            asking = false
+        }
+    }
+    val resetLabel = stringResource(R.string.pomo_reset)
+    Box(
+        Modifier
+            .offset(y = unit * -51)
+            .size(width = unit * 116, height = 48.dp)
+            .then(
+                if (canReset) {
+                    Modifier.clickable(interactionSource = null, indication = null, onClickLabel = resetLabel, role = Role.Button) {
+                        if (asking) { asking = false; onReset() } else { asking = true; haptics.segment() }
                     }
-                    breakReady -> {
-                        Spacer(Modifier.height(4.dp))
-                        CompactButton(
-                            onClick = { haptics.confirm(); onSkip() },
-                            label = { Text(stringResource(R.string.pomo_skip), style = ChronoType.meta, maxLines = 1) },
-                            colors = ButtonDefaults.filledTonalButtonColors(),
-                        )
-                    }
-                    // A break has room to say when the session lives only on the watch (older server / phone pairing).
-                    phase.isBreak && pomo?.local == true ->
-                        Text(stringResource(R.string.pomo_local), style = ChronoType.meta, color = colors.onSurfaceVariant, maxLines = 1)
-                    else -> Unit
-                }
+                } else {
+                    Modifier
+                },
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            PomodoroCycleLabel(
+                cycleLabel = if (asking) stringResource(R.string.pomo_reset_confirm) else label,
+                statusAnnouncement = if (asking) stringResource(R.string.pomo_reset_confirm) else statusAnnouncement,
+                color = if (asking) DialInk.ochre else color,
+            )
+            if (canReset && !asking) {
+                Icon(painterResource(R.drawable.ic_rewind), contentDescription = null, tint = DialInk.name, modifier = Modifier.padding(start = 4.dp).size(12.dp))
             }
         }
     }
@@ -359,14 +442,12 @@ fun PomodoroScreen(
 private fun PomodoroCycleLabel(
     cycleLabel: String,
     statusAnnouncement: String,
-    idle: Boolean,
-    idleColor: Color,
-    ringColorProvider: () -> Color,
+    color: Color,
 ) {
     Text(
         cycleLabel,
         style = ChronoType.meta,
-        color = if (idle) idleColor else ringColorProvider(),
+        color = color,
         maxLines = 1,
         modifier = Modifier.semantics {
             liveRegion = LiveRegionMode.Polite
@@ -389,8 +470,8 @@ private fun PomodoroCountdownText(
     changePresetLabel: String,
     onCyclePreset: () -> Unit,
     nowState: State<Long>,
+    modifier: Modifier = Modifier,
 ) {
-    val colors = MaterialTheme.colorScheme
     val remaining = when {
         pomo == null || ready -> preset.focusMs
         counting -> PomodoroEngine.remainingMs(pomo, timers, nowState.value)
@@ -400,15 +481,17 @@ private fun PomodoroCountdownText(
     Text(
         countdown,
         style = PomodoroHeroStyle,
-        color = if (paused) colors.tertiary else colors.onSurface,
+        color = if (paused) DialInk.ochre else DialInk.ivory,
         textAlign = TextAlign.Center,
         maxLines = 1,
-        modifier = Modifier
+        modifier = modifier
             // H4: a real, labelled button while idle (tap cycles presets on bezel-less watches; the bezel
             // still rotates them). While counting it is plain text, read only when focused — no live region.
             .then(
                 if (ready) {
-                    Modifier.clickable(onClickLabel = changePresetLabel, role = Role.Button, onClick = onCyclePreset)
+                    Modifier
+                        .clickable(interactionSource = null, indication = null, onClickLabel = changePresetLabel, role = Role.Button, onClick = onCyclePreset)
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
                 } else {
                     Modifier
                 },

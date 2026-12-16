@@ -1,0 +1,526 @@
+{
+ "_comment": "Shared Rust/TS parity table for goal scopes: tracker-core tests/goal_scope_parity.rs and apps/web/src/lib/scope.test.mjs both run it.",
+ "normalize": [
+  {
+   "filter": {},
+   "scope": {
+    "type": "all"
+   },
+   "filter_out": null
+  },
+  {
+   "filter": {
+    "tag_match": "all"
+   },
+   "scope": {
+    "type": "all"
+   },
+   "filter_out": null
+  },
+  {
+   "filter": {
+    "project_id": "11111111-1111-4111-8111-111111111111"
+   },
+   "scope": {
+    "type": "project",
+    "id": "11111111-1111-4111-8111-111111111111"
+   },
+   "filter_out": null
+  },
+  {
+   "filter": {
+    "project_id": "11111111-1111-4111-8111-111111111111",
+    "task_id": "33333333-3333-4333-8333-333333333333"
+   },
+   "scope": {
+    "type": "task",
+    "id": "33333333-3333-4333-8333-333333333333"
+   },
+   "filter_out": null
+  },
+  {
+   "filter": {
+    "task_id": "33333333-3333-4333-8333-333333333333"
+   },
+   "scope": {
+    "type": "task",
+    "id": "33333333-3333-4333-8333-333333333333"
+   },
+   "filter_out": null
+  },
+  {
+   "filter": {
+    "tag_ids": [
+     "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    ]
+   },
+   "scope": {
+    "type": "tag",
+    "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+   },
+   "filter_out": null
+  },
+  {
+   "filter": {
+    "tag_ids": [
+     "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    ],
+    "tag_match": "all"
+   },
+   "scope": {
+    "type": "tag",
+    "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+   },
+   "filter_out": null
+  },
+  {
+   "filter": {
+    "tag_ids": [
+     "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+     "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    ]
+   },
+   "scope": {
+    "type": "tag",
+    "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+   },
+   "filter_out": null
+  },
+  {
+   "filter": {
+    "tag_ids": [
+     "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+     "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    ]
+   },
+   "scope": {
+    "type": "tag",
+    "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+   },
+   "filter_out": {
+    "tag_ids": [
+     "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+     "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    ]
+   }
+  },
+  {
+   "filter": {
+    "tag_ids": [
+     "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+     "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    ],
+    "tag_match": "all"
+   },
+   "scope": {
+    "type": "tag",
+    "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+   },
+   "filter_out": {
+    "tag_ids": [
+     "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+     "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    ],
+    "tag_match": "all"
+   }
+  },
+  {
+   "filter": {
+    "project_id": "11111111-1111-4111-8111-111111111111",
+    "tag_ids": [
+     "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    ]
+   },
+   "scope": {
+    "type": "project",
+    "id": "11111111-1111-4111-8111-111111111111"
+   },
+   "filter_out": {
+    "project_id": "11111111-1111-4111-8111-111111111111",
+    "tag_ids": [
+     "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    ]
+   }
+  },
+  {
+   "filter": {
+    "project_id": "11111111-1111-4111-8111-111111111111",
+    "tag_ids": [
+     "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    ],
+    "tag_match": "all"
+   },
+   "scope": {
+    "type": "project",
+    "id": "11111111-1111-4111-8111-111111111111"
+   },
+   "filter_out": {
+    "project_id": "11111111-1111-4111-8111-111111111111",
+    "tag_ids": [
+     "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    ]
+   }
+  },
+  {
+   "filter": {
+    "project_id": "11111111-1111-4111-8111-111111111111",
+    "task_id": "33333333-3333-4333-8333-333333333333",
+    "tag_ids": [
+     "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    ]
+   },
+   "scope": {
+    "type": "task",
+    "id": "33333333-3333-4333-8333-333333333333"
+   },
+   "filter_out": {
+    "project_id": "11111111-1111-4111-8111-111111111111",
+    "task_id": "33333333-3333-4333-8333-333333333333",
+    "tag_ids": [
+     "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    ]
+   }
+  },
+  {
+   "filter": {
+    "task_id": "33333333-3333-4333-8333-333333333333",
+    "tag_ids": [
+     "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+     "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    ],
+    "tag_match": "all"
+   },
+   "scope": {
+    "type": "task",
+    "id": "33333333-3333-4333-8333-333333333333"
+   },
+   "filter_out": {
+    "task_id": "33333333-3333-4333-8333-333333333333",
+    "tag_ids": [
+     "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+     "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    ],
+    "tag_match": "all"
+   }
+  }
+ ],
+ "matches": [
+  {
+   "goal": {
+    "scope": {
+     "type": "all"
+    }
+   },
+   "entry": {
+    "project_id": null,
+    "task_id": null,
+    "tag_ids": []
+   },
+   "expected": true
+  },
+  {
+   "goal": {
+    "scope": {
+     "type": "project",
+     "id": "11111111-1111-4111-8111-111111111111"
+    }
+   },
+   "entry": {
+    "project_id": "11111111-1111-4111-8111-111111111111",
+    "task_id": null,
+    "tag_ids": []
+   },
+   "expected": true
+  },
+  {
+   "goal": {
+    "scope": {
+     "type": "project",
+     "id": "11111111-1111-4111-8111-111111111111"
+    }
+   },
+   "entry": {
+    "project_id": "22222222-2222-4222-8222-222222222222",
+    "task_id": null,
+    "tag_ids": []
+   },
+   "expected": false
+  },
+  {
+   "goal": {
+    "scope": {
+     "type": "task",
+     "id": "33333333-3333-4333-8333-333333333333"
+    }
+   },
+   "entry": {
+    "project_id": "11111111-1111-4111-8111-111111111111",
+    "task_id": "33333333-3333-4333-8333-333333333333",
+    "tag_ids": []
+   },
+   "expected": true
+  },
+  {
+   "goal": {
+    "scope": {
+     "type": "task",
+     "id": "33333333-3333-4333-8333-333333333333"
+    }
+   },
+   "entry": {
+    "project_id": "11111111-1111-4111-8111-111111111111",
+    "task_id": null,
+    "tag_ids": []
+   },
+   "expected": false
+  },
+  {
+   "goal": {
+    "scope": {
+     "type": "tag",
+     "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    }
+   },
+   "entry": {
+    "project_id": null,
+    "task_id": null,
+    "tag_ids": [
+     "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+     "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    ]
+   },
+   "expected": true
+  },
+  {
+   "goal": {
+    "scope": {
+     "type": "tag",
+     "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    }
+   },
+   "entry": {
+    "project_id": "11111111-1111-4111-8111-111111111111",
+    "task_id": null,
+    "tag_ids": []
+   },
+   "expected": false
+  },
+  {
+   "goal": {
+    "scope": {
+     "type": "tag",
+     "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    },
+    "filter": {
+     "tag_ids": [
+      "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+     ]
+    }
+   },
+   "entry": {
+    "project_id": null,
+    "task_id": null,
+    "tag_ids": [
+     "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    ]
+   },
+   "expected": true
+  },
+  {
+   "goal": {
+    "scope": {
+     "type": "tag",
+     "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    },
+    "filter": {
+     "tag_ids": [
+      "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+     ]
+    }
+   },
+   "entry": {
+    "project_id": "11111111-1111-4111-8111-111111111111",
+    "task_id": null,
+    "tag_ids": []
+   },
+   "expected": false
+  },
+  {
+   "goal": {
+    "scope": {
+     "type": "tag",
+     "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    },
+    "filter": {
+     "tag_ids": [
+      "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+     ],
+     "tag_match": "all"
+    }
+   },
+   "entry": {
+    "project_id": null,
+    "task_id": null,
+    "tag_ids": [
+     "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    ]
+   },
+   "expected": false
+  },
+  {
+   "goal": {
+    "scope": {
+     "type": "tag",
+     "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    },
+    "filter": {
+     "tag_ids": [
+      "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+     ],
+     "tag_match": "all"
+    }
+   },
+   "entry": {
+    "project_id": "22222222-2222-4222-8222-222222222222",
+    "task_id": null,
+    "tag_ids": [
+     "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+     "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    ]
+   },
+   "expected": true
+  },
+  {
+   "goal": {
+    "scope": {
+     "type": "project",
+     "id": "11111111-1111-4111-8111-111111111111"
+    },
+    "filter": {
+     "project_id": "11111111-1111-4111-8111-111111111111",
+     "tag_ids": [
+      "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+     ]
+    }
+   },
+   "entry": {
+    "project_id": "11111111-1111-4111-8111-111111111111",
+    "task_id": null,
+    "tag_ids": [
+     "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    ]
+   },
+   "expected": true
+  },
+  {
+   "goal": {
+    "scope": {
+     "type": "project",
+     "id": "11111111-1111-4111-8111-111111111111"
+    },
+    "filter": {
+     "project_id": "11111111-1111-4111-8111-111111111111",
+     "tag_ids": [
+      "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+     ]
+    }
+   },
+   "entry": {
+    "project_id": "11111111-1111-4111-8111-111111111111",
+    "task_id": null,
+    "tag_ids": [
+     "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    ]
+   },
+   "expected": false
+  },
+  {
+   "goal": {
+    "scope": {
+     "type": "project",
+     "id": "11111111-1111-4111-8111-111111111111"
+    },
+    "filter": {
+     "project_id": "11111111-1111-4111-8111-111111111111",
+     "tag_ids": [
+      "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+     ]
+    }
+   },
+   "entry": {
+    "project_id": "22222222-2222-4222-8222-222222222222",
+    "task_id": null,
+    "tag_ids": [
+     "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    ]
+   },
+   "expected": false
+  },
+  {
+   "goal": {
+    "scope": {
+     "type": "task",
+     "id": "33333333-3333-4333-8333-333333333333"
+    },
+    "filter": {
+     "project_id": "11111111-1111-4111-8111-111111111111",
+     "task_id": "33333333-3333-4333-8333-333333333333",
+     "tag_ids": [
+      "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+     ]
+    }
+   },
+   "entry": {
+    "project_id": "11111111-1111-4111-8111-111111111111",
+    "task_id": "33333333-3333-4333-8333-333333333333",
+    "tag_ids": [
+     "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+     "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    ]
+   },
+   "expected": true
+  },
+  {
+   "goal": {
+    "scope": {
+     "type": "task",
+     "id": "33333333-3333-4333-8333-333333333333"
+    },
+    "filter": {
+     "project_id": "11111111-1111-4111-8111-111111111111",
+     "task_id": "33333333-3333-4333-8333-333333333333",
+     "tag_ids": [
+      "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+     ]
+    }
+   },
+   "entry": {
+    "project_id": "11111111-1111-4111-8111-111111111111",
+    "task_id": null,
+    "tag_ids": [
+     "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    ]
+   },
+   "expected": false
+  },
+  {
+   "goal": {
+    "scope": {
+     "type": "project",
+     "id": "11111111-1111-4111-8111-111111111111"
+    },
+    "filter": {}
+   },
+   "entry": {
+    "project_id": "22222222-2222-4222-8222-222222222222",
+    "task_id": null,
+    "tag_ids": []
+   },
+   "expected": true
+  }
+ ]
+}

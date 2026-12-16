@@ -11,7 +11,7 @@ import dev.chronoweave.wear.data.WearTimer
 /** Localized strings shared by Tile, complications and the Ongoing Activity. */
 object GlanceText {
 
-    /** "2 activas · 1 pausada", "1 pausada", or "Favoritos" when idle. */
+    /** "2 activas · 1 pausada", "1 pausada", or "Nada en marcha" when idle. */
     fun countLabel(context: Context, state: WearState): String {
         val r = context.resources
         val running = state.runningTimers.size
@@ -21,7 +21,7 @@ object GlanceText {
             if (paused > 0) add(r.getQuantityString(R.plurals.paused_count, paused, paused))
         }
         return when (parts.size) {
-            0 -> context.getString(R.string.favorites)
+            0 -> context.getString(R.string.nothing_running)
             1 -> parts[0]
             else -> context.getString(R.string.count_separator, parts[0], parts[1])
         }

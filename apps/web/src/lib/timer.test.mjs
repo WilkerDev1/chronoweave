@@ -762,7 +762,7 @@ test('offline wear snapshot mirrors phone timers, catalog, goals and accent, mar
   assert.deepEqual(snap.quick_activities.map((q) => q.id), ['q1', 'q2'])
   assert.deepEqual(snap.projects.map((x) => x.id), ['p1'])
   assert.deepEqual(snap.tags.map((x) => x.name), ['foco'])
-  assert.deepEqual(snap.goals_summary, [{ id: 'g1', name: 'Diaria', actual_ms: 3_600_000, target_ms: 7_200_000, pacing: 'behind', period: 'day' }])
+  assert.deepEqual(snap.goals_summary, [{ id: 'g1', name: 'Diaria', actual_ms: 3_600_000, target_ms: 7_200_000, pacing: 'behind', period: 'day', scope: { type: 'all' } }])
   assert.deepEqual(snap.phone_id_aliases, { 'tmp-aaaaaaaa-0000-4000-8000-000000000000': 'srv-1' })
   assert.deepEqual(snap.phone_pending_refs, [running.id])
   assert.ok(JSON.stringify(snap).length < 4096)

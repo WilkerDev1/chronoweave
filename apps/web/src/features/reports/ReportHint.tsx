@@ -1,15 +1,13 @@
 import { useMemo, useRef, useState } from 'react'
 import { NO_PROJECT, type Report } from '../../lib/analytics'
 import { haptic } from '../../lib/haptics'
-import { findEntry, showSnack } from '../../lib/store'
-import { fmtDuration } from '../../lib/time'
+import { navigateWithIntent } from '../../lib/navigation'
+import { findEntry, getState, showSnack } from '../../lib/store'
+import { dayKey, fmtDuration } from '../../lib/time'
 import type { DurationFormat, TimeEntry } from '../../lib/types'
-import { openEditor } from '../../components/EntryEditor'
 import { Icon } from '../../components/Icon'
 import { ClassifySheet } from './ClassifySheet'
 import { deriveReportHint, groupUnassigned, unassignedEntryIds, type ClassifyGroup, type HintScope } from './reportHint'
-
-const AGENDA_HASH = '#/calendario'
 
 /**
  * One local, actionable hint under «Total registrado», from the report's own range,
@@ -53,15 +51,16 @@ export function ReportHint({
     haptic.light()
   }
 
-  const locate = (entryId: string) => {
-    if (!findEntry(entryId)) {
+  const locate = (entryId: string, start: number) => {
+    const e = findEntry(entryId)
+    if (!e) {
       showSnack('Ese registro ya no está disponible.')
       return
     }
     haptic.light()
-    // The shared editor opens by ID over Agenda, whatever date Agenda remembers.
-    window.location.hash = AGENDA_HASH
-    requestAnimationFrame(() => openEditor({ entryId }))
+    // Agenda jumps to the block's day (local to the account's zone) and opens it in the editor.
+    const at = Number.isFinite(start) ? start : Date.parse(e.start_time)
+    navigateWithIntent({ route: 'calendar', dateKey: dayKey(at, getState().settings.timezone), editEntryId: entryId })
   }
 
   const closeSheet = () => {
@@ -81,7 +80,7 @@ export function ReportHint({
           type="button"
           className="report-hint"
           data-kind={hint.kind}
-          onClick={() => (hint.kind === 'classify' ? classify() : locate(hint.entryId))}
+          onClick={() => (hint.kind === 'classify' ? classify() : locate(hint.entryId, hint.start))}
           aria-haspopup={hint.kind === 'classify' ? 'dialog' : undefined}
         >
           <Icon name={hint.kind === 'classify' ? 'folder_open' : 'timer'} size={20} className="report-hint-icon" />

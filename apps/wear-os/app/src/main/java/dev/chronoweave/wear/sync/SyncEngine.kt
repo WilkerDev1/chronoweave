@@ -3,6 +3,7 @@ package dev.chronoweave.wear.sync
 import dev.chronoweave.wear.data.PendingWearAction
 import dev.chronoweave.wear.data.SyncChannel
 import dev.chronoweave.wear.data.WearActionType
+import dev.chronoweave.wear.data.WearCaps
 import dev.chronoweave.wear.data.WearState
 import dev.chronoweave.wear.data.WearStateStore
 import kotlinx.coroutines.CoroutineScope
@@ -32,6 +33,12 @@ enum class SyncNotice {
     BOOKMARK_UNSUPPORTED,
     /** A current server refused this bookmark for good (timer paused / stopped at the tap, unknown entry). */
     BOOKMARK_REJECTED,
+    /** The entry changed elsewhere since the user saw it: nothing was overwritten (a text is kept as a draft). */
+    EDIT_CONFLICT,
+    /** The entry's task belongs to another project, so its project cannot change on its own. */
+    EDIT_TASK_CONFLICT,
+    /** Refused for good; a title or note is kept as a draft to correct. */
+    EDIT_REJECTED,
 }
 
 /**
@@ -99,17 +106,18 @@ class SyncEngine(
      * phone's durable queue; without a direct server pairing the watch just waits for the phone's push.
      */
     private fun updateCatchUp(state: WearState) {
-        val needed = state.pendingActions.any { !it.phoneAcked } || (state.isPaired && state.pendingActions.isNotEmpty())
+        // An edit no known transport understands stays on the watch: polling for it would only cost battery.
+        val needed = state.pendingActions.any { !it.phoneAcked && (!it.type.isEdit || state.canEditEntries || state.isPaired) } || (state.isPaired && state.pendingActions.isNotEmpty())
         if (needed) scheduler.scheduleCatchUp() else scheduler.cancelCatchUp()
     }
 
     private suspend fun runSync(): SyncOutcome {
         val now = clock()
         // Never send what the phone or server would refuse without an ack (it would be retried forever).
-        val invalid = store.current().pendingActions.filter { it.toRequest().validationError() != null }.map { it.clientActionId }.toSet()
-        if (invalid.isNotEmpty()) {
-            store.update { s -> s.copy(pendingActions = s.pendingActions.filterNot { it.clientActionId in invalid }, lastSyncError = ERR_REJECTED) }
-        }
+        val invalid = store.current().pendingActions
+            .filter { a -> a.toRequest(offline = true).validationError().let { it != null && it != "if_revision" } }
+            .map { it.clientActionId }.toSet()
+        if (invalid.isNotEmpty()) store.update { s -> s.refusing(invalid, ERR_REJECTED) }
         // A phone bridge that predates «bookmark» drops it without an ack: give up after a few spaced resends
         // instead of resending it forever (no fake success: the user is told it is not supported).
         val stuck = unackedPhoneBookmarks(store.current().pendingActions, now)
@@ -126,10 +134,11 @@ class SyncEngine(
         val phone = link?.reachablePhoneNodeId()
         if (phone != null) {
             // Phone-acked actions already sit in the phone's durable queue: never resend them over Bluetooth.
-            val toSend = flushable.filter { !it.phoneAcked && (it.sentAtMs == null || now - it.sentAtMs > PHONE_RESEND_MS) }
+            val viaPhone = dispatchable(flushable, state.capsPhone)
+            val toSend = viaPhone.filter { !it.phoneAcked && (it.sentAtMs == null || now - it.sentAtMs > PHONE_RESEND_MS) }
             val sentIds = HashSet<String>()
             for (a in toSend) {
-                if (link.sendAction(phone, a.toRequest())) sentIds += a.clientActionId else break
+                if (link.sendAction(phone, a.toRequest(offline = replaysOffline(a, state.capsPhone, now)))) sentIds += a.clientActionId else break
             }
             if (sentIds.size == toSend.size) {
                 link.requestSync(phone, if (sentIds.isEmpty()) "sync" else "action")
@@ -142,7 +151,11 @@ class SyncEngine(
                 }
                 // Phone acks via acked_action_ids on its next snapshot push; if it never arrives the direct path retries.
                 if (!state.isPaired) return SyncOutcome.SYNCED_PHONE
-                if (flushable.all { it.clientActionId in sentIds || it.sentAtMs != null }) return SyncOutcome.SYNCED_PHONE
+                // Edits the phone understands but that still wait for an earlier ack of their entry also stay with it.
+                val phoneEdits = state.capsPhone and WearCaps.EDIT != 0
+                if (flushable.all { it.clientActionId in sentIds || it.sentAtMs != null || (it.type.isEdit && phoneEdits) }) {
+                    return SyncOutcome.SYNCED_PHONE
+                }
             }
         }
 
@@ -156,40 +169,60 @@ class SyncEngine(
         var gotSnapshot = false
         var refreshed = false
 
-        for (action in flushable) {
-            var result = direct.postAction(base, token, action.toRequest())
-            if (result is DirectSyncClient.Result.HttpError && result.code == 401 && !refreshed) {
-                refreshed = true
-                val newToken = refreshAccessToken(token) ?: return markOffline(ERR_AUTH)
-                token = newToken
-                result = direct.postAction(base, token, action.toRequest())
-            }
-            when (result) {
-                is DirectSyncClient.Result.Ok -> {
-                    val snap = parseSnapshotEnvelope(result.body)
-                    store.update { s ->
-                        val dropped = s.copy(pendingActions = s.pendingActions.filterNot { it.clientActionId == action.clientActionId })
-                        if (snap != null) Reconciler.apply(dropped, snap, clock(), SyncChannel.DIRECT) else dropped
-                    }
-                    gotSnapshot = snap != null
+        val attempted = HashSet<String>()
+
+        /** Posts in order whatever this server can take now; null = keep going, else the outcome to return. */
+        suspend fun drain(queue: List<PendingWearAction>): SyncOutcome? {
+            for (captured in queue) {
+                if (captured.clientActionId in attempted) continue
+                val live = store.current()
+                val current = live.pendingActions.firstOrNull { it.clientActionId == captured.clientActionId } ?: continue
+                // Edits are re-read: an earlier ack of this same pass may have moved their base revision.
+                val action = if (captured.type.isEdit) current else captured
+                if (action !in dispatchable(live.pendingActions.map { if (it.clientActionId == action.clientActionId) action else it }, live.capsDirect)) continue
+                attempted += action.clientActionId
+                val request = action.toRequest(offline = replaysOffline(action, live.capsDirect, now))
+                var result = direct.postAction(base, token, request)
+                if (result is DirectSyncClient.Result.HttpError && result.code == 401 && !refreshed) {
+                    refreshed = true
+                    val newToken = refreshAccessToken(token) ?: return markOffline(ERR_AUTH)
+                    token = newToken
+                    result = direct.postAction(base, token, request)
                 }
-                is DirectSyncClient.Result.HttpError -> when (result.code) {
-                    // Rejected for good (unknown entry, conflicting state): drop it; the snapshot below corrects the UI.
-                    // An old server that does not know «bookmark» is reported as such; the queue keeps flowing.
-                    400, 404, 409, 410, 422 -> {
-                        val notice = bookmarkNotice(action, result.code, result.body)
-                        val reason = if (notice == SyncNotice.BOOKMARK_UNSUPPORTED) ERR_BOOKMARK_UNSUPPORTED else ERR_REJECTED
+                when (result) {
+                    is DirectSyncClient.Result.Ok -> {
+                        val snap = parseSnapshotEnvelope(result.body)
                         store.update { s ->
-                            s.copy(pendingActions = s.pendingActions.filterNot { it.clientActionId == action.clientActionId }, lastSyncError = reason)
+                            if (snap != null) {
+                                val acked = snap.copy(ackedActionIds = snap.ackedActionIds + action.clientActionId, stale = false)
+                                Reconciler.apply(s, acked, clock(), SyncChannel.DIRECT)
+                            } else {
+                                s.copy(pendingActions = s.pendingActions.filterNot { it.clientActionId == action.clientActionId })
+                            }
                         }
-                        notice?.let { _notices.tryEmit(it) }
+                        gotSnapshot = snap != null
                     }
-                    401, 403 -> return markOffline(ERR_AUTH)
-                    else -> return markOffline("HTTP ${result.code}")
+                    is DirectSyncClient.Result.HttpError -> when (result.code) {
+                        // Rejected for good (unknown entry, conflicting state): drop it; the snapshot below corrects the UI.
+                        // An old server that does not know «bookmark» is reported as such; the queue keeps flowing.
+                        400, 404, 409, 410, 422 -> {
+                            val notice = bookmarkNotice(action, result.code, result.body) ?: editNotice(action, result.code, result.body)
+                            val reason = if (notice == SyncNotice.BOOKMARK_UNSUPPORTED) ERR_BOOKMARK_UNSUPPORTED else ERR_REJECTED
+                            store.update { s -> s.refusing(setOf(action.clientActionId), reason) }
+                            // The optimistic edit is undone by the next authoritative snapshot.
+                            gotSnapshot = false
+                            notice?.let { _notices.tryEmit(it) }
+                        }
+                        401, 403 -> return markOffline(ERR_AUTH)
+                        else -> return markOffline("HTTP ${result.code}")
+                    }
+                    is DirectSyncClient.Result.NetworkError -> return markOffline(ERR_OFFLINE)
                 }
-                is DirectSyncClient.Result.NetworkError -> return markOffline(ERR_OFFLINE)
             }
+            return null
         }
+
+        drain(flushable)?.let { return it }
 
         if (!gotSnapshot || flushable.isEmpty()) {
             var r = direct.fetchSnapshot(base, token)
@@ -208,6 +241,8 @@ class SyncEngine(
                 is DirectSyncClient.Result.HttpError -> return markOffline(if (r.code == 401) ERR_AUTH else "HTTP ${r.code}")
                 is DirectSyncClient.Result.NetworkError -> return markOffline(ERR_OFFLINE)
             }
+            // The first snapshot of a server may have just announced that it takes the edits held above.
+            drain(flushablePrefix(store.current().pendingActions, now))?.let { return it }
         }
         return SyncOutcome.SYNCED_DIRECT
     }
@@ -243,17 +278,31 @@ class SyncEngine(
      */
     suspend fun applyRemoteSnapshot(snapshot: SnapshotDto) {
         var fallBackToDirect = false
+        var sendNext = false
         mutex.withLock {
+            val rejected = snapshot.rejectedActionIds.toHashSet()
+            val refused = if (rejected.isEmpty()) emptyList() else store.current().pendingActions.filter { it.clientActionId in rejected }
             val next = store.update { Reconciler.apply(it, snapshot, clock(), SyncChannel.PHONE) }
             if (snapshot.stale) {
                 phoneDegradedUntil = clock() + PHONE_DEGRADED_MS
                 fallBackToDirect = next.isPaired
             } else {
                 phoneDegradedUntil = 0L
+                // The ack that just arrived may release an edit that waited for its entry's new revision.
+                sendNext = dispatchable(flushablePrefix(next.pendingActions, clock()), next.capsPhone)
+                    .any { it.type.isEdit && it.sentAtMs == null && !it.phoneAcked }
             }
+            refused.firstNotNullOfOrNull { a ->
+                when {
+                    a.type == WearActionType.BOOKMARK -> SyncNotice.BOOKMARK_REJECTED
+                    a.type.isEdit -> SyncNotice.EDIT_REJECTED
+                    else -> null
+                }
+            }?.let { _notices.tryEmit(it) }
             updateCatchUp(next)
             onStateChanged(next)
         }
+        if (sendNext) scope.launch { syncNow(force = true) }
         if (fallBackToDirect) scope.launch { syncNow(force = true) }
     }
 
@@ -324,6 +373,52 @@ class SyncEngine(
             action.type != WearActionType.BOOKMARK -> null
             WearProtocol.isUnsupportedActionRejection(code, body) -> SyncNotice.BOOKMARK_UNSUPPORTED
             else -> SyncNotice.BOOKMARK_REJECTED
+        }
+
+        /** Which notice (if any) a permanent HTTP rejection of an edit deserves. */
+        fun editNotice(action: PendingWearAction, code: Int, body: String?): SyncNotice? = when {
+            !action.type.isEdit -> null
+            code == 409 -> SyncNotice.EDIT_CONFLICT
+            action.type == WearActionType.ASSIGN && "task" in body.orEmpty().lowercase() -> SyncNotice.EDIT_TASK_CONFLICT
+            else -> SyncNotice.EDIT_REJECTED
+        }
+
+        /** Drops refused actions from the queue; a refused title or note returns as a draft. Independent ones stay. */
+        internal fun WearState.refusing(ids: Set<String>, reason: String): WearState {
+            val texts = with(Reconciler) { pendingActions.filter { it.clientActionId in ids }.mapNotNull { it.toRejectedDraft(this@refusing) } }
+            return copy(
+                pendingActions = pendingActions.filterNot { it.clientActionId in ids },
+                drafts = drafts.filterNot { d -> texts.any { it.id == d.id } } + texts,
+                lastSyncError = reason,
+            )
+        }
+
+        /**
+         * What a transport with [caps] may take from [queue] now, keeping the user's order inside every entry:
+         * - `assign` / `title` / `note` wait for a transport that knows them, without holding anything else back;
+         * - a change that must state a revision waits until every earlier gesture on its entry is confirmed (its base
+         *   only moves with those acks), and so does whatever follows it on that same entry.
+         */
+        fun dispatchable(queue: List<PendingWearAction>, caps: Int): List<PendingWearAction> {
+            if (queue.none { it.type.isEdit }) return queue
+            val editable = caps and WearCaps.EDIT != 0
+            val undelivered = HashSet<String>()
+            val blocked = HashSet<String>()
+            val out = ArrayList<PendingWearAction>(queue.size)
+            for (a in queue) {
+                if (a.type.isEdit && !editable) continue
+                val entry = a.timerId
+                if (a.needsRevision && (a.ifRevision == null || entry in undelivered)) entry?.let { blocked += it }
+                if (entry == null || entry !in blocked) out += a
+                entry?.let { undelivered += it }
+            }
+            return out
+        }
+
+        /** A retained gesture asks the server to keep its original time instead of the reception time. */
+        fun replaysOffline(action: PendingWearAction, caps: Int, now: Long): Boolean {
+            val age = now - action.clientTsMs
+            return caps and WearCaps.OFFLINE_REPLAY != 0 && age > WearProtocol.OFFLINE_MARK_AGE_MS && age < WearProtocol.MAX_OFFLINE_AGE_MS
         }
 
         /**

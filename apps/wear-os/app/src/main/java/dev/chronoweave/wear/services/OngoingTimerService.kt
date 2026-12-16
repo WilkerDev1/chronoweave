@@ -20,6 +20,7 @@ import dev.chronoweave.wear.data.WearState
 import dev.chronoweave.wear.data.PomodoroEngine
 import dev.chronoweave.wear.data.WearTimer
 import dev.chronoweave.wear.graph
+import dev.chronoweave.wear.ui.DeepLinks
 import dev.chronoweave.wear.ui.MainActivity
 import kotlinx.coroutines.runBlocking
 
@@ -87,9 +88,13 @@ class OngoingTimerService : Service() {
 
         private fun buildOngoing(context: Context, state: WearState, now: Long): android.app.Notification {
             ensureChannel(context)
+            // A tap opens the Deck on the clock this bubble shows (revalidated by the app: it may have stopped since).
+            val tapIntent = Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(DeepLinks.EXTRA_ACTION, DeepLinks.ACTION_OPEN_DECK)
+            OngoingPolicy.primaryRunning(state)?.let { tapIntent.putExtra(DeepLinks.EXTRA_TIMER_ID, it.id) }
             val tap = PendingIntent.getActivity(
-                context, 0,
-                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                context, 0, tapIntent,
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
             val builder = NotificationCompat.Builder(context, OngoingPolicy.CHANNEL_ID)

@@ -82,20 +82,17 @@ object TimeMath {
         }
     }
 
-    /** Goal elapsed including running clocks that count towards it since the snapshot. */
-    fun goalElapsedNow(goal: WearGoalSummary, timers: List<WearTimer>, now: Long): Long {
-        if (goal.activityIds.isEmpty()) return goal.elapsedMs
-        var live = 0L
-        for (i in timers.indices) {
-            val t = timers[i]
-            val qid = t.quickActivityId
-            if (t.isRunning && qid != null && qid in goal.activityIds) {
-                val delta = now - maxOf(t.runningSinceEpochMs, goal.snapshotAtEpochMs)
-                if (delta > 0L) live += delta
-            }
-        }
-        return goal.elapsedMs + live
+    /** Longest change a single «Empecé hace…» may carry, in minutes either way. */
+    const val MAX_ADJUST_MIN = 1440
+
+    /** Next delta of the editor: within ±24 h and never taking the clock below zero. */
+    fun stepAdjust(deltaMin: Int, stepMin: Int, elapsedMs: Long): Int {
+        val lowest = -minOf(elapsedMs.coerceAtLeast(0L) / 60_000L, MAX_ADJUST_MIN.toLong()).toInt()
+        return (deltaMin + stepMin).coerceIn(lowest, MAX_ADJUST_MIN)
     }
+
+    /** Goal elapsed including running clocks that count towards it since the snapshot (see [GoalMath.elapsedNow]). */
+    fun goalElapsedNow(goal: WearGoalSummary, timers: List<WearTimer>, now: Long): Long = GoalMath.elapsedNow(goal, timers, now)
 
     /**
      * Fraction (0..1) of the goal period that has passed. Days use an active window of 07:00–23:00 so a

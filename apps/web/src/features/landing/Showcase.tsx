@@ -1,14 +1,14 @@
-import { useState, type PointerEvent } from 'react'
+import { useRef, useState, type PointerEvent } from 'react'
 import { Icon } from '../../components/Icon'
 
 const week = [
-  ['Lunes', 9, 2, 'Bocetos', 'Elegí la portada del cuaderno.'],
-  ['Martes', 11, 1, 'Tipografía', 'Probé dos tamaños para el título.'],
-  ['Miércoles', 10, 3, 'Ilustración', 'Terminé las ilustraciones de la portada.'],
-  ['Jueves', 9, 1, 'Color', 'Ajusté la tinta de las guardas.'],
-  ['Viernes', 12, 2, 'Maquetación', 'Revisé el ancho de los márgenes.'],
-  ['Sábado', 11, 2, 'Impresión', 'Hice una prueba en papel de algodón.'],
-  ['Domingo', 10, 1, 'Encuadernación', 'Cosí el primer cuaderno.'],
+  ['Lunes', 9, 2, 'Planificación', 'Definí las prioridades de la semana.'],
+  ['Martes', 11, 1, 'Lectura', 'Anoté las ideas principales.'],
+  ['Miércoles', 10, 3, 'Redacción', 'Terminé el primer borrador.'],
+  ['Jueves', 9, 1, 'Revisión', 'Corregí los datos del informe.'],
+  ['Viernes', 12, 2, 'Documentación', 'Añadí las fuentes consultadas.'],
+  ['Sábado', 11, 2, 'Presentación', 'Preparé las diapositivas.'],
+  ['Domingo', 10, 1, 'Repaso', 'Ensayé la presentación.'],
 ] as const
 const hour = (h: number) => String(h).padStart(2, '0') + ':00'
 
@@ -24,7 +24,7 @@ export function Showcase() {
     <section className="lp-section lp-show" id="funciones">
       <div className="wrap lp-wrap">
         <h2>De la agenda a la bitácora</h2>
-        <p>Prueba con una semana de encuadernación. Elige un día para ver cómo avanza el proyecto.</p>
+        <p>Elige un día para ver cuánto tiempo llevó cada tarea de la semana.</p>
         <div className="lp-grid" data-visual="">
           <article className="lp-planner">
             <h3>Agenda y metas</h3>
@@ -98,11 +98,11 @@ export function Watch() {
   const [minutes, setMinutes] = useState(10)
   const [marked, setMarked] = useState(false)
   const shift = (amount: number) => setMinutes(m => Math.max(0, Math.min(60, m + amount)))
-  const turn = (event: PointerEvent<SVGCircleElement>) => {
+  const lastTick = useRef(0)
+  const tickAt = (event: PointerEvent<SVGCircleElement>) => {
     const box = event.currentTarget.ownerSVGElement!.getBoundingClientRect()
     const angle = Math.atan2(event.clientX - box.x - box.width / 2, box.y + box.height / 2 - event.clientY)
-    const value = Math.round(((angle / (2 * Math.PI) + 1) % 1) * 60)
-    setMinutes(value)
+    return Math.round(angle * 30 / Math.PI)
   }
   return (
     <div className="lp-wrist" data-visual="">
@@ -110,16 +110,20 @@ export function Watch() {
         <svg viewBox="0 0 300 300" aria-hidden="true">
           {Array.from({ length: 60 }, (_, i) => (
             <path key={i} d={i % 5 ? 'M150 6v5' : 'M150 6v10'} strokeWidth="2.5"
-              transform={`rotate(${i * 6} 150 150)`} stroke={i < minutes ? 'var(--cw-primary-fixed-dim)' : 'var(--cw-outline)'} />
+              transform={`rotate(${i * 6} 150 150)`} stroke={i >= 60 - minutes ? 'var(--cw-primary-fixed-dim)' : 'var(--cw-outline)'} />
           ))}
-          <circle cx="150" cy="12" r="5" fill="var(--cw-primary-fixed-dim)" transform={`rotate(${minutes * 6} 150 150)`} />
+          <circle cx="150" cy="12" r="5" fill="var(--cw-primary-fixed-dim)" transform={`rotate(${-minutes * 6} 150 150)`} />
           <circle className="lp-crown" cx="150" cy="150" r="134" fill="none" stroke="transparent" strokeWidth="32"
             onPointerDown={event => {
               event.currentTarget.setPointerCapture(event.pointerId)
-              turn(event)
+              lastTick.current = tickAt(event)
             }}
             onPointerMove={event => {
-              if (event.currentTarget.hasPointerCapture(event.pointerId)) turn(event)
+              if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
+              const tick = tickAt(event)
+              // Turning left adds elapsed minutes, even across the angle discontinuity.
+              shift((lastTick.current - tick + 90) % 60 - 30)
+              lastTick.current = tick
             }}
           />
         </svg>

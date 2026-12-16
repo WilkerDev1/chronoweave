@@ -9,9 +9,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import dev.chronoweave.wear.data.OledAccent
 import dev.chronoweave.wear.ui.theme.ChronoPalette
 import java.util.concurrent.ConcurrentHashMap
 
+private val SWATCHES = intArrayOf(0xFF9CC4D9.toInt(), 0xFFE3B98F.toInt(), 0xFFB9CC9A.toInt(), 0xFFE0A9A0.toInt())
 private const val ACTIVITY_COLOR_CACHE_LIMIT = 64
 private val activityColorCache = ConcurrentHashMap<String, Color>()
 private val defaultActivityColor = Color(ChronoPalette.legibleOnDark(ChronoPalette.primary))
@@ -37,7 +39,9 @@ fun StatusGlyph(running: Boolean, color: Color, modifier: Modifier = Modifier) {
 fun activityColor(hex: String?): Color {
     if (hex.isNullOrEmpty()) return defaultActivityColor
     activityColorCache[hex]?.let { return it }
-    val resolved = Color(ChronoPalette.legibleOnDark(ChronoPalette.parse(hex)))
+    val lifted = ChronoPalette.legibleOnDark(ChronoPalette.parse(hex))
+    // Violet never appears on the instrument: a stable permitted swatch stands in; the mark and the name stay.
+    val resolved = Color(if (OledAccent.isViolet(lifted)) SWATCHES[(hex.hashCode() and 0x7FFFFFFF) % SWATCHES.size] else lifted)
     if (activityColorCache.size < ACTIVITY_COLOR_CACHE_LIMIT) {
         activityColorCache[hex] = resolved
     }
