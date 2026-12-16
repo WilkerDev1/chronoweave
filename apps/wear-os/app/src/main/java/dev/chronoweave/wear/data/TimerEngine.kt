@@ -3,11 +3,24 @@ package dev.chronoweave.wear.data
 /** A local user intent against the timer book. */
 sealed interface TimerIntent {
     data class Start(val activity: WearQuickActivity, val focusTargetMs: Long? = null) : TimerIntent
+    /** Unfiltered "Tiempo libre": no favorite, project or tag. [title] is the localized fallback name. */
+    data class StartFree(
+        val title: String,
+        val colorHex: String = FREE_TIMER_COLOR_HEX,
+        val focusTargetMs: Long? = null,
+    ) : TimerIntent
+    /** "Por proyecto": a new entry linked to [project]. */
+    data class StartProject(val project: WearProject, val focusTargetMs: Long? = null) : TimerIntent
+    /** "Por etiqueta": a new entry tagged [tag], titled `#name`. */
+    data class StartTag(val tag: WearTag, val focusTargetMs: Long? = null) : TimerIntent
     data class Pause(val timerId: String) : TimerIntent
     data class Resume(val timerId: String) : TimerIntent
     data class Stop(val timerId: String) : TimerIntent
     data class Adjust(val timerId: String, val deltaMs: Long) : TimerIntent
 }
+
+/** Copper Ember: the default color of an unfiltered free timer (matches the server's untagged entries). */
+const val FREE_TIMER_COLOR_HEX = "#FFAF91"
 
 /** Result of applying an intent: the new timers, the new selection and the action to sync (if any). */
 data class TimerMutation(
@@ -35,6 +48,18 @@ object TimerEngine {
         clientActionId: String,
     ): TimerMutation = when (intent) {
         is TimerIntent.Start -> start(timers, selectedTimerId, intent, nowEpochMs, clientActionId)
+        is TimerIntent.StartFree -> startTarget(
+            timers, selectedTimerId, nowEpochMs, clientActionId, intent.title, intent.colorHex, icon = null,
+            focusTargetMs = intent.focusTargetMs,
+        )
+        is TimerIntent.StartProject -> startTarget(
+            timers, selectedTimerId, nowEpochMs, clientActionId, intent.project.name, intent.project.colorHex, intent.project.icon,
+            focusTargetMs = intent.focusTargetMs, projectId = intent.project.id,
+        )
+        is TimerIntent.StartTag -> startTarget(
+            timers, selectedTimerId, nowEpochMs, clientActionId, intent.tag.timerTitle, intent.tag.colorHex, intent.tag.icon,
+            focusTargetMs = intent.focusTargetMs, tagId = intent.tag.id,
+        )
         is TimerIntent.Pause -> pause(timers, selectedTimerId, intent.timerId, nowEpochMs, clientActionId)
         is TimerIntent.Resume -> resume(timers, selectedTimerId, intent.timerId, nowEpochMs, clientActionId)
         is TimerIntent.Stop -> stop(timers, selectedTimerId, intent.timerId, nowEpochMs, clientActionId)
@@ -68,6 +93,7 @@ object TimerEngine {
             quickActivityId = intent.activity.id,
             startedAtEpochMs = now,
             clientRef = actionId,
+            icon = intent.activity.icon,
         )
         val action = PendingWearAction(
             clientActionId = actionId,
@@ -78,6 +104,53 @@ object TimerEngine {
             clientTsMs = now,
             title = intent.activity.title,
             colorHex = intent.activity.colorHex,
+        )
+        return TimerMutation(timers + timer, timer.id, action)
+    }
+
+    /**
+     * Free / project / tag start: always a NEW clock (several free timers may coexist; no favorite to dedupe on).
+     * Replaying the same START (same client action id) never duplicates it: the existing clock is just focused.
+     */
+    private fun startTarget(
+        timers: List<WearTimer>,
+        selected: String?,
+        now: Long,
+        actionId: String,
+        title: String,
+        colorHex: String,
+        icon: String?,
+        focusTargetMs: Long?,
+        projectId: String? = null,
+        tagId: String? = null,
+    ): TimerMutation {
+        timers.firstOrNull { it.clientRef == actionId || it.id == localTimerId(actionId) }?.let {
+            return TimerMutation(timers, it.id, action = null)
+        }
+        val timer = WearTimer(
+            id = localTimerId(actionId),
+            title = title,
+            colorHex = colorHex,
+            state = TimerState.RUNNING,
+            accumulatedMs = 0L,
+            runningSinceEpochMs = now,
+            focusTargetMs = focusTargetMs,
+            quickActivityId = null,
+            startedAtEpochMs = now,
+            clientRef = actionId,
+            icon = icon,
+        )
+        val action = PendingWearAction(
+            clientActionId = actionId,
+            type = WearActionType.START,
+            timerId = timer.id,
+            projectId = projectId,
+            tagId = tagId,
+            focusTargetMs = focusTargetMs,
+            clientTsMs = now,
+            title = title,
+            colorHex = colorHex,
+            icon = icon,
         )
         return TimerMutation(timers + timer, timer.id, action)
     }

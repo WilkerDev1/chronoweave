@@ -18,6 +18,15 @@ object TimeMath {
         return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
     }
 
+    /** Pomodoro countdown: `25:00`, `04:09`, `1:00:00`. Rounds up so a fresh block reads its full length. */
+    fun countdown(ms: Long): String {
+        val total = (ms.coerceAtLeast(0) + 999) / 1000
+        val h = total / 3600
+        val m = (total % 3600) / 60
+        val s = total % 60
+        return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
+    }
+
     /** `1:04` hours:minutes — ambient, Tile, anything that must not show seconds. */
     fun hm(ms: Long): String {
         val totalMin = ms.coerceAtLeast(0) / 60_000

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Default server is https://pve01.tail70ad2d.ts.net (Tailscale, TLS). Cleartext stays allowed for a user-entered
+<!-- Default server is https://chrono.ishiroart.com (public Cloudflare HTTPS). Cleartext stays allowed for a user-entered
      home-LAN URL such as http://10.0.0.160:4311. -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true" />

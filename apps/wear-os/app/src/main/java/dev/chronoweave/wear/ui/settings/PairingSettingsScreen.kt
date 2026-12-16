@@ -73,7 +73,7 @@ private fun remoteInputIntent(key: String, label: String, digits: Boolean): Inte
 
 /**
  * Pairing & settings: 6-digit code (masked after entry, expired-code route back to the companion), editable
- * server URL (default https://pve01.tail70ad2d.ts.net), manual Sync, sync-mode indicator (phone / direct / offline queue),
+ * server URL (default https://chrono.ishiroart.com), manual Sync, sync-mode indicator (phone / direct / offline queue),
  * privacy mode for glance surfaces.
  */
 @Composable

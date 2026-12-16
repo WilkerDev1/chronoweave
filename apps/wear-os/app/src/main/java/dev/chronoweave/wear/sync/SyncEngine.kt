@@ -34,13 +34,21 @@ class SyncEngine(
     private val scope: CoroutineScope,
     private val store: WearStateStore,
     private val bridge: WearableDataLayerBridge?,
-    private val direct: DirectSyncClient,
+    private val direct: WearServerApi,
     private val scheduler: SyncScheduler,
     private val onStateChanged: (WearState) -> Unit,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val mutex = Mutex()
+    /** Serializes refresh-token rotation between the sync loop and [PomodoroController] (a reused refresh token is revoked). */
+    private val refreshMutex = Mutex()
     private var debounceJob: Job? = null
+
+    /**
+     * Until this instant a directly paired watch skips the phone relay: the phone just served a `stale` snapshot
+     * (offline, or not signed in), so asking it again would only return the same cached / blank copy.
+     */
+    @Volatile private var phoneDegradedUntil = 0L
 
     /** Debounced flush after a local action. Coalesces bursts (e.g. pause+resume) into one round-trip. */
     fun scheduleFlush(action: PendingWearAction? = null) {
@@ -90,17 +98,19 @@ class SyncEngine(
         val state = store.current()
         val flushable = flushablePrefix(state.pendingActions, now)
 
-        // 1) Paired phone over Bluetooth: cheapest radio path.
-        val phone = bridge?.reachablePhoneNodeId()
+        // 1) Paired phone over Bluetooth: cheapest radio path — unless it is degraded and we can reach the server.
+        val phoneDegraded = state.isPaired && now < phoneDegradedUntil
+        val link = bridge?.takeUnless { phoneDegraded }
+        val phone = link?.reachablePhoneNodeId()
         if (phone != null) {
             // Phone-acked actions already sit in the phone's durable queue: never resend them over Bluetooth.
             val toSend = flushable.filter { !it.phoneAcked && (it.sentAtMs == null || now - it.sentAtMs > PHONE_RESEND_MS) }
             val sentIds = HashSet<String>()
             for (a in toSend) {
-                if (bridge.sendAction(phone, a.toRequest())) sentIds += a.clientActionId else break
+                if (link.sendAction(phone, a.toRequest())) sentIds += a.clientActionId else break
             }
             if (sentIds.size == toSend.size) {
-                bridge.requestSync(phone, if (sentIds.isEmpty()) "sync" else "action")
+                link.requestSync(phone, if (sentIds.isEmpty()) "sync" else "action")
                 store.update { s ->
                     s.copy(
                         pendingActions = s.pendingActions.map { if (it.clientActionId in sentIds) it.copy(sentAtMs = now, attempts = it.attempts + 1) else it },
@@ -128,7 +138,7 @@ class SyncEngine(
             var result = direct.postAction(base, token, action.toRequest())
             if (result is DirectSyncClient.Result.HttpError && result.code == 401 && !refreshed) {
                 refreshed = true
-                val newToken = refreshTokens(base) ?: return markOffline(ERR_AUTH)
+                val newToken = refreshAccessToken(token) ?: return markOffline(ERR_AUTH)
                 token = newToken
                 result = direct.postAction(base, token, action.toRequest())
             }
@@ -154,7 +164,15 @@ class SyncEngine(
         }
 
         if (!gotSnapshot || flushable.isEmpty()) {
-            when (val r = direct.fetchSnapshot(base, token)) {
+            var r = direct.fetchSnapshot(base, token)
+            // H3: the GET fallback refreshes once on 401 too, exactly like the action POSTs above.
+            if (r is DirectSyncClient.Result.HttpError && r.code == 401 && !refreshed) {
+                refreshed = true
+                val newToken = refreshAccessToken(token) ?: return markOffline(ERR_AUTH)
+                token = newToken
+                r = direct.fetchSnapshot(base, token)
+            }
+            when (r) {
                 is DirectSyncClient.Result.Ok -> {
                     val snap = parseSnapshotEnvelope(r.body) ?: return markOffline(ERR_BAD_SNAPSHOT)
                     store.update { Reconciler.apply(it, snap, clock(), SyncChannel.DIRECT) }
@@ -166,11 +184,18 @@ class SyncEngine(
         return SyncOutcome.SYNCED_DIRECT
     }
 
-    private suspend fun refreshTokens(base: String): String? {
-        val rt = store.current().refreshToken ?: return null
-        val res = direct.refresh(base, rt) ?: return null
+    /**
+     * Exchanges the refresh token for a new access token after [staleToken] got a 401. If another caller already
+     * rotated it meanwhile, the stored (newer) token is returned instead of spending the refresh token twice.
+     * Blocking network: call from `Dispatchers.IO`.
+     */
+    suspend fun refreshAccessToken(staleToken: String): String? = refreshMutex.withLock {
+        val s = store.current()
+        s.accessToken?.takeIf { it != staleToken }?.let { return@withLock it }
+        val rt = s.refreshToken ?: return@withLock null
+        val res = direct.refresh(s.serverUrl, rt) ?: return@withLock null
         store.update { it.copy(accessToken = res.accessToken, refreshToken = res.refreshToken ?: it.refreshToken) }
-        return res.accessToken
+        res.accessToken
     }
 
     private suspend fun markOffline(reason: String): SyncOutcome {
@@ -183,13 +208,25 @@ class SyncEngine(
         return SyncOutcome.OFFLINE
     }
 
-    /** Snapshot pushed by the phone over the Data Layer. */
+    /**
+     * Snapshot pushed by the phone over the Data Layer. A `stale` one (phone offline or signed out) never wipes the
+     * watch (see [Reconciler.isBlankStale]); when the watch holds its own server credentials it then falls back to
+     * one direct HTTP sync instead of trusting the phone's cached copy.
+     */
     suspend fun applyRemoteSnapshot(snapshot: SnapshotDto) {
+        var fallBackToDirect = false
         mutex.withLock {
             val next = store.update { Reconciler.apply(it, snapshot, clock(), SyncChannel.PHONE) }
+            if (snapshot.stale) {
+                phoneDegradedUntil = clock() + PHONE_DEGRADED_MS
+                fallBackToDirect = next.isPaired
+            } else {
+                phoneDegradedUntil = 0L
+            }
             updateCatchUp(next)
             onStateChanged(next)
         }
+        if (fallBackToDirect) scope.launch { syncNow(force = true) }
     }
 
     sealed interface PairResult {
@@ -203,7 +240,7 @@ class SyncEngine(
         val base = DirectSyncClient.normalizeBaseUrl(serverUrl)
         try {
             val tokens = direct.exchangePairCode(base, code)
-            store.update { it.copy(serverUrl = base, accessToken = tokens.accessToken, refreshToken = tokens.refreshToken, lastSyncError = null) }
+            store.update { it.copy(serverUrl = base, accessToken = tokens.accessToken, refreshToken = tokens.refreshToken, lastSyncError = null, pomodoroServer = null) }
             syncNow(force = true)
             PairResult.Ok
         } catch (e: DirectSyncClient.PairingException) {
@@ -223,7 +260,7 @@ class SyncEngine(
         if (!config.isUsable(clock())) return PairResult.InvalidOrExpired
         if (config.isPairingCode) return pair(config.credential, config.serverUrl)
         val base = DirectSyncClient.normalizeBaseUrl(config.serverUrl)
-        store.update { it.copy(serverUrl = base, accessToken = config.credential, refreshToken = null, lastSyncError = null) }
+        store.update { it.copy(serverUrl = base, accessToken = config.credential, refreshToken = null, lastSyncError = null, pomodoroServer = null) }
         syncNow(force = true)
         return PairResult.Ok
     }
@@ -233,6 +270,8 @@ class SyncEngine(
         const val UNDO_WINDOW_MS = 5_000L
         const val OPEN_THROTTLE_MS = 30_000L
         const val PHONE_RESEND_MS = 60_000L
+        /** How long a directly paired watch bypasses a phone that served a stale snapshot. */
+        const val PHONE_DEGRADED_MS = 5L * 60_000L
 
         const val ERR_OFFLINE = "offline"
         const val ERR_AUTH = "auth"

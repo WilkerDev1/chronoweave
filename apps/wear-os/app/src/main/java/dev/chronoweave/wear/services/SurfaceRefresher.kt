@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.wear.tiles.TileService
 import androidx.wear.watchface.complications.datasource.ComplicationDataSourceUpdateRequester
 import dev.chronoweave.wear.complication.ChronoComplicationService
+import dev.chronoweave.wear.data.PomodoroEngine
 import dev.chronoweave.wear.data.WearState
 import dev.chronoweave.wear.tile.ChronoTileService
 
@@ -16,8 +17,21 @@ class SurfaceRefresher(context: Context) {
     private val app = context.applicationContext
     @Volatile private var lastSignature: Int? = null
     @Volatile private var lastOngoingSignature: Int? = null
+    @Volatile private var lastPomodoroDue: Long? = -1L
+
+    /** Forces the next [refresh] to re-publish the Ongoing Activity (e.g. POST_NOTIFICATIONS just granted). */
+    fun invalidateOngoing() {
+        lastOngoingSignature = null
+    }
 
     fun refresh(state: WearState) {
+        val now = System.currentTimeMillis()
+        // Due instant rounded to the second: pausing / resuming / skipping re-arms, ticking does not.
+        val pomoSig = PomodoroEngine.dueAt(state.pomodoro, state.activeTimers, now)?.let { it / 1000L }
+        if (pomoSig != lastPomodoroDue) {
+            lastPomodoroDue = pomoSig
+            runCatching { PomodoroAlarm.sync(app, state, now) }
+        }
         val ongoingSig = OngoingTimerService.signature(state)
         if (ongoingSig != lastOngoingSignature) {
             lastOngoingSignature = ongoingSig
@@ -43,5 +57,9 @@ class SurfaceRefresher(context: Context) {
         s.dailyGoalMs,
         s.todayTotalMs,
         s.privacyMode,
+        s.activeTimers.map { it.icon },
+        s.quickActivities.firstOrNull()?.icon,
+        s.pomodoro?.let { listOf(it.phase, it.cycleIndex, it.dueAtEpochMs, it.paused, it.isBreakReady) },
+        s.accentDarkHex,
     ).hashCode()
 }

@@ -9,9 +9,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -51,17 +49,22 @@ class BezelStepper(
 
 /**
  * Bezel input for custom (non-list) screens. Listens ONLY while [enabled], the screen is RESUMED and not in
- * ambient mode; each committed detent fires one subtle TextHandleMove haptic (never on ticks or remote changes).
+ * ambient mode; each committed detent fires one crisp CLOCK_TICK (or SEGMENT_TICK) haptic — never on clock ticks or
+ * remote changes.
  */
+/** Which tactile tick a committed bezel detent produces. */
+enum class BezelTick { CLOCK, SEGMENT, NONE }
+
 @Composable
 fun Modifier.bezelSteps(
     enabled: Boolean = true,
     haptics: Boolean = true,
+    tick: BezelTick = BezelTick.CLOCK,
     onStep: (Int) -> Unit,
 ): Modifier {
     val focusRequester = remember { FocusRequester() }
     val stepper = remember { BezelStepper() }
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberChronoHaptics()
     val ambient = LocalAmbient.current.isAmbient
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
     val active = enabled && !ambient && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
@@ -76,7 +79,11 @@ fun Modifier.bezelSteps(
             if (!active) return@onRotaryScrollEvent false
             val steps = stepper.feed(event.verticalScrollPixels)
             if (steps != 0) {
-                if (haptics) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                if (haptics) when (tick) {
+                    BezelTick.CLOCK -> haptic.tick()
+                    BezelTick.SEGMENT -> haptic.segment()
+                    BezelTick.NONE -> Unit
+                }
                 latestOnStep(steps)
             }
             true

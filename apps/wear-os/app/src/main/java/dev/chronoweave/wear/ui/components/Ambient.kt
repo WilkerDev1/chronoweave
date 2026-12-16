@@ -103,6 +103,8 @@ fun AmbientScreen(state: WearState?, ambient: AmbientUi) {
             if (state != null) {
                 val focused = state.focusedTimer
                 Text(GlanceText.countLabel(context, state), style = ChronoType.meta, color = fg, textAlign = TextAlign.Center)
+                // Static Pomodoro phase (no seconds, no ring fill) so the wrist still tells focus from break.
+                GlanceText.pomodoroLabel(context, state)?.let { Text(it, style = ChronoType.meta, color = fg, maxLines = 1) }
                 if (focused != null) {
                     val title = GlanceText.title(context, state, focused)
                     val hm = TimeMath.hm(focused.currentElapsedMs(now))

@@ -80,3 +80,11 @@ First-class support for hardware rotary bezel detents (`Modifier.rotaryScrollabl
 - **Focus Target & Goals Dial**: Rotate the bezel on the Goals screen to cycle through daily/weekly Temporal Goal progress rings (hugging the outer bezel edge) or dial a quick focus block target (15m / 25m / 45m / 60m / 90m) before starting a timer.
 - **Multi-timer focus switch**: When ≥2 timers are active, rotating the bezel on the Deck moves selection cleanly across running and paused timers so one tap controls the focused timer without mis-taps.
 - **Battery rule**: Rotary listeners stay active ONLY while the screen is interactive (`LocalLifecycleOwner` resumed) and never register in ambient mode or background services.
+
+## Flagship companion (Front E)
+
+- **Express Start**: the deck shows one accent pill «▶ Inicio rápido · 📚 Lectura» for the first pinned favorite that is not already active — idle or beside running clocks. One tap starts it; nothing else stops.
+- **Pomodoro**: reached from the deck chip. A 6dp ring hugs the edge with a gap under the clock: accent (Copper Ember by default) for focus, Mineral Sage for breaks, Warm Ochre while paused. Centre: «Enfoque · 1/4», tabular `25:00`, the activity. Idle: the bezel steps 25 / 45 / 50 min (segment tick), the EdgeButton starts. Focus: EdgeButton Pause/Resume, Stop as a centre chip. Breaks: Descansar / Saltar. Uses `/api/v1/pomodoro*` when directly paired; a 404, phone-only pairing or no network falls back to a local countdown linked to a normal timer. Phase ends fire one distinct waveform via a single one-shot alarm (no polling).
+- **Emoji marks**: a valid emoji `icon` replaces the color dot in deck rows, detail, the radial dial nodes and the Tile title; anything else (e.g. legacy `"target"`) keeps the dot.
+- **Synced accent**: `accent_dark_hex` is used only when `#RRGGBB`, ≥ 5:1 on #000000 and not violet/purple/magenta; otherwise Copper Ember.
+- **Haptics**: CLOCK_TICK per bezel detent, SEGMENT_TICK for coarse steps (±5 min, presets, goals, dial taps), CONFIRM on start/pause/resume, LONG_PRESS on stop, REJECT on a bound. Arcs settle with a critically damped spring (snap under reduced motion, static outline in ambient).

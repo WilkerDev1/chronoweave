@@ -33,6 +33,20 @@ class TimerRepository(
         return mutate(TimerIntent.Start(activity, focusTargetMs))
     }
 
+    /** Unfiltered free timer (no favorite, project or tag); [title] is the localized "Tiempo libre". */
+    suspend fun startFree(title: String, focusTargetMs: Long? = null): TimerMutation? =
+        mutate(TimerIntent.StartFree(title = title, focusTargetMs = focusTargetMs))
+
+    suspend fun startProject(projectId: String, focusTargetMs: Long? = null): TimerMutation? {
+        val project = store.current().projects.firstOrNull { it.id == projectId } ?: return null
+        return mutate(TimerIntent.StartProject(project, focusTargetMs))
+    }
+
+    suspend fun startTag(tagId: String, focusTargetMs: Long? = null): TimerMutation? {
+        val tag = store.current().tags.firstOrNull { it.id == tagId } ?: return null
+        return mutate(TimerIntent.StartTag(tag, focusTargetMs))
+    }
+
     suspend fun pause(timerId: String) = mutate(TimerIntent.Pause(timerId))
     suspend fun resume(timerId: String) = mutate(TimerIntent.Resume(timerId))
     suspend fun stop(timerId: String) = mutate(TimerIntent.Stop(timerId))

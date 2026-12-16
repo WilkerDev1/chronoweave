@@ -4,11 +4,13 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.chronoweave.wear.R
+import dev.chronoweave.wear.data.PomodoroPreset
 import dev.chronoweave.wear.data.TimerMutation
 import dev.chronoweave.wear.data.TimerState
 import dev.chronoweave.wear.data.WearState
 import dev.chronoweave.wear.graph
 import dev.chronoweave.wear.sync.DirectSyncClient
+import dev.chronoweave.wear.sync.PomodoroController
 import dev.chronoweave.wear.sync.SyncEngine
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -50,7 +52,37 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         onStarted(m?.selectedTimerId)
     }
 
+    /** 1-tap unfiltered free timer: no favorite, project or tag («Tiempo libre»). */
+    fun startFree(onStarted: (String?) -> Unit = {}) = viewModelScope.launch {
+        val m = repo.startFree(getApplication<Application>().getString(R.string.free_timer))
+        onStarted(m?.selectedTimerId)
+    }
+
+    /** «Por proyecto»: a new clock linked to a synced project. */
+    fun startProject(projectId: String) = viewModelScope.launch {
+        if (repo.startProject(projectId) == null) _message.value = getApplication<Application>().getString(R.string.start_target_gone)
+    }
+
+    /** «Por etiqueta»: a new clock tagged with a synced tag. */
+    fun startTag(tagId: String) = viewModelScope.launch {
+        if (repo.startTag(tagId) == null) _message.value = getApplication<Application>().getString(R.string.start_target_gone)
+    }
+
     fun toggle(timerId: String) = viewModelScope.launch { repo.toggle(timerId) }
+
+    // Pomodoro companion (server-mirrored, or local fallback on older servers / phone-only pairing).
+    // A null activity starts an unfiltered block (no favorite needed).
+    fun pomodoroStart(activityId: String?, preset: PomodoroPreset) = viewModelScope.launch {
+        if (graph.pomodoro.start(activityId, preset) == PomodoroController.StartResult.NO_ACTIVITY) {
+            _message.value = getApplication<Application>().getString(R.string.pomo_no_favorites)
+        }
+    }
+    fun pomodoroTogglePause() = viewModelScope.launch { graph.pomodoro.togglePause() }
+    fun pomodoroStartBreak() = viewModelScope.launch { graph.pomodoro.startBreak() }
+    fun pomodoroSkip() = viewModelScope.launch { graph.pomodoro.skipBreak() }
+    fun pomodoroStop() = viewModelScope.launch { graph.pomodoro.stop() }
+    fun pomodoroCheckDue() = viewModelScope.launch { graph.pomodoro.checkDue() }
+    fun pomodoroRefresh() = viewModelScope.launch { graph.pomodoro.refresh() }
     fun select(timerId: String?) = viewModelScope.launch { repo.select(timerId) }
     fun adjust(timerId: String, deltaMs: Long) = viewModelScope.launch { repo.adjust(timerId, deltaMs) }
 
@@ -58,7 +90,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun stop(timerId: String) = viewModelScope.launch {
         val m = repo.stop(timerId) ?: return@launch
         val removed = m.removed ?: return@launch
-        _undo.value = UndoInfo(m, removed.title)
+        _undo.value = UndoInfo(m, removed.title.ifBlank { getApplication<Application>().getString(R.string.free_timer) })
         undoJob?.cancel()
         undoJob = viewModelScope.launch {
             delay(SyncEngine.UNDO_WINDOW_MS)
@@ -86,7 +118,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setServerUrl(url: String) = viewModelScope.launch {
         val normalized = DirectSyncClient.normalizeBaseUrl(url)
-        if (normalized.isNotEmpty()) graph.store.update { it.copy(serverUrl = normalized) }
+        if (normalized.isNotEmpty()) graph.store.update { it.copy(serverUrl = normalized, pomodoroServer = null) }
     }
 
     fun setPrivacy(enabled: Boolean) = viewModelScope.launch {

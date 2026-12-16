@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Distinct Pomodoro phase-end pulse (one waveform per completed phase, never on ticks). -->
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
         android:name=".ChronoWeaveApp"
@@ -36,15 +38,21 @@
             </intent-filter>
         </activity>
 
-        <!-- Exists only while ≥1 timer runs; publishes the Ongoing Activity chip. -->
+        <!-- Exists only while ≥1 timer runs or a Pomodoro focus block counts down; publishes the Ongoing Activity
+             (PUBLIC, silent DEFAULT channel) that One UI Watch pins as the bubble at the bottom of the watch face. -->
         <service
             android:name=".services.OngoingTimerService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-started stopwatch shown as a Wear OS Ongoing Activity; stops when no timer runs." />
+                android:value="User-started stopwatch or Pomodoro focus countdown shown as a Wear OS Ongoing Activity; stops when nothing runs." />
         </service>
+
+        <!-- One-shot alarm at a Pomodoro phase end (no polling). -->
+        <receiver
+            android:name=".services.PomodoroAlarmReceiver"
+            android:exported="false" />
 
         <service
             android:name=".tile.ChronoTileService"

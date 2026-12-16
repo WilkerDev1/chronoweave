@@ -24,10 +24,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -56,18 +54,32 @@ import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import dev.chronoweave.wear.R
+import dev.chronoweave.wear.data.EmojiIcon
+import dev.chronoweave.wear.data.PomodoroEngine
+import dev.chronoweave.wear.data.PomodoroPhase
+import dev.chronoweave.wear.data.PomodoroTone
 import dev.chronoweave.wear.data.TimeMath
 import dev.chronoweave.wear.data.WearQuickActivity
 import dev.chronoweave.wear.data.WearState
 import dev.chronoweave.wear.data.WearTimer
 import dev.chronoweave.wear.services.GlanceText
-import dev.chronoweave.wear.ui.components.StatusGlyph
+import dev.chronoweave.wear.ui.components.ActivityMark
+import dev.chronoweave.wear.ui.components.rememberChronoHaptics
 import dev.chronoweave.wear.ui.components.activityColor
 import dev.chronoweave.wear.ui.components.centerItemKey
 import dev.chronoweave.wear.ui.components.rememberBezelSnapBehavior
 import dev.chronoweave.wear.ui.theme.ChronoMotion
 import dev.chronoweave.wear.ui.theme.ChronoShapes
 import dev.chronoweave.wear.ui.theme.ChronoType
+import dev.chronoweave.wear.ui.theme.LocalChronoAccent
+import dev.chronoweave.wear.ui.theme.LocalChronoOnAccent
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.onEach
@@ -84,14 +96,16 @@ fun DeckScreen(
     onOpenDetail: (String) -> Unit,
     onToggle: (String) -> Unit,
     onStart: (String) -> Unit,
+    onStartFree: () -> Unit,
     onSelect: (String) -> Unit,
-    onOpenDial: () -> Unit,
+    onOpenNewEntry: () -> Unit,
     onOpenGoals: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenPomodoro: () -> Unit = {},
 ) {
     val listState = rememberTransformingLazyColumnState()
     val spec = rememberTransformationSpec()
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberChronoHaptics()
     val context = LocalContext.current
 
     // Bezel focus switch across active timers: commit the selection only once scrolling settles.
@@ -102,14 +116,19 @@ fun DeckScreen(
             .onEach { if (it.first) userScrolled = true }
             .filter { !it.first && userScrolled }
             .distinctUntilChanged()
-            .collect { (_, key) -> (key as? String)?.removePrefix("t:")?.takeIf { it in timerIds }?.let(onSelect) }
+            .collect { (_, key) ->
+                (key as? String)?.removePrefix("t:")?.takeIf { it in timerIds }?.let { id ->
+                    haptic.segment() // bezel landed on another clock: it is now the focused one
+                    onSelect(id)
+                }
+            }
     }
 
-    val onlyFavorite = state.activeTimers.isEmpty() && state.quickActivities.size == 1
     // Nothing to start or control and no account yet: the edge button becomes the single, enabled copper "Pair" call to
     // action (the in-list pair pill is dropped so the action is not duplicated and the short list never overlaps the
     // edge button, which would make ScreenScaffold shrink it and fade its label).
-    val pairCta = !state.isPaired && state.activeTimers.isEmpty() && state.quickActivities.isEmpty()
+    val pairCta = !state.isPaired && state.activeTimers.isEmpty() && state.quickActivities.isEmpty() &&
+        state.projects.isEmpty() && state.tags.isEmpty()
     val edgeColors = if (pairCta) {
         ButtonDefaults.buttonColors(
             containerColor = MaterialTheme.colorScheme.primary,
@@ -125,25 +144,14 @@ fun DeckScreen(
         scrollState = listState,
         edgeButton = {
             EdgeButton(
-                onClick = {
-                    when {
-                        pairCta -> onOpenSettings()
-                        onlyFavorite -> {
-                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                            onStart(state.quickActivities.first().id)
-                        }
-                        else -> onOpenDial()
-                    }
-                },
+                // Unpaired and empty: «Vincular». Otherwise «+ Nuevo» opens the new-entry sub-view
+                // (free timer · by project · by tag · favorites).
+                onClick = { if (pairCta) onOpenSettings() else onOpenNewEntry() },
                 buttonSize = EdgeButtonSize.Small,
                 colors = edgeColors,
             ) {
                 Text(
-                    when {
-                        pairCta -> stringResource(R.string.pair_button)
-                        onlyFavorite -> stringResource(R.string.action_start)
-                        else -> stringResource(R.string.favorites)
-                    },
+                    stringResource(if (pairCta) R.string.pair_button else R.string.new_entry_button),
                     color = edgeColors.contentColor,
                 )
             }
@@ -151,32 +159,69 @@ fun DeckScreen(
     ) { contentPadding ->
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val sideInset = maxWidth * 0.052f // 5.2% side insets at the equator
+            // Extra pole padding (≈3.5% of the round, 15px on a 432px Watch 6 Classic) so the curved clock never sits
+            // over the header and the last pill can scroll fully clear of the EdgeButton.
+            val pole = maxHeight * 0.035f
             TransformingLazyColumn(
                 state = listState,
-                contentPadding = contentPadding,
+                contentPadding = PaddingValues(
+                    top = contentPadding.calculateTopPadding() + pole,
+                    bottom = contentPadding.calculateBottomPadding() + pole,
+                ),
                 rotaryScrollableBehavior = rememberBezelSnapBehavior(listState),
                 modifier = Modifier.fillMaxSize().padding(horizontal = sideInset),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                val hasActive = state.activeTimers.isNotEmpty()
                 item(key = "header") {
                     ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) {
-                        Text(if (pairCta) stringResource(R.string.not_paired) else GlanceText.countLabel(context, state), style = ChronoType.name)
+                        Text(
+                            if (pairCta) stringResource(R.string.not_paired) else GlanceText.countLabel(context, state),
+                            style = if (hasActive) ChronoType.meta else ChronoType.name,
+                            color = if (hasActive) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+                if (hasActive) {
+                    // Active clocks always sit first at the equator so lifting the wrist shows the running timer & Pause immediately.
+                    items(state.activeTimers, key = { "t:" + it.id }) { timer ->
+                        TimerRow(
+                            timer = timer,
+                            now = now,
+                            focused = timer.id == state.focusedTimer?.id && state.activeTimers.size > 1,
+                            onOpen = { onOpenDetail(timer.id) },
+                            onToggle = {
+                                haptic.confirm()
+                                onToggle(timer.id)
+                            },
+                        )
                     }
                 }
                 item(key = "status") {
                     StatusPills(state, now, onOpenGoals, onOpenSettings)
                 }
-                items(state.activeTimers, key = { "t:" + it.id }) { timer ->
-                    TimerRow(
-                        timer = timer,
-                        now = now,
-                        focused = timer.id == state.focusedTimer?.id && state.activeTimers.size > 1,
-                        onOpen = { onOpenDetail(timer.id) },
-                        onToggle = {
-                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                            onToggle(timer.id)
-                        },
-                    )
+                if (!pairCta) {
+                    item(key = "express") {
+                        ExpressStartPill(
+                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                            transformation = SurfaceTransformation(spec),
+                            onClick = {
+                                haptic.confirm()
+                                onStartFree() // 1 tap, unfiltered: no favorite, project or tag; never interrupts other clocks
+                            },
+                        )
+                    }
+                }
+                if (!pairCta || state.pomodoro != null) {
+                    item(key = "pomodoro") {
+                        PomodoroChip(
+                            state = state,
+                            now = now,
+                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                            transformation = SurfaceTransformation(spec),
+                            onClick = onOpenPomodoro,
+                        )
+                    }
                 }
                 if (state.quickActivities.isNotEmpty()) {
                     item(key = "fav_header") {
@@ -195,7 +240,7 @@ fun DeckScreen(
                                 if (active != null) {
                                     onOpenDetail(active.id) // already active: focus its clock instead of duplicating
                                 } else {
-                                    haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                                    haptic.confirm()
                                     onStart(fav.id) // never interrupts other running clocks
                                 }
                             },
@@ -270,6 +315,7 @@ private fun TimerRow(
     val stateLabel = stringResource(if (running) R.string.state_running else R.string.state_paused)
     val toggleLabel = stringResource(if (running) R.string.action_pause else R.string.action_resume)
     val elapsed = TimeMath.clock(timer.currentElapsedMs(now))
+    val displayTitle = timer.title.ifBlank { stringResource(R.string.free_timer) }
     // Large type: move Pause to the detail view rather than squeezing two targets onto a narrow chord.
     val showToggle = LocalDensity.current.fontScale < 1.3f
 
@@ -279,7 +325,7 @@ private fun TimerRow(
             .heightIn(min = 64.dp)
             .clip(shape)
             .background(container)
-            .then(if (focused) Modifier.border(2.dp, colors.primary, shape) else Modifier)
+            .then(if (focused) Modifier.border(2.dp, LocalChronoAccent.current, shape) else Modifier)
             .semantics {
                 customActions = listOf(CustomAccessibilityAction(toggleLabel) { onToggle(); true })
             },
@@ -291,22 +337,29 @@ private fun TimerRow(
                 .heightIn(min = 64.dp)
                 .clickable(onClickLabel = stringResource(R.string.a11y_open_detail), onClick = onOpen)
                 .semantics(mergeDescendants = true) {
-                    contentDescription = "${timer.title}, $stateLabel, ${TimeMath.compact(timer.currentElapsedMs(now))}"
+                    contentDescription = "$displayTitle, $stateLabel, ${TimeMath.compact(timer.currentElapsedMs(now))}"
                 }
-                .padding(start = 12.dp, end = 4.dp),
+                .padding(start = 10.dp, end = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            StatusGlyph(running = running, color = if (running) activityColor(timer.colorHex) else colors.tertiary)
-            Spacer(Modifier.width(8.dp))
+            ActivityMark(icon = timer.icon, running = running, color = if (running) activityColor(timer.colorHex) else colors.tertiary)
+            Spacer(Modifier.width(6.dp))
             Column {
-                Text(timer.title, style = ChronoType.name, color = onContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                // Two compact lines before an ellipsis: "Deep Work" must never read "Deep W…" next to a 48dp target.
+                Text(
+                    displayTitle,
+                    style = ChronoType.name.copy(lineHeight = 17.sp),
+                    color = onContainer,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 Text(elapsed, style = ChronoType.rowTimer, color = onContainer, maxLines = 1)
             }
         }
         if (showToggle) {
             FilledIconButton(
                 onClick = onToggle,
-                modifier = Modifier.padding(end = 6.dp).size(48.dp),
+                modifier = Modifier.padding(end = 4.dp).size(48.dp),
                 colors = IconButtonDefaults.filledIconButtonColors(
                     containerColor = if (running) colors.primary else colors.tertiary,
                     contentColor = if (running) colors.onPrimary else colors.onTertiary,
@@ -339,8 +392,106 @@ private fun FavoritePill(
             secondaryContentColor = colors.secondary,
             iconColor = colors.secondary,
         ),
-        icon = { Icon(painterResource(R.drawable.ic_play), contentDescription = null) },
+        icon = {
+            val emoji = EmojiIcon.displayable(activity.icon)
+            if (emoji != null) Text(emoji, style = ChronoType.name.copy(fontSize = 18.sp, lineHeight = 22.sp), maxLines = 1)
+            else Icon(painterResource(R.drawable.ic_play), contentDescription = null)
+        },
         label = { Text(activity.title, style = ChronoType.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         secondaryLabel = if (active) ({ Text(stringResource(R.string.already_active), style = ChronoType.meta) }) else null,
+    )
+}
+
+/**
+ * The deck's 1-tap Express Start: a copper (synced accent) pill «▶ Inicio rápido · Tiempo libre» that starts an
+ * unfiltered free timer (no favorite, project or tag needed). Shown whenever the deck is not the pair call to action,
+ * idle or alongside running clocks.
+ */
+@Composable
+private fun ExpressStartPill(
+    modifier: Modifier,
+    transformation: SurfaceTransformation,
+    onClick: () -> Unit,
+) {
+    val accent = LocalChronoAccent.current
+    val onAccent = LocalChronoOnAccent.current
+    val a11y = stringResource(R.string.express_start_free_a11y)
+    Button(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 52.dp).semantics { contentDescription = a11y },
+        transformation = transformation,
+        shape = ChronoShapes.pill,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = accent,
+            contentColor = onAccent,
+            secondaryContentColor = onAccent,
+            iconColor = onAccent,
+        ),
+        icon = { Icon(painterResource(R.drawable.ic_play), contentDescription = null) },
+        label = { Text(stringResource(R.string.express_start), style = ChronoType.name.copy(fontWeight = FontWeight.SemiBold), maxLines = 1) },
+        secondaryLabel = {
+            Text(
+                stringResource(R.string.free_timer),
+                style = ChronoType.meta,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+    )
+}
+
+/** Pomodoro entry: «Pomodoro · 25 · 45 · 50 min» when idle, «Enfoque · 1/4 · 12:30» while a block runs. */
+@Composable
+private fun PomodoroChip(
+    state: WearState,
+    now: Long,
+    modifier: Modifier,
+    transformation: SurfaceTransformation,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val p = state.pomodoro?.takeIf { it.isActive }
+    val tone = PomodoroEngine.tone(p, state.activeTimers)
+    val toneColor = when (tone) {
+        PomodoroTone.FOCUS -> LocalChronoAccent.current
+        PomodoroTone.BREAK -> colors.secondary
+        PomodoroTone.PAUSED -> colors.tertiary
+        PomodoroTone.IDLE -> colors.onSurfaceVariant
+    }
+    val secondary = if (p == null) {
+        stringResource(R.string.pomo_deck_idle)
+    } else {
+        val label = stringResource(
+            when {
+                p.isBreakReady -> R.string.pomo_block_done
+                p.phase == PomodoroPhase.FOCUS -> R.string.pomo_focus
+                p.phase == PomodoroPhase.LONG_BREAK -> R.string.pomo_long_break
+                else -> R.string.pomo_short_break
+            },
+        )
+        val cycle = stringResource(R.string.pomo_cycle, label, PomodoroEngine.displayBlock(p), p.cyclesPerLongBreak)
+        if (p.isBreakReady) cycle else "$cycle · ${TimeMath.countdown(PomodoroEngine.remainingMs(p, state.activeTimers, now))}"
+    }
+    Button(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 52.dp),
+        transformation = transformation,
+        shape = ChronoShapes.pill,
+        colors = ButtonDefaults.filledTonalButtonColors(),
+        icon = {
+            Canvas(Modifier.size(20.dp)) {
+                val stroke = 2.dp.toPx()
+                drawCircle(colors.outlineVariant, radius = size.minDimension / 2f - stroke, style = Stroke(stroke))
+                val frac = p?.let { PomodoroEngine.progress(it, state.activeTimers, now) } ?: 0f
+                if (frac > 0f) {
+                    drawArc(
+                        toneColor, startAngle = -90f, sweepAngle = 360f * frac, useCenter = false,
+                        topLeft = Offset(stroke, stroke), size = Size(size.width - 2 * stroke, size.height - 2 * stroke), style = Stroke(stroke),
+                    )
+                }
+            }
+        },
+        label = { Text(stringResource(R.string.pomodoro), style = ChronoType.name, maxLines = 1) },
+        secondaryLabel = { Text(secondary, style = ChronoType.meta, color = toneColor, maxLines = 1, overflow = TextOverflow.Ellipsis) },
     )
 }

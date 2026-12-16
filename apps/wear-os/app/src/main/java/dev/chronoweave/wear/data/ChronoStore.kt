@@ -55,6 +55,8 @@ class ChronoStore(context: Context, private val defaultServerUrl: String) : Wear
         refreshToken = this[K.refreshToken],
         activeTimers = decode(this[K.timers], timersSer),
         quickActivities = decode(this[K.quick], quickSer),
+        projects = decode(this[K.projects], projectsSer),
+        tags = decode(this[K.tags], tagsSer),
         goals = decode(this[K.goals], goalsSer),
         pendingActions = decode(this[K.pending], pendingSer),
         lastSyncEpochMs = this[K.lastSync] ?: 0L,
@@ -65,6 +67,9 @@ class ChronoStore(context: Context, private val defaultServerUrl: String) : Wear
         privacyMode = this[K.privacy] ?: false,
         lastSyncChannel = this[K.channel]?.let { runCatching { SyncChannel.valueOf(it) }.getOrNull() } ?: SyncChannel.NONE,
         lastSyncError = this[K.syncError],
+        pomodoro = this[K.pomodoro]?.let { raw -> runCatching { StoreJson.decodeFromString(WearPomodoro.serializer(), raw) }.getOrNull() },
+        accentDarkHex = this[K.accent],
+        pomodoroServer = this[K.pomodoroServer],
     )
 
     private fun MutablePreferences.write(s: WearState) {
@@ -73,6 +78,8 @@ class ChronoStore(context: Context, private val defaultServerUrl: String) : Wear
         setOrRemove(K.refreshToken, s.refreshToken)
         this[K.timers] = StoreJson.encodeToString(timersSer, s.activeTimers)
         this[K.quick] = StoreJson.encodeToString(quickSer, s.quickActivities)
+        this[K.projects] = StoreJson.encodeToString(projectsSer, s.projects)
+        this[K.tags] = StoreJson.encodeToString(tagsSer, s.tags)
         this[K.goals] = StoreJson.encodeToString(goalsSer, s.goals)
         this[K.pending] = StoreJson.encodeToString(pendingSer, s.pendingActions)
         this[K.lastSync] = s.lastSyncEpochMs
@@ -83,6 +90,9 @@ class ChronoStore(context: Context, private val defaultServerUrl: String) : Wear
         this[K.privacy] = s.privacyMode
         this[K.channel] = s.lastSyncChannel.name
         setOrRemove(K.syncError, s.lastSyncError)
+        setOrRemove(K.pomodoro, s.pomodoro?.let { StoreJson.encodeToString(WearPomodoro.serializer(), it) })
+        setOrRemove(K.accent, s.accentDarkHex)
+        setOrRemove(K.pomodoroServer, s.pomodoroServer)
     }
 
     private fun <T> MutablePreferences.setOrRemove(key: Preferences.Key<T>, value: T?) {
@@ -95,6 +105,8 @@ class ChronoStore(context: Context, private val defaultServerUrl: String) : Wear
         val refreshToken = stringPreferencesKey("refresh_token")
         val timers = stringPreferencesKey("active_timers")
         val quick = stringPreferencesKey("quick_activities")
+        val projects = stringPreferencesKey("projects")
+        val tags = stringPreferencesKey("tags")
         val goals = stringPreferencesKey("goals")
         val pending = stringPreferencesKey("pending_actions")
         val lastSync = longPreferencesKey("last_sync_epoch_ms")
@@ -105,12 +117,17 @@ class ChronoStore(context: Context, private val defaultServerUrl: String) : Wear
         val privacy = booleanPreferencesKey("privacy_mode")
         val channel = stringPreferencesKey("last_sync_channel")
         val syncError = stringPreferencesKey("last_sync_error")
+        val pomodoro = stringPreferencesKey("pomodoro")
+        val accent = stringPreferencesKey("accent_dark_hex")
+        val pomodoroServer = booleanPreferencesKey("pomodoro_server")
     }
 
     companion object {
         internal val StoreJson = Json { ignoreUnknownKeys = true; encodeDefaults = false; explicitNulls = false }
         private val timersSer = ListSerializer(WearTimer.serializer())
         private val quickSer = ListSerializer(WearQuickActivity.serializer())
+        private val projectsSer = ListSerializer(WearProject.serializer())
+        private val tagsSer = ListSerializer(WearTag.serializer())
         private val goalsSer = ListSerializer(WearGoalSummary.serializer())
         private val pendingSer = ListSerializer(PendingWearAction.serializer())
 

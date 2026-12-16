@@ -115,7 +115,8 @@ class CanonicalContractTest {
         assertEquals("#943B20", t.colorHex)
         assertEquals(1_200_000L, t.currentElapsedMs(localNow)) // exact at the snapshot instant
         assertEquals(1_260_000L, t.currentElapsedMs(localNow + 60_000))
-        assertEquals(listOf(WearQuickActivity("22222222-2222-4222-8222-222222222222", "Deep Work", "#943B20")), merged.quickActivities)
+        // `icon` is carried verbatim ("target" is a legacy Material name: the UI falls back to the color dot).
+        assertEquals(listOf(WearQuickActivity("22222222-2222-4222-8222-222222222222", "Deep Work", "#943B20", icon = "target")), merged.quickActivities)
         val g = merged.goals.single()
         assertEquals(GoalPeriod.DAY, g.period)
         assertEquals(false, g.periodKnown) // canonical goals_summary has no period: no "Today" label

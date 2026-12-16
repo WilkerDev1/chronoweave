@@ -10,7 +10,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.nativeCanvas
+import dev.chronoweave.wear.data.EmojiIcon
+import dev.chronoweave.wear.ui.components.rememberChronoHaptics
+import dev.chronoweave.wear.ui.theme.ChronoMotion
+import dev.chronoweave.wear.ui.theme.LocalChronoAccent
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -18,9 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -93,7 +100,8 @@ fun RadialDialScreen(
 ) {
     val favorites = state.quickActivities
     val colors = MaterialTheme.colorScheme
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberChronoHaptics()
+    val accent = LocalChronoAccent.current
     var index by rememberSaveable { mutableIntStateOf(0) }
     var preset by rememberSaveable { mutableIntStateOf(0) }
     val n = favorites.size
@@ -101,12 +109,25 @@ fun RadialDialScreen(
     val selected = favorites.getOrNull(index)
     val activeTimer = selected?.let { fav -> state.activeTimers.firstOrNull { it.quickActivityId == fav.id } }
 
+    // The highlight ring travels along the rim to the selected node with a spring (shortest way round), instead of
+    // jumping; it settles and stops — no idle animation. Snaps under reduced motion.
+    var ringTarget by remember { mutableFloatStateOf(nodeAngleDeg(index, n)) }
+    LaunchedEffect(index, n) {
+        val goal = nodeAngleDeg(index, n)
+        val delta = ((goal - ringTarget) % 360f + 540f) % 360f - 180f
+        ringTarget += delta
+    }
+    val ringAngle by animateFloatAsState(ringTarget, ChronoMotion.arc(), label = "dialRing")
+    val emojiPaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textAlign = android.graphics.Paint.Align.CENTER }
+    }
+
     fun launch() {
         val fav = selected ?: return
         if (activeTimer != null) {
             onOpenActive(activeTimer.id)
         } else {
-            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+            haptic.confirm()
             onStart(fav.id, FOCUS_PRESETS_MIN[preset]?.let { it * 60_000L })
         }
     }
@@ -145,7 +166,7 @@ fun RadialDialScreen(
                                 val deg = ((atan2(dx, -dy) * 180f / PI.toFloat()) + 360f) % 360f
                                 val hit = nearestNode(deg, n)
                                 if (hit != index) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    haptic.segment()
                                     index = hit
                                 }
                             }
@@ -155,14 +176,26 @@ fun RadialDialScreen(
                 val center = Offset(size.width / 2f, size.height / 2f)
                 val rimRadius = size.minDimension / 2f - 14.dp.toPx()
                 drawCircle(colors.outlineVariant, radius = rimRadius, center = center, style = Stroke(1.dp.toPx()))
+                if (n > 0) {
+                    val ringRad = (ringAngle - 90f) * PI.toFloat() / 180f
+                    val ringPos = Offset(center.x + rimRadius * cos(ringRad), center.y + rimRadius * sin(ringRad))
+                    drawCircle(accent, radius = 13.dp.toPx(), center = ringPos, style = Stroke(2.dp.toPx()))
+                }
                 favorites.forEachIndexed { i, fav ->
                     val rad = (nodeAngleDeg(i, n) - 90f) * PI.toFloat() / 180f
                     val p = Offset(center.x + rimRadius * cos(rad), center.y + rimRadius * sin(rad))
                     val isSel = i == index
                     val isActive = state.activeTimers.any { it.quickActivityId == fav.id }
-                    if (isSel) drawCircle(colors.primary, radius = 11.dp.toPx(), center = p, style = Stroke(2.dp.toPx()))
-                    drawCircle(activityColor(fav.colorHex), radius = (if (isSel) 7 else 5).dp.toPx(), center = p)
-                    if (isActive && !isSel) drawCircle(colors.primary, radius = 8.dp.toPx(), center = p, style = Stroke(1.dp.toPx()))
+                    val emoji = EmojiIcon.displayable(fav.icon)
+                    if (emoji != null) {
+                        // Emoji marks render crisply at node size; no colored backdrop on OLED black.
+                        emojiPaint.textSize = (if (isSel) 18 else 14).dp.toPx()
+                        val fm = emojiPaint.fontMetrics
+                        drawContext.canvas.nativeCanvas.drawText(emoji, p.x, p.y - (fm.ascent + fm.descent) / 2f, emojiPaint)
+                    } else {
+                        drawCircle(activityColor(fav.colorHex), radius = (if (isSel) 7 else 5).dp.toPx(), center = p)
+                    }
+                    if (isActive && !isSel) drawCircle(accent, radius = 10.dp.toPx(), center = p, style = Stroke(1.dp.toPx()))
                 }
             }
             Column(
@@ -173,6 +206,9 @@ fun RadialDialScreen(
                 if (selected == null) {
                     Text(stringResource(R.string.favorites), style = ChronoType.name, color = colors.onSurfaceVariant)
                 } else {
+                    EmojiIcon.displayable(selected.icon)?.let { emoji ->
+                        Text(emoji, style = ChronoType.name.copy(fontSize = 26.sp, lineHeight = 30.sp), maxLines = 1)
+                    }
                     Text(
                         text = selected.title,
                         style = ChronoType.name.copy(fontSize = 20.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold),
@@ -185,13 +221,13 @@ fun RadialDialScreen(
                     Text(
                         if (activeTimer != null) stringResource(R.string.already_active) else "${index + 1}/$n",
                         style = ChronoType.meta,
-                        color = if (activeTimer != null) colors.primary else colors.onSurfaceVariant,
+                        color = if (activeTimer != null) accent else colors.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(6.dp))
                     if (activeTimer == null) {
                         val label = FOCUS_PRESETS_MIN[preset]?.let { stringResource(R.string.focus_minutes, it) } ?: stringResource(R.string.focus_free)
                         CompactButton(
-                            onClick = { preset = (preset + 1) % FOCUS_PRESETS_MIN.size },
+                            onClick = { preset = (preset + 1) % FOCUS_PRESETS_MIN.size; haptic.segment() },
                             label = { Text("${stringResource(R.string.focus_block)} · $label", style = ChronoType.meta) },
                             colors = ButtonDefaults.filledTonalButtonColors(),
                         )

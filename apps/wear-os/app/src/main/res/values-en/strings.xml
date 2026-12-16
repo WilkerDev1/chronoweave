@@ -78,4 +78,55 @@
     <string name="comp_idle_desc">No activity running</string>
     <string name="comp_goal_desc">Daily goal: %1$d%%</string>
     <string name="notification_channel">Active timers</string>
+
+    <!-- Express start (deck) -->
+    <string name="express_start">Quick start</string>
+    <string name="express_start_a11y">Start %1$s with one tap</string>
+
+    <!-- Pomodoro companion -->
+    <string name="pomodoro">Pomodoro</string>
+    <string name="pomo_focus">Focus</string>
+    <string name="pomo_short_break">Break</string>
+    <string name="pomo_long_break">Long break</string>
+    <string name="pomo_ready">Ready</string>
+    <string name="pomo_block_done">Block done!</string>
+    <string name="pomo_start_preset">Start %1$dm</string>
+    <string name="pomo_take_break">Break %1$d min</string>
+    <string name="pomo_a11y_preset">%1$d min block, %2$d min break</string>
+    <string name="pomo_a11y_change_preset">change duration</string>
+    <string name="pomo_a11y_activity">Activity: %1$s</string>
+    <string name="pomo_a11y_change_activity">change activity</string>
+    <string name="pomo_skip">Skip</string>
+    <string name="pomo_skip_break">Skip break</string>
+    <string name="pomo_preset_breaks">%1$dm break</string>
+    <string name="pomo_no_favorites">Add a favorite</string>
+    <string name="pomo_local">Watch only</string>
+    <!-- Unfiltered quick start & new entry (deck «+ New») -->
+    <string name="free_timer">Free timer</string>
+    <string name="express_start_free_a11y">Start an unfiltered free timer with one tap</string>
+    <string name="new_entry_button">+ New</string>
+    <string name="new_entry_title">New entry</string>
+    <string name="unfiltered">Unfiltered</string>
+    <string name="by_project">By project</string>
+    <string name="by_tag">By tag</string>
+    <plurals name="project_count">
+        <item quantity="one">%d project</item>
+        <item quantity="other">%d projects</item>
+    </plurals>
+    <plurals name="tag_count">
+        <item quantity="one">%d tag</item>
+        <item quantity="other">%d tags</item>
+    </plurals>
+    <plurals name="favorite_count">
+        <item quantity="one">%d favorite</item>
+        <item quantity="other">%d favorites</item>
+    </plurals>
+    <string name="no_projects">No projects</string>
+    <string name="no_tags">No tags</string>
+    <string name="projects_title">Projects</string>
+    <string name="tags_title">Tags</string>
+    <string name="projects_empty">No synced projects</string>
+    <string name="tags_empty">No synced tags</string>
+    <string name="start_target_gone">No longer available</string>
+    <string name="a11y_start_target">Start %1$s</string>
 </resources>

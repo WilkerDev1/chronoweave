@@ -27,6 +27,7 @@ import androidx.wear.tiles.TileBuilders
 import androidx.wear.tiles.TileService
 import com.google.common.util.concurrent.ListenableFuture
 import dev.chronoweave.wear.R
+import dev.chronoweave.wear.data.OledAccent
 import dev.chronoweave.wear.data.TimeMath
 import dev.chronoweave.wear.data.WearState
 import dev.chronoweave.wear.data.WearTimer
@@ -132,14 +133,15 @@ class ChronoTileService : TileService() {
         private fun MaterialScope.layout(context: Context, state: WearState, now: Long): LayoutElementBuilders.LayoutElement {
             val timer = state.focusedTimer
             val favorite = state.quickActivities.firstOrNull()
-            val top = GlanceText.countLabel(context, state)
+            // A Pomodoro in progress owns the top slot («Enfoque · 1/4»); otherwise the active count.
+            val top = GlanceText.pomodoroLabel(context, state) ?: GlanceText.countLabel(context, state)
 
             return primaryLayout(
                 titleSlot = { text(LayoutString(top)) },
                 mainSlot = {
                     when {
                         timer != null -> timerMain(context, state, timer, now)
-                        favorite != null -> favoriteMain(context, GlanceText.favoriteTitle(context, state, favorite.title), favorite.id)
+                        favorite != null -> favoriteMain(context, GlanceText.markedTitle(context, state, favorite.title, favorite.icon), favorite.id)
                         else -> text(LayoutString(context.getString(R.string.nothing_running)), typography = Typography.TITLE_MEDIUM)
                     }
                 },
@@ -178,7 +180,7 @@ class ChronoTileService : TileService() {
             )
 
         private fun MaterialScope.timerMain(context: Context, state: WearState, timer: WearTimer, now: Long): LayoutElementBuilders.LayoutElement {
-            val title = GlanceText.title(context, state, timer)
+            val title = GlanceText.markedTitle(context, state, timer.title, timer.icon)
             val elapsedStatic = TimeMath.hm(timer.currentElapsedMs(now))
             val elapsed: LayoutString = if (timer.isRunning) {
                 LayoutString(
@@ -189,7 +191,7 @@ class ChronoTileService : TileService() {
             } else {
                 LayoutString(elapsedStatic)
             }
-            val accent = if (timer.isRunning) ChronoPalette.primary else ChronoPalette.tertiary
+            val accent = if (timer.isRunning) OledAccent.resolve(state.accentDarkHex) else ChronoPalette.tertiary
             return LayoutElementBuilders.Column.Builder()
                 .setModifiers(
                     ModifiersBuilders.Modifiers.Builder()

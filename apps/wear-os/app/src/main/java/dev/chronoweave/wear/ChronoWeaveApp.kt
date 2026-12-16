@@ -7,8 +7,10 @@ import dev.chronoweave.wear.data.PendingWearAction
 import dev.chronoweave.wear.data.RepositoryEffects
 import dev.chronoweave.wear.data.TimerRepository
 import dev.chronoweave.wear.data.WearState
+import dev.chronoweave.wear.services.PomodoroSignal
 import dev.chronoweave.wear.services.SurfaceRefresher
 import dev.chronoweave.wear.sync.DirectSyncClient
+import dev.chronoweave.wear.sync.PomodoroController
 import dev.chronoweave.wear.sync.SyncEngine
 import dev.chronoweave.wear.sync.WearableDataLayerBridge
 import dev.chronoweave.wear.sync.WorkManagerSyncScheduler
@@ -25,12 +27,13 @@ class AppGraph(app: Application) {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val store = ChronoStore(app, BuildConfig.DEFAULT_SERVER_URL)
     val surfaces = SurfaceRefresher(app)
+    private val direct = DirectSyncClient()
 
     val sync: SyncEngine = SyncEngine(
         scope = appScope,
         store = store,
         bridge = WearableDataLayerBridge(app),
-        direct = DirectSyncClient(),
+        direct = direct,
         scheduler = WorkManagerSyncScheduler(app),
         onStateChanged = surfaces::refresh,
     )
@@ -41,6 +44,17 @@ class AppGraph(app: Application) {
             override fun onStateChanged(state: WearState) = surfaces.refresh(state)
             override fun onActionQueued(state: WearState, action: PendingWearAction) = sync.scheduleFlush(action)
         },
+    )
+
+    val pomodoro = PomodoroController(
+        store = store,
+        repo = repository,
+        api = direct,
+        syncNow = { sync.syncNow(force = true) },
+        onSignal = { event -> PomodoroSignal.pulse(app, event) },
+        onStateChanged = surfaces::refresh,
+        refreshToken = { stale -> sync.refreshAccessToken(stale) },
+        freeTimerTitle = { app.getString(R.string.free_timer) },
     )
 }
 

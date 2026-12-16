@@ -18,8 +18,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -45,7 +43,11 @@ import dev.chronoweave.wear.data.TimeMath
 import dev.chronoweave.wear.data.WearState
 import dev.chronoweave.wear.ui.components.FixedScreenScrollInfo
 import dev.chronoweave.wear.ui.components.PerimeterArc
-import dev.chronoweave.wear.ui.components.StatusGlyph
+import dev.chronoweave.wear.ui.components.ActivityMark
+import dev.chronoweave.wear.ui.components.BezelTick
+import dev.chronoweave.wear.ui.components.rememberChronoHaptics
+import dev.chronoweave.wear.ui.theme.LocalChronoAccent
+import dev.chronoweave.wear.ui.theme.LocalChronoOnAccent
 import dev.chronoweave.wear.ui.components.activityColor
 import dev.chronoweave.wear.ui.components.bezelSteps
 import dev.chronoweave.wear.ui.theme.ChronoType
@@ -74,13 +76,16 @@ fun TimerDetailScreen(
     if (timer == null) return
 
     val colors = MaterialTheme.colorScheme
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberChronoHaptics()
+    val brand = LocalChronoAccent.current
+    val onBrand = LocalChronoOnAccent.current
     var scrubbing by rememberSaveable(timerId) { mutableStateOf(false) }
     var deltaMin by rememberSaveable(timerId) { mutableIntStateOf(0) }
     var stepMin by rememberSaveable(timerId) { mutableIntStateOf(1) }
 
     val running = timer.isRunning
-    val accent = if (running) colors.primary else colors.tertiary
+    val accent = if (running) brand else colors.tertiary
+    val onAccentColor = if (running) onBrand else colors.onTertiary
     val elapsedMs = timer.currentElapsedMs(now)
     val minDelta = -(elapsedMs / 60_000L).toInt()
     val previewMs = (elapsedMs + deltaMin * 60_000L).coerceAtLeast(0L)
@@ -99,21 +104,21 @@ fun TimerDetailScreen(
                 EdgeButton(
                     onClick = {
                         if (deltaMin != 0) {
-                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                            haptic.confirm()
                             onAdjust(timer.id, deltaMin * 60_000L)
                         }
                         exitScrub()
                     },
-                    buttonSize = EdgeButtonSize.Small,
-                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = if (running) colors.onPrimary else colors.onTertiary),
+                    buttonSize = EdgeButtonSize.ExtraSmall,
+                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccentColor),
                 ) { Text(stringResource(R.string.action_confirm)) }
             } else {
                 EdgeButton(
                     onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress) // distinct stop confirmation
+                        haptic.stop() // distinct, heavier stop confirmation
                         onStop(timer.id)
                     },
-                    buttonSize = EdgeButtonSize.Small,
+                    buttonSize = EdgeButtonSize.ExtraSmall,
                     colors = ButtonDefaults.filledTonalButtonColors(),
                 ) {
                     Icon(painterResource(R.drawable.ic_stop), contentDescription = null, modifier = Modifier.size(18.dp))
@@ -125,9 +130,10 @@ fun TimerDetailScreen(
         Box(
             Modifier
                 .fillMaxSize()
-                .bezelSteps(enabled = scrubbing) { steps ->
+                // ±1 min detents tick like a watch crown; ±5 min detents land with a coarser segment tick.
+                .bezelSteps(enabled = scrubbing, tick = if (stepMin == 1) BezelTick.CLOCK else BezelTick.SEGMENT) { steps ->
                     val next = (deltaMin + steps * stepMin).coerceAtLeast(minDelta)
-                    if (next == deltaMin) haptic.performHapticFeedback(HapticFeedbackType.Reject) else deltaMin = next
+                    if (next == deltaMin) haptic.reject() else deltaMin = next
                 },
             contentAlignment = Alignment.Center,
         ) {
@@ -139,75 +145,85 @@ fun TimerDetailScreen(
                 )
             }
             Column(
-                // Bottom padding keeps the Pause/Adjust row clear of the full-height Stop EdgeButton.
-                modifier = Modifier.padding(horizontal = 20.dp).padding(top = 22.dp, bottom = 62.dp),
+                // 432×432 Galaxy Watch 6 Classic: top padding clears the curved TimeText, bottom padding clears the
+                // ExtraSmall EdgeButton, and the scrubber puts its chips ABOVE the number so ±1/±5 min, Cancel and
+                // Confirm can never overlap.
+                modifier = Modifier.padding(horizontal = 20.dp).padding(top = 24.dp, bottom = 50.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    StatusGlyph(running, if (running) activityColor(timer.colorHex) else colors.tertiary, Modifier.size(16.dp))
-                    Text(
-                        timer.title,
-                        style = ChronoType.name,
-                        color = colors.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(start = 4.dp),
-                    )
-                }
-                if (others > 0) {
-                    Text(pluralStringResource(R.plurals.other_active, others, others), style = ChronoType.meta, color = colors.onSurfaceVariant)
-                }
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    TimeMath.clock(if (scrubbing) previewMs else elapsedMs),
-                    style = ChronoType.elapsedHero,
-                    color = if (scrubbing) accent else colors.onSurface,
-                    textAlign = TextAlign.Center,
-                )
                 if (scrubbing) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        CompactButton(
+                            onClick = { stepMin = if (stepMin == 1) 5 else 1; haptic.segment() },
+                            label = { Text(stringResource(R.string.step_label, stepMin), style = ChronoType.meta, maxLines = 1) },
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.surfaceContainerHigh, contentColor = accent),
+                        )
+                        CompactButton(
+                            onClick = { exitScrub() },
+                            label = { Text(stringResource(R.string.action_cancel), style = ChronoType.meta, maxLines = 1) },
+                            colors = ButtonDefaults.filledTonalButtonColors(),
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        TimeMath.clock(previewMs),
+                        style = ChronoType.elapsedHero,
+                        color = accent,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                    )
                     Text(
                         TimeMath.signedMinutes(deltaMin * 60_000L),
                         style = ChronoType.rowTimer,
                         color = accent,
+                        maxLines = 1,
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     )
                 } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ActivityMark(timer.icon, running, if (running) activityColor(timer.colorHex) else colors.tertiary, size = 16.dp)
+                        Text(
+                            timer.title.ifBlank { stringResource(R.string.free_timer) },
+                            style = ChronoType.name,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 4.dp),
+                        )
+                    }
+                    // One meta line: state, plus the other active clocks when there are any.
+                    val stateLabel = stringResource(if (running) R.string.state_running else R.string.state_paused)
                     Text(
-                        stringResource(if (running) R.string.state_running else R.string.state_paused),
+                        if (others > 0) "$stateLabel · ${pluralStringResource(R.plurals.other_active, others, others)}" else stateLabel,
                         style = ChronoType.meta,
                         color = colors.onSurfaceVariant,
+                        maxLines = 1,
                     )
-                }
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (!scrubbing) {
+                    Text(
+                        TimeMath.clock(elapsedMs),
+                        style = ChronoType.elapsedHero,
+                        color = colors.onSurface,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         val label = stringResource(if (running) R.string.action_pause else R.string.action_resume)
                         FilledIconButton(
                             onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                                haptic.confirm()
                                 onToggle(timer.id)
                             },
                             modifier = Modifier.size(48.dp).semantics { contentDescription = label },
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = accent,
-                                contentColor = if (running) colors.onPrimary else colors.onTertiary,
+                                contentColor = onAccentColor,
                             ),
                         ) { Icon(painterResource(if (running) R.drawable.ic_pause else R.drawable.ic_play), contentDescription = null) }
                         CompactButton(
-                            onClick = { scrubbing = true; deltaMin = 0 },
-                            label = { Text(stringResource(R.string.action_adjust), style = ChronoType.meta) },
-                            colors = ButtonDefaults.filledTonalButtonColors(),
-                        )
-                    } else {
-                        CompactButton(
-                            onClick = { stepMin = if (stepMin == 1) 5 else 1 },
-                            label = { Text(stringResource(R.string.step_label, stepMin), style = ChronoType.meta) },
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.surfaceContainerHigh, contentColor = accent),
-                        )
-                        CompactButton(
-                            onClick = { exitScrub() },
-                            label = { Text(stringResource(R.string.action_cancel), style = ChronoType.meta) },
+                            onClick = { scrubbing = true; deltaMin = 0; haptic.segment() },
+                            label = { Text(stringResource(R.string.action_adjust), style = ChronoType.meta, maxLines = 1) },
                             colors = ButtonDefaults.filledTonalButtonColors(),
                         )
                     }

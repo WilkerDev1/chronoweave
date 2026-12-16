@@ -4,6 +4,14 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
+/** The tracker-server calls [SyncEngine] makes (an interface so the sync paths are unit-testable). */
+interface WearServerApi : PomodoroApi {
+    fun exchangePairCode(baseUrl: String, code: String): PairExchangeResponseDto
+    fun fetchSnapshot(baseUrl: String, token: String): DirectSyncClient.Result
+    fun postAction(baseUrl: String, token: String, action: ActionRequestDto): DirectSyncClient.Result
+    fun refresh(baseUrl: String, refreshToken: String): PairExchangeResponseDto?
+}
+
 /**
  * Zero-dependency HTTP client (plain [HttpURLConnection]) for the Rust `tracker-server`.
  * Blocking: always call from `Dispatchers.IO`. One request per user action, no keep-alive pools, no polling.
@@ -11,7 +19,7 @@ import java.net.URL
 class DirectSyncClient(
     private val connectTimeoutMs: Int = 6_000,
     private val readTimeoutMs: Int = 8_000,
-) {
+) : WearServerApi {
     sealed interface Result {
         data class Ok(val code: Int, val body: String) : Result
         data class HttpError(val code: Int, val body: String) : Result
@@ -22,7 +30,7 @@ class DirectSyncClient(
         enum class Kind { INVALID_OR_EXPIRED, NETWORK, SERVER }
     }
 
-    fun exchangePairCode(baseUrl: String, code: String): PairExchangeResponseDto {
+    override fun exchangePairCode(baseUrl: String, code: String): PairExchangeResponseDto {
         val body = WireJson.encodeToString(PairExchangeRequestDto.serializer(), PairExchangeRequestDto(code))
         return when (val r = request("POST", "$baseUrl${WearProtocol.HTTP_PAIR_EXCHANGE}", null, body)) {
             is Result.Ok -> runCatching { WireJson.decodeFromString(PairExchangeResponseDto.serializer(), r.body) }
@@ -35,18 +43,24 @@ class DirectSyncClient(
         }
     }
 
-    fun fetchSnapshot(baseUrl: String, token: String): Result =
+    override fun fetchSnapshot(baseUrl: String, token: String): Result =
         request("GET", "$baseUrl${WearProtocol.HTTP_SNAPSHOT}", token, null)
 
     /** `Idempotency-Key: <client_action_id>` lets the server deduplicate retries and phone/watch double delivery. */
-    fun postAction(baseUrl: String, token: String, action: ActionRequestDto): Result =
+    override fun postAction(baseUrl: String, token: String, action: ActionRequestDto): Result =
         request(
             "POST", "$baseUrl${WearProtocol.HTTP_ACTION}", token,
             WireJson.encodeToString(ActionRequestDto.serializer(), action),
             idempotencyKey = action.clientActionId,
         )
 
-    fun refresh(baseUrl: String, refreshToken: String): PairExchangeResponseDto? {
+    override fun getPomodoro(baseUrl: String, token: String): Result =
+        request("GET", "$baseUrl${WearProtocol.HTTP_POMODORO}", token, null)
+
+    override fun postPomodoro(baseUrl: String, token: String, path: String, body: String, idempotencyKey: String?): Result =
+        request("POST", "$baseUrl$path", token, body, idempotencyKey)
+
+    override fun refresh(baseUrl: String, refreshToken: String): PairExchangeResponseDto? {
         val body = WireJson.encodeToString(RefreshRequestDto.serializer(), RefreshRequestDto(refreshToken))
         val r = request("POST", "$baseUrl${WearProtocol.HTTP_REFRESH}", null, body)
         return (r as? Result.Ok)?.let { runCatching { WireJson.decodeFromString(PairExchangeResponseDto.serializer(), it.body) }.getOrNull() }

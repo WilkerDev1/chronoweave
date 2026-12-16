@@ -35,8 +35,13 @@ import dev.chronoweave.wear.data.TimeMath
 import dev.chronoweave.wear.data.WearGoalSummary
 import dev.chronoweave.wear.data.WearState
 import dev.chronoweave.wear.ui.components.PerimeterArc
+import dev.chronoweave.wear.ui.components.BezelTick
 import dev.chronoweave.wear.ui.components.bezelSteps
+import dev.chronoweave.wear.ui.theme.LocalChronoAccent
 import dev.chronoweave.wear.ui.theme.ChronoType
+
+/** Degrees of rim left open at 12 o'clock for the curved system clock (≈ its width on a 192–227dp round). */
+const val CLOCK_GAP_DEG = 48f
 
 /** Goals shown on the dial: server goals, or the daily total goal as a synthetic entry. */
 fun dialGoals(state: WearState): List<WearGoalSummary> {
@@ -88,7 +93,8 @@ fun GoalsDialScreen(state: WearState, now: Long) {
 
     ScreenScaffold(scrollState = rememberScrollState()) { _ ->
         Box(
-            Modifier.fillMaxSize().bezelSteps(enabled = n > 1) { steps -> index = ((index + steps) % n + n) % n },
+            // Each goal is a coarse step: segment tick per detent; the ring springs to the new goal's progress.
+            Modifier.fillMaxSize().bezelSteps(enabled = n > 1, tick = BezelTick.SEGMENT) { steps -> index = ((index + steps) % n + n) % n },
             contentAlignment = Alignment.Center,
         ) {
             val goal = goals.getOrNull(index)
@@ -99,10 +105,11 @@ fun GoalsDialScreen(state: WearState, now: Long) {
             val elapsed = if (goal.id == "_daily") state.todayTotalNow(now) else TimeMath.goalElapsedNow(goal, state.activeTimers, now)
             val pacing = goal.pacing ?: TimeMath.pacing(elapsed, goal.targetMs, TimeMath.periodProgress(goal.period, now))
             val good = pacing == Pacing.MET || pacing == Pacing.AHEAD
-            val arcColor = if (good) colors.secondary else colors.primary
+            val arcColor = if (good) colors.secondary else LocalChronoAccent.current
             val fraction = TimeMath.fraction(elapsed, goal.targetMs)
 
-            PerimeterArc(fraction = fraction, color = arcColor, trackColor = colors.outlineVariant.copy(alpha = 0.4f))
+            // The ring opens under the curved clock (TimeText) so time and progress never overlap on 432×432.
+            PerimeterArc(fraction = fraction, color = arcColor, trackColor = colors.outlineVariant.copy(alpha = 0.4f), topGapDeg = CLOCK_GAP_DEG)
 
             // No (or an unknown) period from the server: no badge, rather than a wrong "Hoy" on a monthly goal.
             val periodLabel = if (goal.periodKnown) stringResource(goalPeriodLabelRes(goal.period)) else null
@@ -112,6 +119,7 @@ fun GoalsDialScreen(state: WearState, now: Long) {
             Column(
                 modifier = Modifier
                     .padding(horizontal = 28.dp)
+                    .padding(top = 30.dp, bottom = 12.dp) // TimeText clearance: the clock never covers the period badge
                     .semantics(mergeDescendants = true) { contentDescription = listOfNotNull(title, periodLabel, progress, pacingLabel).joinToString(", ") },
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,

@@ -8,6 +8,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -70,6 +71,24 @@ object ChronoShapes {
 
 val LocalReducedMotion = staticCompositionLocalOf { false }
 
+/**
+ * Synced OLED accent (`accent_dark_hex`, validated by [dev.chronoweave.wear.data.OledAccent]): drives the primary
+ * bezel progress arcs and active accents. Defaults to Copper Ember.
+ */
+val LocalChronoAccent = compositionLocalOf { Color(0xFFFFAF91) }
+
+/** Content color on [LocalChronoAccent]: the palette's onPrimary for Copper Ember, pure black for a synced accent. */
+val LocalChronoOnAccent = compositionLocalOf { Color(0xFF552009) }
+
+/** Provides the validated OLED accent (see [dev.chronoweave.wear.data.OledAccent]) to everything below. */
+@Composable
+fun ProvideChronoAccent(accentDarkHex: String?, content: @Composable () -> Unit) {
+    val argb = dev.chronoweave.wear.data.OledAccent.resolve(accentDarkHex)
+    val accent = Color(argb)
+    val onAccent = if (argb == dev.chronoweave.wear.data.OledAccent.COPPER_EMBER) Color(0xFF552009) else Color.Black
+    CompositionLocalProvider(LocalChronoAccent provides accent, LocalChronoOnAccent provides onAccent, content = content)
+}
+
 /** Shared fast spatial spring (0.72 damping, 1200 stiffness) and critically damped ink (1.0, 1800). Snap under reduced motion. */
 object ChronoMotion {
     @Composable
@@ -79,6 +98,11 @@ object ChronoMotion {
     @Composable
     fun <T> ink(): AnimationSpec<T> =
         if (LocalReducedMotion.current) snap() else spring(dampingRatio = 1.0f, stiffness = 1800f)
+
+    /** Progress arcs and dial highlights: a soft, critically damped settle (no overshoot past a real value). */
+    @Composable
+    fun <T> arc(): AnimationSpec<T> =
+        if (LocalReducedMotion.current) snap() else spring(dampingRatio = 1.0f, stiffness = 380f)
 }
 
 @Composable

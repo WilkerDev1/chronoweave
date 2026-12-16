@@ -105,4 +105,57 @@
     <string name="comp_idle_desc">Ninguna actividad en marcha</string>
     <string name="comp_goal_desc">Objetivo diario: %1$d %%</string>
     <string name="notification_channel">Cronómetros activos</string>
+
+    <!-- Express start (deck) -->
+    <string name="express_start">Inicio rápido</string>
+    <string name="express_start_a11y">Iniciar %1$s con un toque</string>
+
+    <!-- Pomodoro companion (short words: 192dp round) -->
+    <string name="pomodoro">Pomodoro</string>
+    <string name="pomo_focus">Enfoque</string>
+    <string name="pomo_short_break">Descanso</string>
+    <string name="pomo_long_break">Descanso largo</string>
+    <string name="pomo_ready">Listo</string>
+    <string name="pomo_block_done">¡Bloque hecho!</string>
+    <string name="pomo_cycle" translatable="false">%1$s · %2$d/%3$d</string>
+    <string name="pomo_start_preset">Iniciar %1$dm</string>
+    <string name="pomo_take_break">Descansar %1$d min</string>
+    <string name="pomo_a11y_preset">Bloque de %1$d min, descanso de %2$d min</string>
+    <string name="pomo_a11y_change_preset">cambiar duración</string>
+    <string name="pomo_a11y_activity">Actividad: %1$s</string>
+    <string name="pomo_a11y_change_activity">cambiar actividad</string>
+    <string name="pomo_skip">Saltar</string>
+    <string name="pomo_skip_break">Saltar descanso</string>
+    <string name="pomo_preset_breaks">Descanso %1$dm</string>
+    <string name="pomo_no_favorites">Añade un favorito</string>
+    <string name="pomo_local">Solo en el reloj</string>
+    <string name="pomo_deck_idle" translatable="false">25 · 45 · 50 min</string>
+    <!-- Unfiltered quick start & new entry (deck «+ Nuevo») -->
+    <string name="free_timer">Tiempo libre</string>
+    <string name="express_start_free_a11y">Iniciar tiempo libre sin filtro con un toque</string>
+    <string name="new_entry_button">+ Nuevo</string>
+    <string name="new_entry_title">Nueva entrada</string>
+    <string name="unfiltered">Sin filtro</string>
+    <string name="by_project">Por proyecto</string>
+    <string name="by_tag">Por etiqueta</string>
+    <plurals name="project_count">
+        <item quantity="one">%d proyecto</item>
+        <item quantity="other">%d proyectos</item>
+    </plurals>
+    <plurals name="tag_count">
+        <item quantity="one">%d etiqueta</item>
+        <item quantity="other">%d etiquetas</item>
+    </plurals>
+    <plurals name="favorite_count">
+        <item quantity="one">%d favorito</item>
+        <item quantity="other">%d favoritos</item>
+    </plurals>
+    <string name="no_projects">Sin proyectos</string>
+    <string name="no_tags">Sin etiquetas</string>
+    <string name="projects_title">Proyectos</string>
+    <string name="tags_title">Etiquetas</string>
+    <string name="projects_empty">Sin proyectos sincronizados</string>
+    <string name="tags_empty">Sin etiquetas sincronizadas</string>
+    <string name="start_target_gone">Ya no está disponible</string>
+    <string name="a11y_start_target">Iniciar %1$s</string>
 </resources>

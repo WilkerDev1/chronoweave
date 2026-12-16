@@ -27,6 +27,8 @@ data class WearTimer(
     val startedAtEpochMs: Long = runningSinceEpochMs,
     /** clientActionId of the START that created this timer locally (lets the server map local ids). */
     val clientRef: String? = null,
+    /** Optional emoji of the activity (see [dev.chronoweave.wear.data.EmojiIcon]); null shows the color dot. */
+    val icon: String? = null,
 ) {
     val isRunning: Boolean get() = state == TimerState.RUNNING
 
@@ -47,7 +49,31 @@ data class WearQuickActivity(
     val id: String,
     val title: String,
     val colorHex: String,
+    /** Optional emoji; non-emoji values (e.g. Material icon names) fall back to the color dot. */
+    val icon: String? = null,
 )
+
+/** A synced project: "Por proyecto" starts an entry linked to it (no favorite needed). */
+@Serializable
+data class WearProject(
+    val id: String,
+    val name: String,
+    val colorHex: String,
+    /** Optional emoji; non-emoji values fall back to the color dot. */
+    val icon: String? = null,
+)
+
+/** A synced tag: "Por etiqueta" starts an entry tagged with it, titled `#name`. */
+@Serializable
+data class WearTag(
+    val id: String,
+    val name: String,
+    val colorHex: String,
+    val icon: String? = null,
+) {
+    /** Timer title of an entry started from this tag. */
+    val timerTitle: String get() = "#$name"
+}
 
 /** Goal period as sent in `goals_summary[].period` (`day` | `week` | `month` | `custom`). */
 @Serializable
@@ -94,12 +120,18 @@ data class PendingWearAction(
     val type: WearActionType,
     val timerId: String? = null,
     val quickActivityId: String? = null,
+    /** START target: a project (Por proyecto). All three targets null = unfiltered free timer. */
+    val projectId: String? = null,
+    /** START target: a tag (Por etiqueta). */
+    val tagId: String? = null,
     val adjustDeltaSecs: Long? = null,
     val focusTargetMs: Long? = null,
     val clientTsMs: Long,
     /** Copied on START so the action can be replayed even if the favorite disappears from the snapshot. */
     val title: String? = null,
     val colorHex: String? = null,
+    /** Copied on START with the title, so a replayed project / tag start keeps its emoji. */
+    val icon: String? = null,
     val attempts: Int = 0,
     /** When the action was last handed to the phone; the phone acks via `acked_action_ids`. */
     val sentAtMs: Long? = null,
@@ -114,6 +146,51 @@ data class PendingWearAction(
 @Serializable
 enum class SyncChannel { NONE, PHONE, DIRECT }
 
+/** Server `PomodoroPhase` (`idle | focus | short_break | long_break`). Breaks are never logged as time. */
+@Serializable
+enum class PomodoroPhase(val wire: String) {
+    IDLE("idle"), FOCUS("focus"), SHORT_BREAK("short_break"), LONG_BREAK("long_break");
+
+    val isBreak: Boolean get() = this == SHORT_BREAK || this == LONG_BREAK
+
+    companion object {
+        fun parse(raw: String?): PomodoroPhase? = entries.firstOrNull { it.wire == raw?.trim()?.lowercase() }
+    }
+}
+
+/**
+ * Guided Pomodoro mirrored on the wrist. Times are on the LOCAL clock (server values are shifted by the skew).
+ *
+ * - FOCUS: the block is the normal timer [entryId]; remaining = `focusMs - elapsed(entry)`, recomputed from its
+ *   segments (never a mutable countdown). [dueAtEpochMs] is only a hint for the one-shot completion alarm.
+ * - IDLE with [remainingMs] == 0: break ready (the cycle already advanced). IDLE otherwise: ready for focus.
+ * - SHORT/LONG_BREAK: runs until [dueAtEpochMs].
+ * - [local]: device-only fallback for servers without `/api/v1/pomodoro` (404) or phone-only pairing.
+ */
+@Serializable
+data class WearPomodoro(
+    val phase: PomodoroPhase,
+    /** 1-based index of the current (or next) focus block in the set, as on the server. */
+    val cycleIndex: Int = 1,
+    val cyclesPerLongBreak: Int = 4,
+    val focusMs: Long,
+    val shortMs: Long,
+    val longMs: Long,
+    val entryId: String? = null,
+    val blockId: String? = null,
+    val dueAtEpochMs: Long? = null,
+    val paused: Boolean = false,
+    val remainingMs: Long = focusMs,
+    val local: Boolean = false,
+    /** Quick activity the focus blocks are logged to (local mode needs it to start the next block). */
+    val activityId: String? = null,
+    /** Local mode only: the linked timer's elapsed when the block began (it may have been running already). */
+    val baseElapsedMs: Long = 0L,
+) {
+    val isBreakReady: Boolean get() = phase == PomodoroPhase.IDLE && remainingMs <= 0L
+    val isActive: Boolean get() = phase != PomodoroPhase.IDLE || isBreakReady
+}
+
 /** Everything the watch persists. Kept deliberately small: it is rewritten on every action. */
 data class WearState(
     val serverUrl: String,
@@ -121,6 +198,10 @@ data class WearState(
     val refreshToken: String? = null,
     val activeTimers: List<WearTimer> = emptyList(),
     val quickActivities: List<WearQuickActivity> = emptyList(),
+    /** Synced projects for "Por proyecto" (empty on older servers). */
+    val projects: List<WearProject> = emptyList(),
+    /** Synced tags for "Por etiqueta" (empty on older servers). */
+    val tags: List<WearTag> = emptyList(),
     val goals: List<WearGoalSummary> = emptyList(),
     val pendingActions: List<PendingWearAction> = emptyList(),
     val lastSyncEpochMs: Long = 0L,
@@ -131,6 +212,12 @@ data class WearState(
     val privacyMode: Boolean = false,
     val lastSyncChannel: SyncChannel = SyncChannel.NONE,
     val lastSyncError: String? = null,
+    /** Guided Pomodoro session (server-mirrored or local fallback). */
+    val pomodoro: WearPomodoro? = null,
+    /** OLED accent synced from the web (`accent_dark_hex`); validated by [OledAccent] before use. */
+    val accentDarkHex: String? = null,
+    /** `/api/v1/pomodoro` support of the paired server: null unknown, true supported, false 404 (local fallback). */
+    val pomodoroServer: Boolean? = null,
 ) {
     val isPaired: Boolean get() = !accessToken.isNullOrBlank()
 

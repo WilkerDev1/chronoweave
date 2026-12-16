@@ -2,12 +2,17 @@
 
 package dev.chronoweave.wear.sync
 
+import dev.chronoweave.wear.data.FREE_TIMER_COLOR_HEX
 import dev.chronoweave.wear.data.GoalPeriod
 import dev.chronoweave.wear.data.Pacing
 import dev.chronoweave.wear.data.PendingWearAction
+import dev.chronoweave.wear.data.PomodoroPhase
+import dev.chronoweave.wear.data.WearPomodoro
 import dev.chronoweave.wear.data.TimerState
 import dev.chronoweave.wear.data.WearActionType
 import dev.chronoweave.wear.data.WearGoalSummary
+import dev.chronoweave.wear.data.WearProject
+import dev.chronoweave.wear.data.WearTag
 import dev.chronoweave.wear.data.WearQuickActivity
 import dev.chronoweave.wear.data.WearTimer
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -56,6 +61,13 @@ object WearProtocol {
     const val HTTP_REFRESH = "/api/v1/auth/refresh"
     const val HEADER_IDEMPOTENCY_KEY = "Idempotency-Key"
 
+    /** Guided Pomodoro (newer servers; a 404 switches the watch to its local countdown linked to a normal timer). */
+    const val HTTP_POMODORO = "/api/v1/pomodoro"
+    const val HTTP_POMODORO_START = "/api/v1/pomodoro/start"
+    const val HTTP_POMODORO_BREAK = "/api/v1/pomodoro/break"
+    const val HTTP_POMODORO_SKIP = "/api/v1/pomodoro/skip"
+    const val HTTP_POMODORO_RESET = "/api/v1/pomodoro/reset"
+
     const val MAX_SNAPSHOT_BYTES = 4096
     /** The phone bridge drops action messages at or above this size. */
     const val MAX_ACTION_BYTES = 1024
@@ -80,7 +92,6 @@ val WireJson = Json {
 
 private const val DEFAULT_TIMER_COLOR = "#FFAF91"
 private const val DEFAULT_FAVORITE_COLOR = "#A5D3B7"
-
 /** One active (running or paused) timer. `elapsed_ms` is exact as of the snapshot's `server_time_ms`. */
 @Serializable
 data class TimerDto(
@@ -98,6 +109,8 @@ data class TimerDto(
     @SerialName("client_ref") val clientRef: String? = null,
     /** Optional extension; the canonical snapshot does not require it. */
     @SerialName("focus_target_secs") val focusTargetSecs: Long? = null,
+    /** Optional emoji of the entry's activity (falls back to the favorite's icon, then the color dot). */
+    val icon: String? = null,
 ) {
     val isRunning: Boolean
         get() = state?.equals("running", ignoreCase = true) ?: (runningSinceMs != null)
@@ -105,6 +118,24 @@ data class TimerDto(
 
 @Serializable
 data class QuickActivityDto(
+    val id: String,
+    @JsonNames("title") val name: String = "",
+    @JsonNames("color_hex") val color: String? = null,
+    val icon: String? = null,
+)
+
+/** A project offered by "Por proyecto" (`projects[]`, newer servers only). */
+@Serializable
+data class ProjectDto(
+    val id: String,
+    @JsonNames("title") val name: String = "",
+    @JsonNames("color_hex") val color: String? = null,
+    val icon: String? = null,
+)
+
+/** A tag offered by "Por etiqueta" (`tags[]`, newer servers only). */
+@Serializable
+data class TagDto(
     val id: String,
     @JsonNames("title") val name: String = "",
     @JsonNames("color_hex") val color: String? = null,
@@ -136,6 +167,10 @@ data class SnapshotDto(
     @SerialName("active_timers") val activeTimers: List<TimerDto> = emptyList(),
     @SerialName("quick_activities") val quickActivities: List<QuickActivityDto> = emptyList(),
     @SerialName("goals_summary") val goalsSummary: List<GoalDto> = emptyList(),
+    /** Projects for "Por proyecto". Null = omitted (older server / trimmed by the phone): the watch keeps its copy. */
+    val projects: List<ProjectDto>? = null,
+    /** Tags for "Por etiqueta". Null = omitted: the watch keeps its copy. */
+    val tags: List<TagDto>? = null,
     /** client_action_ids the phone (or server) has taken responsibility for; they leave the watch queue. */
     @SerialName("acked_action_ids") val ackedActionIds: List<String> = emptyList(),
     /** True when the phone could not reach the server and served its cached copy. */
@@ -143,7 +178,92 @@ data class SnapshotDto(
     /** Actions still sitting in the phone's offline queue. `phone_pending_actions` is the legacy key. */
     @SerialName("pending_phone_actions") @JsonNames("phone_pending_actions") val pendingPhoneActions: Int = 0,
     val truncated: Boolean = false,
+    /** Optional OLED accent from the web personalization (`#RRGGBB`); validated by `OledAccent` on the watch. */
+    @SerialName("accent_dark_hex") val accentDarkHex: String? = null,
+    /** Optional guided Pomodoro summary (newer servers or a phone bridge that fetched `/api/v1/pomodoro`). */
+    val pomodoro: PomodoroDto? = null,
 )
+
+/**
+ * Pomodoro session on the wire: the compact snapshot shape (`due_at_ms`) and the server's full
+ * `PomodoroSession` (`due_at` RFC 3339) are both accepted.
+ */
+@Serializable
+data class PomodoroDto(
+    val phase: String = "idle",
+    @SerialName("cycle_index") val cycleIndex: Int = 1,
+    @SerialName("cycles_per_long_break") val cyclesPerLongBreak: Int = 4,
+    @SerialName("focus_seconds") @JsonNames("focus_secs") val focusSeconds: Long = 0L,
+    @SerialName("short_seconds") @JsonNames("short_secs") val shortSeconds: Long = 300L,
+    @SerialName("long_seconds") @JsonNames("long_secs") val longSeconds: Long = 1200L,
+    @SerialName("entry_id") val entryId: String? = null,
+    @SerialName("block_id") val blockId: String? = null,
+    @SerialName("due_at_ms") val dueAtMs: Long? = null,
+    @SerialName("due_at") val dueAt: String? = null,
+    val paused: Boolean = false,
+    @SerialName("remaining_seconds") val remainingSeconds: Long? = null,
+) {
+    val dueAtServerMs: Long?
+        get() = dueAtMs ?: dueAt?.let { runCatching { java.time.OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull() }
+}
+
+/** `GET /api/v1/pomodoro` and the break / skip transitions: `{"session": {...} | null}`. */
+@Serializable
+data class PomodoroStateResponseDto(val session: PomodoroDto? = null)
+
+/**
+ * `POST /api/v1/pomodoro/start`. The focus block is a normal timer started from [quickActivityId]; with it omitted
+ * the server starts an unfiltered block (no activity, no project).
+ */
+@Serializable
+data class PomodoroStartRequestDto(
+    @SerialName("block_id") val blockId: String,
+    @SerialName("focus_seconds") val focusSeconds: Long,
+    @SerialName("short_seconds") val shortSeconds: Long,
+    @SerialName("long_seconds") val longSeconds: Long,
+    @SerialName("quick_activity_id") val quickActivityId: String? = null,
+    /** Never stop the user's other clocks from the wrist. */
+    val exclusive: Boolean = false,
+)
+
+/** Converts a server session to the wrist model (null for an unknown phase or zero focus). */
+fun PomodoroDto.toModel(skewMs: Long, localNow: Long, activityId: String? = null): WearPomodoro? {
+    val p = PomodoroPhase.parse(phase) ?: return null
+    if (focusSeconds <= 0L) return null
+    val cycles = cyclesPerLongBreak.coerceIn(1, 12)
+    val due = dueAtServerMs?.plus(skewMs)
+    return WearPomodoro(
+        phase = p,
+        cycleIndex = cycleIndex.coerceIn(1, cycles),
+        cyclesPerLongBreak = cycles,
+        focusMs = focusSeconds * 1000L,
+        shortMs = shortSeconds.coerceAtLeast(1L) * 1000L,
+        longMs = longSeconds.coerceAtLeast(1L) * 1000L,
+        entryId = entryId,
+        blockId = blockId,
+        dueAtEpochMs = due,
+        paused = paused,
+        remainingMs = remainingSeconds?.coerceAtLeast(0L)?.times(1000L)
+            ?: due?.let { (it - localNow).coerceAtLeast(0L) }
+            ?: focusSeconds * 1000L,
+        local = false,
+        activityId = activityId,
+    )
+}
+
+fun parsePomodoroState(body: String): PomodoroDto? =
+    runCatching { WireJson.decodeFromString(PomodoroStateResponseDto.serializer(), body).session }.getOrNull()
+
+/** `409` from `POST /api/v1/pomodoro/start`: `{"error":{"code":"conflict","current":{...session}}}`. */
+@Serializable
+data class PomodoroConflictDto(val error: Body? = null) {
+    @Serializable
+    data class Body(val code: String? = null, val current: PomodoroDto? = null)
+}
+
+/** The account's already-running session carried by a start `409`, or null when the body has none. */
+fun parsePomodoroConflict(body: String): PomodoroDto? =
+    runCatching { WireJson.decodeFromString(PomodoroConflictDto.serializer(), body).error?.current }.getOrNull()
 
 @Serializable
 data class ActionRequestDto(
@@ -151,6 +271,10 @@ data class ActionRequestDto(
     /** "start" | "pause" | "resume" | "stop" | "adjust" */
     val action: String,
     @SerialName("quick_activity_id") val quickActivityId: String? = null,
+    /** START from a project (Por proyecto). */
+    @SerialName("project_id") val projectId: String? = null,
+    /** START from a tag (Por etiqueta). */
+    @SerialName("tag_id") val tagId: String? = null,
     @SerialName("entry_id") val entryId: String? = null,
     /** Set instead of [entryId] while the entry only exists on the watch: the START's client_action_id. */
     @SerialName("entry_client_ref") val entryClientRef: String? = null,
@@ -167,7 +291,8 @@ data class ActionRequestDto(
         if (clientTsMs <= 0L) return "client_ts_ms"
         val hasEntry = !entryId.isNullOrBlank() || !entryClientRef.isNullOrBlank()
         when (action) {
-            "start" -> if (quickActivityId.isNullOrBlank() && !hasEntry) return "start target"
+            // Every target is optional: none at all starts an unfiltered free timer.
+            "start" -> Unit
             "pause", "resume", "stop" -> if (!hasEntry) return "entry"
             "adjust" -> {
                 if (!hasEntry) return "entry"
@@ -177,6 +302,9 @@ data class ActionRequestDto(
             else -> return "action"
         }
         if (action != "adjust" && adjustDeltaSecs != null) return "adjust_delta_secs"
+        if (quickActivityId?.isBlank() == true) return "quick_activity_id"
+        projectId?.let { if (action != "start" || it.isBlank()) return "project_id" }
+        tagId?.let { if (action != "start" || it.isBlank()) return "tag_id" }
         focusTargetSecs?.let { if (action != "start" || it <= 0L || it > WearProtocol.MAX_FOCUS_TARGET_SECS) return "focus_target_secs" }
         entryClientRef?.let { if (it.isBlank() || it.length > WearProtocol.MAX_ENTRY_CLIENT_REF_CHARS) return "entry_client_ref" }
         if (encode().size >= WearProtocol.MAX_ACTION_BYTES) return "size"
@@ -249,6 +377,8 @@ fun PendingWearAction.toRequest(): ActionRequestDto {
         clientActionId = clientActionId,
         action = type.wire,
         quickActivityId = quickActivityId,
+        projectId = projectId?.takeIf { type == WearActionType.START },
+        tagId = tagId?.takeIf { type == WearActionType.START },
         entryId = timerId?.takeIf { entryAddressed && !local },
         entryClientRef = timerId?.takeIf { entryAddressed && local }?.removePrefix(LOCAL_PREFIX),
         adjustDeltaSecs = adjustDeltaSecs.takeIf { type == WearActionType.ADJUST },
@@ -288,10 +418,15 @@ fun TimerDto.toModel(serverTimeMs: Long, skewMs: Long, localNow: Long, previous:
         quickActivityId = quickActivityId,
         startedAtEpochMs = startedAt,
         clientRef = clientRef ?: previous?.clientRef,
+        icon = icon ?: previous?.icon,
     )
 }
 
-fun QuickActivityDto.toModel() = WearQuickActivity(id = id, title = name, colorHex = color ?: DEFAULT_FAVORITE_COLOR)
+fun ProjectDto.toModel() = WearProject(id = id, name = name, colorHex = color ?: FREE_TIMER_COLOR_HEX, icon = icon)
+
+fun TagDto.toModel() = WearTag(id = id, name = name, colorHex = color ?: FREE_TIMER_COLOR_HEX, icon = icon)
+
+fun QuickActivityDto.toModel() = WearQuickActivity(id = id, title = name, colorHex = color ?: DEFAULT_FAVORITE_COLOR, icon = icon)
 
 /**
  * Maps the wire `period` to a [GoalPeriod]. Accepts the canonical `day`/`week`/`month`/`custom` and the storage
