@@ -234,6 +234,8 @@ CREATE TABLE IF NOT EXISTS wear_action_receipts (
     entry_id         TEXT,
     created_entry_id TEXT,
     created_at       INTEGER NOT NULL,
+    -- v8: validated instant of a `bookmark` (epoch ms), drawn in `hilo.m`.
+    marked_at_ms     INTEGER,
     PRIMARY KEY (user_id, client_action_id)
 );
 CREATE INDEX IF NOT EXISTS wear_action_receipts_recent_idx ON wear_action_receipts(user_id, created_at);

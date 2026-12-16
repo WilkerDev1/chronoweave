@@ -272,16 +272,34 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
     })
   }
 
-  const onPointerUp = (_ev: PointerEvent<HTMLElement>, e: TimeEntry) => {
+  const suppressBlockClick = useRef(false)
+  const swallowNextClick = () => {
+    const cancel = (ev: MouseEvent) => {
+      ev.preventDefault()
+      ev.stopPropagation()
+      window.removeEventListener('click', cancel, true)
+    }
+    window.addEventListener('click', cancel, true)
+    window.setTimeout(() => window.removeEventListener('click', cancel, true), 450)
+  }
+
+  const onPointerUp = (ev: PointerEvent<HTMLElement>, _e: TimeEntry) => {
     const g = gestureRef.current
     clearHold()
     if (!g || g.keyboard) return
     if (!g.moved) {
+      // Let the browser's own `click` event open the editor/popover so a trailing
+      // synthetic touch click can never fall through into a button inside the newly
+      // mounted sheet (which previously opened AssignPicker on top of EntryEditor).
+      suppressBlockClick.current = false
       setGesture(null)
-      if (desktop) openEntryPop(e.id, (_ev.currentTarget as HTMLElement).closest<HTMLElement>('.cal-block'))
-      else openEditor({ entryId: e.id })
       return
     }
+    ev.stopPropagation()
+    suppressBlockClick.current = true
+    window.setTimeout(() => {
+      suppressBlockClick.current = false
+    }, 400)
     void commit(g)
   }
 
@@ -438,6 +456,7 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
       longFired.current = true
       slotPress.current = null
       haptic.medium()
+      swallowNextClick()
       openSlot(day, lane, slotAt(day, lane, min))
     }, HOLD_MS)
   }
@@ -786,7 +805,10 @@ export function WeekGrid({ days, split, entries, pxPerHour, tz, timeFormat, lk, 
                             }}
                             onClick={(ev) => {
                               ev.stopPropagation()
-                              if (!active) return
+                              if (suppressBlockClick.current) {
+                                suppressBlockClick.current = false
+                                return
+                              }
                               if (desktop) openEntryPop(e.id, ev.currentTarget as HTMLElement)
                               else openEditor({ entryId: e.id })
                             }}

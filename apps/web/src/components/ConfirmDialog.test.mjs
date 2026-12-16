@@ -127,3 +127,11 @@ test('web sources contain no native confirm/alert/prompt and no native select/da
   walk(src)
   assert.deepEqual(offenders, [])
 })
+
+test('dialogBadge: red only for irreversible removal and failures', () => {
+  assert.deepEqual(M.dialogBadge('confirm', { destructive: true }), { icon: 'delete_forever', tone: 'error' })
+  assert.deepEqual(M.dialogBadge('confirm', {}), { icon: 'help', tone: 'primary' })
+  assert.deepEqual(M.dialogBadge('prompt', {}), { icon: 'edit', tone: 'primary' })
+  assert.deepEqual(M.dialogBadge('alert', { tone: 'error' }), { icon: 'error', tone: 'error' })
+  assert.deepEqual(M.dialogBadge('alert', {}), { icon: 'info', tone: 'secondary' })
+})

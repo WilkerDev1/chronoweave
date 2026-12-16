@@ -18,6 +18,7 @@ pub mod error;
 pub mod models;
 pub mod sync;
 pub mod time;
+pub mod wear;
 
 pub use error::CoreError;
 

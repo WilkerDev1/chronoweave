@@ -1,0 +1,66 @@
+/* Reportes: one sage reading leads, the rest are quiet hairline cards with mono figures.
+   Cards keep --cw-surface-container-low: chart separators, donut gaps and the sticky
+   heatmap column are painted with it. */
+
+.page.reports .report-section {
+  border: 1px solid var(--cw-outline-variant);
+  border-radius: 24px;
+}
+.page.reports :is(.report-section-title, .report-heat-title, .mm-evidence-title) { font: 700 1.125rem/1.5rem var(--cw-font-sans); letter-spacing: -.005em; }
+.page.reports .report-figure { font: 600 2rem/2.5rem var(--cw-font-mono); letter-spacing: -.05em; word-spacing: -.25em; }
+.page.reports .donut-pct { font: 600 1.625rem/2rem var(--cw-font-mono); letter-spacing: -.05em; word-spacing: -.3em; }
+.page.reports .pbar-pct { font: 600 1.75rem/2.25rem var(--cw-font-mono); letter-spacing: -.05em; word-spacing: -.3em; }
+.page.reports .chart-tip .muted { color: var(--cw-inverse-on-surface); }
+
+/* The hint is a remark between two cards, not a third one. */
+.page.reports .report-hint { padding-inline: 16px 12px; border-radius: var(--cw-shape-full); background: transparent; }
+.page.reports .report-hint:hover { background: var(--cw-surface-container); }
+
+.page.reports .report-hint-action > span:first-child:not(.cw-icon) { display: none; }
+
+/* ------------------------------------------------------------ Phone and tablet lead */
+
+.page.reports .report-hero { gap: 12px; }
+.page.reports .report-hero-kpi {
+  display: grid;
+  gap: 2px;
+  padding: 16px 20px;
+  border-radius: 18px;
+  background: var(--cw-secondary-container);
+  color: var(--cw-on-secondary-container);
+}
+.page.reports .report-hero-kpi :is(.report-hero-label, .report-hero-total, .report-facts, .report-facts .cw-metric) { color: inherit; }
+.page.reports .report-hero-total { font-size: clamp(2.25rem, 11vw, 2.75rem); line-height: 1.2; letter-spacing: -.055em; }
+.page.reports .report-hero > .report-hint { margin-block: 0; }
+.page.reports .report-hero > .chart { margin-block-start: 4px; }
+@media (width < 600px) {
+  .page.reports .report-section { padding: 16px; }
+  .page.reports .report-hero { padding-block-start: 8px; }
+  .page.reports .report-hero-kpi { margin-inline: -8px; padding: 16px; }
+}
+
+/* ------------------------------------------------------------ Desktop KPI band */
+
+@media (width >= 960px) {
+  .reports-desktop .rd-kpis { border: 1px solid var(--cw-outline-variant); border-radius: 24px; }
+  .reports-desktop .rd-kpi { gap: 6px; padding: 20px 24px; }
+  .reports-desktop .rd-kpi:first-child {
+    margin: -1px 0 -1px -1px;
+    padding: 21px 24px 21px 25px;
+    border-start-start-radius: 24px;
+    border-end-start-radius: 24px;
+    background: var(--cw-secondary-container);
+  }
+  .reports-desktop .rd-kpi:first-child + .rd-kpi { border-inline-start: 0; }
+  .reports-desktop .rd-kpi:first-child :is(.rd-kpi-label, .rd-kpi-value, .rd-kpi-note, .rd-kpi-note .cw-metric) { color: var(--cw-on-secondary-container); }
+  .reports-desktop .rd-kpi-value, .reports-desktop .rd-kpi-value.cw-metric {
+    font: 600 clamp(1.75rem, 3.1cqi, 2.375rem)/1.2 var(--cw-font-mono);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -.055em;
+    word-spacing: -.25em;
+  }
+}
+
+@media (forced-colors: active) {
+  .page.reports .report-hero-kpi, .reports-desktop .rd-kpi:first-child { border: 1px solid CanvasText; }
+}

@@ -1,13 +1,14 @@
 // Pomodoro tab: one guided cycle per account. Focus blocks are normal timers
-// linked to the session; breaks are never recorded. One stage (title · ring ·
-// tools · primary action) renders in the tab or in the fullscreen overlay;
+// linked to the session; breaks are never recorded. One stage (title · dial ·
+// sound and secondary action) renders in the tab or in the fullscreen overlay;
 // title and durations live in their sheets (PomodoroSheets). Session, transitions and due-time wake-ups come from the
 // store (Front D). Only when the server lacks /pomodoro (`pomodoroSupported`
 // false) does a clearly labelled device-only fallback run here.
 
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { memo, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import '../../styles/express.css'
+import './PomodoroCraft.css'
 import { haptic } from '../../lib/haptics'
 import { storage } from '../../lib/storage'
 import { useLookup } from '../../lib/lookup'
@@ -48,7 +49,7 @@ import {
   type PomodoroConfig,
   type PomodoroView,
 } from './pomodoro'
-import { clearPomodoroDraft, getPomodoroDraft, setPomodoroDraft, usePomodoroConfig, usePomodoroDraft } from './pomodoroState'
+import { clearPomodoroDraft, cyclePomodoroConfig, getPomodoroDraft, setPomodoroDraft, usePomodoroConfig, usePomodoroDraft } from './pomodoroState'
 import { playChime, primeChime, setChimeEnabled, useChimeEnabled } from './pomodoroSound'
 import { PomodoroRing, viewTone } from './PomodoroRing'
 import { PomodoroEditSheet, PomodoroSettingsSheet, type EditTarget } from './PomodoroSheets'
@@ -337,69 +338,55 @@ function Stage({
   const ready = v.state === 'ready' || v.state === 'break_done'
   const focusing = v.state === 'focus' || v.state === 'focus_paused'
   const offer = v.state === 'focus_done' || v.state === 'break_offer'
-  const breaking = v.state === 'break' || v.state === 'break_paused'
   const secs = m.session ?? m.config
   const breakMin = Math.round((v.nextBreak === 'long_break' ? secs.long_seconds : secs.short_seconds) / 60)
   const entry = m.entry
 
   const skip = (
-    <button type="button" className="cw-pomo__link" disabled={busy} onClick={() => void run(() => skipBreak(m))}>
-      Omitir descanso
-    </button>
-  )
-  const end = (label: string) => (
-    <button type="button" className="cw-pomo__link" disabled={busy} onClick={() => void run(() => endSession(m))}>
-      {label}
+    <button type="button" className="cw-button cw-pomo__side" data-tone="tonal" disabled={busy} onClick={() => void run(() => skipBreak(m))}>
+      <Icon name="skip_next" filled size={22} /> Omitir descanso
     </button>
   )
 
-  let cta: ReactNode = null
-  let links: ReactNode = null
+  // One round action inside the dial and, when the state has a second one, a named button below it.
+  let main: { icon: string; label: string; act?: () => Promise<void>; start?: boolean }
+  let side: ReactNode = null
   if (ready) {
-    cta = (
-      // `cw-pomo__primary` marks «start» only: the command palette presses it.
-      <button type="button" className="cw-button cw-pomo__cta cw-pomo__primary" disabled={busy} onClick={() => void run(() => startFocus(m))}>
-        <Icon name="play_arrow" filled size={24} /> Iniciar enfoque
+    main = { icon: 'play_arrow', label: 'Iniciar enfoque', act: () => startFocus(m), start: true }
+    side = (
+      <button
+        type="button"
+        className="cw-pomo__badge cw-metric"
+        aria-haspopup="dialog"
+        aria-label={`Ajustes de Pomodoro: ${configLabel(m.config)}`}
+        onClick={() => {
+          haptic.light()
+          onSettings()
+        }}
+      >
+        <Icon name="tune" size={20} /> {configLabel(m.config)} <Icon name="arrow_drop_down" size={22} />
       </button>
     )
-    if (m.session && m.session.cycle_index > 1) links = end('Reiniciar ciclo')
-  } else if (focusing && entry) {
-    cta = (
-      <>
-        {v.state === 'focus' ? (
-          <button
-            type="button"
-            className="cw-button cw-pomo__cta"
-            data-state="running"
-            disabled={busy}
-            onClick={() =>
-              void run(async () => {
-                haptic.light()
-                await pauseTimer(entry.id)
-              })
-            }
-          >
-            <Icon name="pause" filled size={24} /> Pausar
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="cw-button cw-pomo__cta cw-pomo__resume"
-            data-state="paused"
-            disabled={busy}
-            onClick={() =>
-              void run(async () => {
-                haptic.confirm()
-                await resumeTimer(entry.id)
-              })
-            }
-          >
-            <Icon name="resume" filled size={24} /> Reanudar
-          </button>
-        )}
+  } else if (focusing) {
+    main =
+      v.state === 'focus'
+        ? {
+            icon: 'pause',
+            label: 'Pausar',
+            act: entry && (async () => (haptic.light(), await pauseTimer(entry.id))),
+          }
+        : {
+            icon: 'resume',
+            label: 'Reanudar',
+            act: entry && (async () => (haptic.confirm(), await resumeTimer(entry.id))),
+          }
+    // Without the linked entry on this device only the whole session can be ended here.
+    if (entry)
+      side = (
         <button
           type="button"
-          className="cw-button cw-pomo__cta cw-pomo__stop"
+          className="cw-button cw-pomo__side"
+          data-tone="tonal"
           disabled={busy}
           onClick={() =>
             void run(async () => {
@@ -409,107 +396,117 @@ function Stage({
             })
           }
         >
-          <Icon name="stop" filled size={24} /> Detener
+          <Icon name="stop" filled size={22} /> Detener
         </button>
-      </>
-    )
-    links = end('Terminar sesión de enfoque')
-  } else if (focusing) {
-    // The linked entry is not on this device: only the whole session can be ended here.
-    links = end('Terminar sesión de enfoque')
+      )
   } else if (offer) {
-    cta = (
-      <button type="button" className="cw-button cw-pomo__cta cw-pomo__break" disabled={busy} onClick={() => void run(() => startBreak(m))}>
-        <Icon name="self_improvement" size={24} /> Descansar {breakMin} min
-      </button>
-    )
-    links = skip
-  } else if (breaking) {
+    main = { icon: 'play_arrow', label: `Descansar ${breakMin} min`, act: () => startBreak(m) }
+    side = skip
+  } else if (v.state === 'break_paused') {
+    main = { icon: 'resume', label: 'Reanudar', act: () => startBreak(m) }
+    side = skip
+  } else if (!m.remote && m.session) {
     // Only a device-only cycle can pause a break; the shared session has no such transition.
-    const canPause = !m.remote && !!m.session
-    if (v.state === 'break_paused') {
-      cta = (
-        <button type="button" className="cw-button cw-pomo__cta cw-pomo__resume" data-state="paused" disabled={busy} onClick={() => void run(() => startBreak(m))}>
-          <Icon name="resume" filled size={24} /> Reanudar
-        </button>
-      )
-    } else if (canPause) {
-      cta = (
-        <button
-          type="button"
-          className="cw-button cw-pomo__cta cw-pomo__break"
-          onClick={() => {
-            markManual()
-            setLocal(localPauseBreak(m.session!, Date.now()))
-            haptic.light()
-          }}
-        >
-          <Icon name="pause" filled size={24} /> Pausar
-        </button>
-      )
-    } else {
-      cta = (
-        <button type="button" className="cw-button cw-pomo__cta cw-pomo__break" disabled={busy} onClick={() => void run(() => skipBreak(m))}>
-          <Icon name="skip_next" filled size={24} /> Omitir descanso
-        </button>
-      )
+    const s = m.session
+    main = {
+      icon: 'pause',
+      label: 'Pausar',
+      act: async () => {
+        markManual()
+        setLocal(localPauseBreak(s, Date.now()))
+        haptic.light()
+      },
     }
-    links = (
-      <>
-        {(canPause || v.state === 'break_paused') && skip}
-        {end('Terminar sesión de enfoque')}
-      </>
-    )
-  }
+    side = skip
+  } else main = { icon: 'skip_next', label: 'Omitir descanso', act: () => skipBreak(m) }
+
+  const canReset = !!m.session && (!ready || m.session.cycle_index > 1)
+  const resetLabel = ready ? 'Reiniciar ciclo' : 'Terminar sesión de enfoque'
+  const next =
+    focusing || ready
+      ? `Luego: ${v.nextBreak === 'long_break' ? 'descanso largo' : 'descanso'} de ${breakMin} min`
+      : offer
+        ? `Toca para descansar ${breakMin} min`
+        : 'Luego: siguiente enfoque'
+  const fsLabel = full ? 'Salir de pantalla completa' : 'Pantalla completa'
 
   return (
     <div className="cw-pomo__stage" data-tone={viewTone(v)}>
+      {full && <Threads />}
       <FocusHeader m={m} onEdit={onEdit} />
-      <PomodoroRing view={v} stateText={STATE_LABEL[v.state]} />
+      <PomodoroRing
+        view={v}
+        stateText={STATE_LABEL[v.state]}
+        cycleLabel={`Enfoque ${configLabel(m.config)}. Cambiar duración`}
+        onCycle={
+          ready
+            ? () => {
+                cyclePomodoroConfig()
+                haptic.tick()
+              }
+            : undefined
+        }
+        controls={
+          <>
+            <button type="button" className="cw-horo__btn" aria-label={resetLabel} title={resetLabel} disabled={busy || !canReset} onClick={() => void run(() => endSession(m))}>
+              <Icon name="replay" size={24} />
+            </button>
+            {/* `cw-pomo__primary` marks «start» only: the command palette presses it. */}
+            <button
+              type="button"
+              className={`cw-horo__btn cw-horo__play${main.start ? ' cw-pomo__primary' : ''}`}
+              aria-label={main.label}
+              title={main.label}
+              disabled={busy || !main.act}
+              onClick={() => main.act && void run(main.act)}
+            >
+              <Icon name={main.icon} filled size={36} />
+            </button>
+            <button type="button" className="cw-horo__btn cw-pomo__fs" aria-label={fsLabel} title={fsLabel} onClick={onToggleFull}>
+              <Icon name={full ? 'fullscreen_exit' : 'fullscreen'} size={24} />
+            </button>
+          </>
+        }
+      />
       <p className="sr-only" role="status" aria-live="polite">
         {STATE_LABEL[v.state]}
       </p>
-      <div className="cw-pomo__tools">
-        <button
-          type="button"
-          className="cw-pomo__tool"
-          aria-label="Sonido al terminar"
-          aria-pressed={sound}
-          title={sound ? 'Silenciar' : 'Activar sonido'}
-          onClick={() => {
-            setChimeEnabled(!sound)
-            haptic.light()
-          }}
-        >
-          <Icon name={sound ? 'volume_up' : 'volume_off'} size={22} />
-        </button>
-        {ready ? (
+      <div className="cw-pomo__foot">
+        <div className="cw-pomo__bar">
           <button
             type="button"
-            className="cw-pomo__badge cw-metric"
-            aria-haspopup="dialog"
-            aria-label={`Ajustes de Pomodoro: ${configLabel(m.config)}`}
+            className="cw-pomo__tool"
+            aria-label="Sonido al terminar"
+            aria-pressed={sound}
+            title={sound ? 'Silenciar' : 'Activar sonido'}
             onClick={() => {
+              setChimeEnabled(!sound)
               haptic.light()
-              onSettings()
             }}
           >
-            {configLabel(m.config)} <Icon name="arrow_drop_down" size={22} />
+            <Icon name={sound ? 'volume_up' : 'volume_off'} size={22} />
           </button>
-        ) : (
-          <span className="cw-pomo__next">
-            {focusing ? `Luego: ${v.nextBreak === 'long_break' ? 'descanso largo' : 'descanso'} ${breakMin} min` : breaking ? 'Luego: siguiente enfoque' : ''}
-          </span>
-        )}
-        <button type="button" className="cw-pomo__tool cw-pomo__fs" aria-label={full ? 'Salir de pantalla completa' : 'Pantalla completa'} title={full ? 'Salir de pantalla completa' : 'Pantalla completa'} onClick={onToggleFull}>
-          <Icon name={full ? 'fullscreen_exit' : 'fullscreen'} size={24} />
-        </button>
+          {side}
+        </div>
+        <p className="cw-pomo__next">{next}</p>
       </div>
-      <div className="cw-pomo__actions">{cta}</div>
-      <div className="cw-pomo__links">{links}</div>
     </div>
   )
 }
+
+/** Two bundles of still threads crossing behind the fullscreen dial. */
+const Threads = memo(function Threads() {
+  return (
+    <svg className="cw-pomo__threads" viewBox="0 0 1440 820" preserveAspectRatio="none" aria-hidden="true" focusable="false" fill="none">
+      {Array.from({ length: 22 }, (_, i) => (
+        <g key={i}>
+          <path d={`M-10 ${746 + i * 2} C310 ${632 + i * 6} 510 ${974 - i * 10} 835 ${519 + i * 3} S1280 ${41 + i * 8} 1450 ${172 - i * 5}`} />
+          <path d={`M-10 ${784 - i * 3} C290 ${880 - i * 6} 565 ${521 + i * 9} 838 ${636 - i * 7} S1210 ${291 + i * 10} 1450 ${330 + i * 7}`} />
+        </g>
+      ))}
+    </svg>
+  )
+})
 
 export function PomodoroPanel() {
   const app = useApp()

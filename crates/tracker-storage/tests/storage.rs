@@ -966,7 +966,7 @@ async fn v2_databases_migrate_to_latest_in_place() {
             .fetch_one(&mut c)
             .await
             .unwrap();
-        assert_eq!(v, 7);
+        assert_eq!(v, 8);
         c.close().await.unwrap();
     }
 }

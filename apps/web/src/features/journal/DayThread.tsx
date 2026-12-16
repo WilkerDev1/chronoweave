@@ -5,11 +5,32 @@ import { fmtDuration, fmtTime, wallToUtc } from '../../lib/time'
 import type { DurationFormat, TimeEntry, TimeFormat } from '../../lib/types'
 import { Icon } from '../../components/Icon'
 import { ProjectMark } from '../../components/ProjectMark'
-import { dayFrame, fmtUtcOffset, fracOf, inRepeatedHour, layoutDay, resolveTap, type DayFrame, type DaySlice, type ThreadSegment } from './dayThread'
+import { useMedia } from '../deck/useMedia'
+import { dayFrame, fmtUtcOffset, fracOf, inRepeatedHour, layoutDay, resolveTap, threadTicks, type DayFrame, type DaySlice, type ThreadBar, type ThreadSegment, type ThreadTick } from './dayThread'
+import './JournalCraft.css'
 
 /** Finger reach on either side of a tap, in px, when tiny segments compete. */
 const TAP_REACH_PX = 12
 const TICK_HOURS = [0, 6, 12, 18, 24]
+
+/** Drawing box: 1000 wide (stretched to the card) by 52 px, around one centre line. */
+const BOX_W = 1000
+const BOX_H = 52
+const MID = BOX_H / 2
+/** Half the space between two simultaneous threads. */
+const SPLIT = 2
+
+/** Vertical strokes for `ticks`, `half`/`halfHour` px to each side of the centre line. */
+function strokes(ticks: readonly ThreadTick[], half: number, halfHour: number, slot: ThreadBar['slot'] = 'full'): string {
+  return ticks
+    .map((t) => {
+      const h = t.hour ? halfHour : half
+      const from = slot === 'bottom' ? MID + SPLIT : MID - h
+      const to = slot === 'top' ? MID - SPLIT : MID + h
+      return `M${(t.frac * BOX_W).toFixed(2)} ${from}V${to}`
+    })
+    .join('')
+}
 
 export interface DayThreadProps {
   day: string
@@ -27,14 +48,18 @@ export interface DayThreadProps {
 }
 
 /**
- * «El Hilo del día»: a 10 px ribbon of the day's logged time between the two local
- * midnights. Pixels are decorative; every segment has an equivalent button in
+ * «El Hilo del día»: the day between its two local midnights as a row of dial marks, lit in
+ * project ink where time was logged. Pixels are decorative; every segment has an equivalent button in
  * «Recorrer el día», and a tap resolves by instant and thread.
  */
 export function DayThread(p: DayThreadProps) {
   const { day, tz, slices, entries, lk, now, onLocate } = p
   const frame = useMemo(() => dayFrame(day, tz), [day, tz])
   const layout = useMemo(() => layoutDay(slices, frame), [slices, frame])
+  // As many marks as the width can hold apart: a quarter hour on phones, five minutes on desktop.
+  const wide = useMedia('(min-width: 960px)')
+  const medium = useMedia('(min-width: 600px)')
+  const marks = useMemo(() => threadTicks(layout, wide ? 12 : medium ? 8 : 4), [layout, wide, medium])
   const [walkOpen, setWalkOpen] = useState(false)
   const [openOverflow, setOpenOverflow] = useState<number | null>(null)
   const [pick, setPick] = useState<number[] | null>(null)
@@ -136,17 +161,15 @@ export function DayThread(p: DayThreadProps) {
         </span>
       </div>
 
-      {/* Pointer surface (44 px) over the 10 px ribbon; keyboard users get the walk list. */}
+      {/* One pointer surface over marks and labels; keyboard users get the walk list. */}
       <div className="journal-thread-surface" aria-hidden="true" onClick={onSurfaceClick}>
         <div className="journal-thread-ribbon" ref={ribbonRef}>
-          {layout.pieces.map((piece, i) => (
-            <span
-              key={i}
-              className="journal-thread-piece"
-              data-slot={piece.slot}
-              style={{ left: pct(piece.from), width: pct(piece.to - piece.from), ['--ink' as string]: ink(layout.segments[piece.seg]) }}
-            />
-          ))}
+          <svg className="journal-thread-marks" viewBox={`0 0 ${BOX_W} ${BOX_H}`} preserveAspectRatio="none" focusable="false">
+            <path className="journal-thread-rest" d={strokes(marks.rest, 7, 12)} />
+            {marks.bars.map((b, i) => (
+              <path key={i} className="journal-thread-bar" d={strokes(b.ticks, 18, 23, b.slot)} style={{ stroke: ink(layout.segments[b.seg]) }} />
+            ))}
+          </svg>
           {frame.shift && <span className="journal-thread-shift" data-kind={frame.shift.kind} style={{ left: pct(frame.shift.frac) }} />}
         </div>
         <div className="journal-thread-ticks">
@@ -154,7 +177,7 @@ export function DayThread(p: DayThreadProps) {
             const t = h === 24 ? frame.end : wallToUtc(day, h * 60, tz)
             return (
               <span key={h} className="journal-thread-tick" data-edge={h === 0 ? 'start' : h === 24 ? 'end' : undefined} style={{ left: pct(fracOf(frame, t)) }}>
-                {String(h).padStart(2, '0')}
+                {String(h).padStart(2, '0')}:00
               </span>
             )
           })}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { haptic } from '../lib/haptics'
 import { useCompact } from '../features/deck/useMedia'
@@ -15,7 +15,19 @@ export interface CwOption<T extends string | number> {
   /** Decorative emoji, swatch or icon shown before the label. */
   leading?: ReactNode
   subtitle?: string
+  /** Short right-aligned pill, e.g. a time-zone offset («GMT-4»). Searchable. */
+  badge?: string
+  /** Extra search text that is never shown (e.g. the raw IANA id). */
+  keywords?: string
   disabled?: boolean
+}
+
+/** A one-tap shortcut shown above a searchable list, e.g. «Zona del dispositivo». */
+export interface CwQuickPick<T extends string | number> {
+  value: T
+  label: string
+  /** Material Symbols name. */
+  icon?: string
 }
 
 /** Lowercase, accent-insensitive, single-spaced comparison key. */
@@ -64,14 +76,47 @@ export function typeaheadIndex(options: readonly (Pickable & { label: string })[
   return -1
 }
 
-/** Options whose label or subtitle contains every word of the query (accent-insensitive). */
-export function filterOptions<O extends { label: string; subtitle?: string }>(options: readonly O[], query: string): O[] {
-  const words = normalizeText(query).split(' ').filter(Boolean)
+/** Options whose label, subtitle, badge or keywords contain every word of the query (accent-insensitive). */
+export function filterOptions<O extends { label: string; subtitle?: string; badge?: string; keywords?: string }>(options: readonly O[], query: string): O[] {
+  // «Santo_Domingo» and «america/» are typed like the IANA id: treat _ and / as spaces.
+  const words = normalizeText(query.replace(/[_/]/g, ' ')).split(' ').filter(Boolean)
   if (!words.length) return options.slice()
   return options.filter((o) => {
-    const hay = normalizeText(`${o.label} ${o.subtitle ?? ''}`)
+    const hay = normalizeText(`${o.label} ${o.subtitle ?? ''} ${o.badge ?? ''} ${(o.keywords ?? '').replace(/[_/]/g, ' ')}`)
     return words.every((w) => hay.includes(w))
   })
+}
+
+/**
+ * Where focus goes when the popup opens. The phone sheet focuses the listbox, never the
+ * search field: focusing a text field raises the on-screen keyboard and hides half the list
+ * before the person asked to type. The desktop menu focuses the search box for typing.
+ */
+export function initialFocus(mode: 'sheet' | 'menu', searchable: boolean): 'search' | 'list' {
+  return mode === 'menu' && searchable ? 'search' : 'list'
+}
+
+/**
+ * New `scrollTop` for a scroll container so the item at `itemTop` (content coordinates,
+ * `itemHeight` tall) is visible with `pad` px of breathing room. `nearest` scrolls only when
+ * the item is clipped; `center` puts it in the middle (used once when the list opens so the
+ * current choice is never hidden at an edge). Never negative.
+ */
+export function listScrollTop(scrollTop: number, viewHeight: number, itemTop: number, itemHeight: number, align: 'nearest' | 'center', pad = 8): number {
+  if (align === 'center') return Math.max(0, Math.round(itemTop + itemHeight / 2 - viewHeight / 2))
+  if (itemTop - pad < scrollTop) return Math.max(0, itemTop - pad)
+  if (itemTop + itemHeight + pad > scrollTop + viewHeight) return Math.max(0, itemTop + itemHeight + pad - viewHeight)
+  return scrollTop
+}
+
+/** Scrolls `list` (only that container, never the page) so `el` is visible. */
+function revealOption(list: HTMLElement | null, el: HTMLElement | null, align: 'nearest' | 'center') {
+  if (!list || !el) return
+  const lr = list.getBoundingClientRect()
+  const er = el.getBoundingClientRect()
+  const top = er.top - lr.top + list.scrollTop
+  const next = listScrollTop(list.scrollTop, list.clientHeight, top, er.height, align)
+  if (next !== list.scrollTop) list.scrollTop = next
 }
 
 /** Screen-reader summary of a filtered list. */
@@ -105,6 +150,8 @@ export interface Placement {
 export const MENU_GAP = 4
 export const VIEWPORT_MARGIN = 8
 export const MENU_MAX_HEIGHT = 320
+/** Searchable menus also hold the search bar and quick picks above the list. */
+export const SEARCHABLE_MENU_MAX_HEIGHT = 440
 
 /**
  * Anchored menu geometry: below the anchor with a 4px gap, flipping above when the
@@ -141,7 +188,7 @@ export function portalHostFor(el: Element | null): HTMLElement | null {
  * scroll (any ancestor), resize, visual-viewport changes and content changes. Corrects
  * for a containing block (e.g. a transformed dialog) by measuring the result.
  */
-export function useAnchoredPosition(open: boolean, anchorRef: RefObject<HTMLElement | null>, menuRef: RefObject<HTMLElement | null>, deps: unknown[] = []) {
+export function useAnchoredPosition(open: boolean, anchorRef: RefObject<HTMLElement | null>, menuRef: RefObject<HTMLElement | null>, deps: unknown[] = [], maxHeight = MENU_MAX_HEIGHT) {
   const place = useCallback(() => {
     const a = anchorRef.current
     const menu = menuRef.current
@@ -150,6 +197,8 @@ export function useAnchoredPosition(open: boolean, anchorRef: RefObject<HTMLElem
     const vw = document.documentElement.clientWidth || window.innerWidth
     const vh = vv ? vv.height + vv.offsetTop : window.innerHeight
     const r = a.getBoundingClientRect()
+    // Measuring drops the height cap for a moment, which resets inner scroll: keep it.
+    const scrollers = Array.from(menu.querySelectorAll<HTMLElement>('[role="listbox"]')).map((el) => [el, el.scrollTop] as const)
     // Measure the natural size first.
     menu.style.maxHeight = ''
     menu.style.minWidth = ''
@@ -157,7 +206,7 @@ export function useAnchoredPosition(open: boolean, anchorRef: RefObject<HTMLElem
     menu.style.left = '0px'
     menu.style.top = '0px'
     const natural = menu.getBoundingClientRect()
-    const p = placeMenu({ top: r.top, bottom: r.bottom, left: r.left, width: r.width }, natural.width, menu.scrollHeight, vw, vh)
+    const p = placeMenu({ top: r.top, bottom: r.bottom, left: r.left, width: r.width }, natural.width, menu.scrollHeight, vw, vh, maxHeight)
     menu.style.minWidth = `${p.minWidth}px`
     menu.style.maxWidth = `${p.maxWidth}px`
     menu.style.maxHeight = `${p.maxHeight}px`
@@ -172,13 +221,17 @@ export function useAnchoredPosition(open: boolean, anchorRef: RefObject<HTMLElem
     const top = p.side === 'below' ? p.top : r.top - MENU_GAP - got.height
     menu.style.left = `${left - dx}px`
     menu.style.top = `${top - dy}px`
-  }, [anchorRef, menuRef])
+    for (const [el, top0] of scrollers) if (el.scrollTop !== top0) el.scrollTop = top0
+  }, [anchorRef, menuRef, maxHeight])
 
   useLayoutEffect(() => {
     if (!open) return
     place()
     let frame = 0
-    const schedule = () => {
+    const schedule = (e?: Event) => {
+      // Scrolling the popup's own list never moves the anchor.
+      const t = e?.target
+      if (t instanceof Node && menuRef.current?.contains(t)) return
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(place)
     }
@@ -265,6 +318,10 @@ export interface CwSelectProps<T extends string | number> {
   onTriggerKeyDown?: (e: ReactKeyboardEvent<HTMLButtonElement>) => void
   /** `haptic.light()` once per change; off when `onChange` already vibrates. */
   haptics?: boolean
+  /** One-tap shortcuts above the list (searchable lists), e.g. «Zona del dispositivo». */
+  quickPicks?: readonly CwQuickPick<T>[]
+  /** Placeholder of the search field. */
+  searchPlaceholder?: string
 }
 
 type Close = 'confirm' | 'keyboard' | 'pointer'
@@ -289,6 +346,8 @@ export function CwSelect<T extends string | number>({
   describedBy,
   onTriggerKeyDown,
   haptics = true,
+  quickPicks,
+  searchPlaceholder = 'Buscar',
 }: CwSelectProps<T>) {
   const compact = useCompact()
   const uid = useId().replace(/:/g, '')
@@ -311,6 +370,8 @@ export function CwSelect<T extends string | number>({
   const [active, setActive] = useState(-1)
   const typed = useRef({ text: '', at: 0 })
   const restoreFocus = useRef(false)
+  /** The first reveal after opening centres the current choice; later moves scroll minimally. */
+  const centerNext = useRef(false)
 
   const selectedIndex = indexOfValue(options, value)
   const selected = selectedIndex >= 0 ? options[selectedIndex] : undefined
@@ -337,6 +398,7 @@ export function CwSelect<T extends string | number>({
     if (compact) setSheetMounted(true)
     const start = selectedIndex >= 0 && !options[selectedIndex].disabled ? selectedIndex : firstEnabled(options)
     setActive(start)
+    centerNext.current = true
     setOpen(true)
   }
 
@@ -349,10 +411,11 @@ export function CwSelect<T extends string | number>({
   }, [rows, open, active, selectedIndex])
 
   // Move focus into the popup once it is shown (the sheet's showModal runs first: child effect).
+  // Phones focus the listbox, not the search box, so the keyboard stays down until asked for.
   useEffect(() => {
     if (!open) return
-    const target = searchable ? searchRef.current : listRef.current
-    target?.focus({ preventScroll: mode === 'menu' })
+    const target = initialFocus(mode, !!searchable) === 'search' ? searchRef.current : listRef.current
+    target?.focus({ preventScroll: true })
   }, [open, mode, searchable])
 
   // Return focus to the trigger after a keyboard confirm/cancel (menu). The sheet restores its opener.
@@ -362,14 +425,33 @@ export function CwSelect<T extends string | number>({
     if (mode === 'menu') triggerRef.current?.focus()
   }, [open, mode])
 
-  // Keep the active option in view and visually distinct from the selection.
+  // Keep the active option in view inside the list's own scroll box (never under the
+  // search field, never scrolling the page). The first reveal after opening centres it.
   useEffect(() => {
     if (!open || active < 0) return
-    const el = document.getElementById(optionDomId(listId, active))
-    el?.scrollIntoView?.({ block: 'nearest' })
+    const align = centerNext.current ? 'center' : 'nearest'
+    centerNext.current = false
+    revealOption(listRef.current, document.getElementById(optionDomId(listId, active)), align)
   }, [open, active, listId])
 
-  useAnchoredPosition(open && mode === 'menu', triggerRef, menuRef, [rows.length])
+  /** «Selección actual»: clear the filter and bring the chosen row to the middle. */
+  const jumpToSelected = () => {
+    if (selectedIndex < 0) return
+    setQuery('')
+    centerNext.current = true
+    setActive(selectedIndex)
+    requestAnimationFrame(() => {
+      const el = document.getElementById(optionDomId(listId, selectedIndex))
+      revealOption(listRef.current, el, 'center')
+    })
+  }
+
+  const chooseValue = (v: T) => {
+    const i = indexOfValue(options, v)
+    if (i >= 0) choose(i)
+  }
+
+  useAnchoredPosition(open && mode === 'menu', triggerRef, menuRef, [rows.length], searchable ? SEARCHABLE_MENU_MAX_HEIGHT : MENU_MAX_HEIGHT)
   useConsumeSheetBack(open && mode === 'menu', triggerRef, () => close('keyboard'))
   useOutsidePress(open && mode === 'menu', [triggerRef, menuRef], () => close('pointer'))
 
@@ -470,29 +552,72 @@ export function CwSelect<T extends string | number>({
     // Enter and Space open through the native button click.
   }
 
+  const picks = (quickPicks ?? []).filter((q) => indexOfValue(options, q.value) >= 0)
+  const showHead = !!searchable
+  const showCurrent = !!searchable && !!selected
+
   const list = (
-    <>
-      {searchable && (
-        <div className="cw-select__search">
-          <label htmlFor={searchId} className="sr-only">
-            Buscar en {label}
-          </label>
-          <Icon name="search" size={20} className="cw-select__search-icon" />
-          <input
-            ref={searchRef}
-            id={searchId}
-            type="search"
-            className="input cw-select__search-input"
-            placeholder="Buscar"
-            autoComplete="off"
-            spellCheck={false}
-            value={query}
-            aria-controls={listId}
-            aria-describedby={statusId}
-            data-draft="false"
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={onListKey}
-          />
+    <div className="cw-select__panel">
+      {showHead && (
+        <div className="cw-select__head">
+          <div className="cw-select__search">
+            <label htmlFor={searchId} className="sr-only">
+              Buscar en {label}
+            </label>
+            <Icon name="search" size={20} className="cw-select__search-icon" />
+            <input
+              ref={searchRef}
+              id={searchId}
+              type="search"
+              className="input cw-select__search-input"
+              placeholder={searchPlaceholder}
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              enterKeyHint="search"
+              value={query}
+              aria-controls={listId}
+              aria-describedby={statusId}
+              data-draft="false"
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={onListKey}
+            />
+            {query && (
+              <button type="button" className="cw-select__clear" aria-label="Borrar búsqueda" onClick={() => (setQuery(''), searchRef.current?.focus())}>
+                <Icon name="close" size={18} />
+              </button>
+            )}
+          </div>
+          {(showCurrent || picks.length > 0) && (
+            <div className="cw-select__quick" role="group" aria-label="Accesos rápidos">
+              {showCurrent && selected && (
+                <button type="button" className="cw-select__current" onClick={jumpToSelected} aria-label={`Selección actual: ${selected.label}${selected.badge ? ` (${selected.badge})` : ''}. Mostrar en la lista`}>
+                  <span className="cw-select__current-mark" aria-hidden="true">
+                    <Icon name="check" size={16} />
+                  </span>
+                  <span className="cw-select__current-text" aria-hidden="true">
+                    <span className="cw-select__current-kicker">Actual</span>
+                    <span className="cw-select__current-label">{selected.label}</span>
+                  </span>
+                  {selected.badge && (
+                    <span className="cw-select__badge" aria-hidden="true">
+                      {selected.badge}
+                    </span>
+                  )}
+                </button>
+              )}
+              {picks.map((q) => {
+                const on = q.value === value
+                return (
+                  <button key={String(q.value)} type="button" className="cw-select__pick" aria-pressed={on} onClick={() => chooseValue(q.value)}>
+                    <Icon name={on ? 'check' : (q.icon ?? 'bolt')} size={18} />
+                    <span>{q.label}</span>
+                  </button>
+                )
+              })}
+            </div>
+          )}
         </div>
       )}
       <div
@@ -508,35 +633,21 @@ export function CwSelect<T extends string | number>({
         {rows.map((o) => {
           const isSelected = o.index === selectedIndex
           return (
-            <div
+            <CwOptionRow
               key={o.index}
               id={optionDomId(listId, o.index)}
-              role="option"
-              className="cw-select__option"
-              aria-selected={isSelected}
-              aria-disabled={o.disabled || undefined}
-              data-active={o.index === active || undefined}
-              onPointerMove={() => !o.disabled && o.index !== active && setActive(o.index)}
+              option={o}
+              selected={isSelected}
+              active={o.index === active}
+              onPointerMove={(e) => e.pointerType !== 'touch' && !o.disabled && o.index !== active && setActive(o.index)}
               onClick={() => choose(o.index)}
-            >
-              {o.leading != null && (
-                <span className="cw-select__leading" aria-hidden="true">
-                  {o.leading}
-                </span>
-              )}
-              <span className="cw-select__text">
-                <span className="cw-select__label">{o.label}</span>
-                {o.subtitle && <span className="cw-select__subtitle">{o.subtitle}</span>}
-              </span>
-              <span className="cw-select__check" aria-hidden="true">
-                {isSelected && <Icon name="check" size={20} />}
-              </span>
-            </div>
+            />
           )
         })}
         {!rows.length && (
           <p className="cw-select__empty" aria-hidden="true">
-            Sin resultados
+            <Icon name="search_off" size={20} />
+            <span>Sin resultados para «{query.trim()}»</span>
           </p>
         )}
       </div>
@@ -545,7 +656,7 @@ export function CwSelect<T extends string | number>({
           {open ? resultsMessage(rows.length) : ''}
         </span>
       )}
-    </>
+    </div>
   )
 
   const host = open && mode === 'menu' ? portalHostFor(triggerRef.current) : null
@@ -589,10 +700,63 @@ export function CwSelect<T extends string | number>({
           host,
         )}
       {sheetMounted && (
-        <Sheet open={open && mode === 'sheet'} onClose={() => open && mode === 'sheet' && close('keyboard')} title={label} className="cw-select-sheet">
+        <Sheet
+          open={open && mode === 'sheet'}
+          onClose={() => open && mode === 'sheet' && close('keyboard')}
+          title={label}
+          className={`cw-select-sheet${searchable ? ' cw-select-sheet--tall' : ''}`}
+        >
           {mode === 'sheet' && list}
         </Sheet>
       )}
+    </div>
+  )
+}
+
+/**
+ * One option: [leading] label / subtitle … [badge] [check]. The badge (e.g. «GMT-4») sits
+ * on the right of the same line, the check badge slot is reserved on every row so badges
+ * line up in one column.
+ */
+export function CwOptionRow<T extends string | number>({
+  id,
+  option: o,
+  selected,
+  active,
+  onPointerMove,
+  onClick,
+}: {
+  id: string
+  option: CwOption<T>
+  selected: boolean
+  active: boolean
+  onPointerMove?: (e: ReactPointerEvent<HTMLDivElement>) => void
+  onClick?: () => void
+}) {
+  return (
+    <div
+      id={id}
+      role="option"
+      className="cw-select__option"
+      aria-selected={selected}
+      aria-disabled={o.disabled || undefined}
+      data-active={active || undefined}
+      onPointerMove={onPointerMove}
+      onClick={onClick}
+    >
+      {o.leading != null && (
+        <span className="cw-select__leading" aria-hidden="true">
+          {o.leading}
+        </span>
+      )}
+      <span className="cw-select__text">
+        <span className="cw-select__label">{o.label}</span>
+        {o.subtitle && <span className="cw-select__subtitle">{o.subtitle}</span>}
+      </span>
+      {o.badge && <span className="cw-select__badge">{o.badge}</span>}
+      <span className="cw-select__check" aria-hidden="true">
+        {selected && <Icon name="check" size={18} />}
+      </span>
     </div>
   )
 }

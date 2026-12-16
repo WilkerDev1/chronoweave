@@ -617,12 +617,10 @@ dialog.cw-sheet[data-expanded="true"] { min-block-size: min(90dvh, calc(var(--sh
 }
 
 /* ===================================================== Pomodoro
-   One calm stage: title · ring · tools · primary action, above the fold on phones.
-   The ring yields height first (--pomo-ring); actions keep their 52 px. */
+   One calm stage: title, dial, bar, above the fold on phones. The dial itself and its
+   sizes live in features/deck/PomodoroCraft.css. */
 .cw-pomo { min-inline-size: 0; }
 .cw-pomo__stage {
-  --pomo-ring: clamp(200px, 100dvh - 530px, 340px);
-  --pomo-ink: var(--cw-primary);
   display: grid;
   justify-items: center;
   align-content: center;
@@ -631,11 +629,8 @@ dialog.cw-sheet[data-expanded="true"] { min-block-size: min(90dvh, calc(var(--sh
   max-inline-size: 420px;
   margin-inline: auto;
 }
-.cw-pomo__stage[data-tone="secondary"] { --pomo-ink: var(--cw-secondary); }
-.cw-pomo__stage[data-tone="tertiary"] { --pomo-ink: var(--cw-tertiary); }
 @media (width < 600px) {
   .cw-pomo .cw-pomo__stage {
-    --pomo-ring: clamp(180px, min(66vw, 100dvh - var(--cw-top-height, 64px) - var(--cw-nav-height, 80px) - 420px), 260px);
     /* Fills what the tabs leave free, so the stage sits centered without scrolling. */
     min-block-size: calc(100dvh - var(--cw-top-height, 64px) - var(--cw-nav-height, 80px) - 120px);
   }
@@ -689,47 +684,6 @@ dialog.cw-sheet[data-expanded="true"] { min-block-size: min(90dvh, calc(var(--sh
   font: var(--cw-type-label-medium);
 }
 
-.cw-pomo__ring {
-  --pomo-ink: var(--cw-primary);
-  container-type: inline-size;
-  position: relative;
-  inline-size: min(var(--pomo-ring, 240px), 100%);
-  aspect-ratio: 1;
-}
-.cw-pomo__ring[data-tone="secondary"] { --pomo-ink: var(--cw-secondary); }
-.cw-pomo__ring[data-tone="tertiary"] { --pomo-ink: var(--cw-tertiary); }
-.cw-pomo__ring > svg { display: block; inline-size: 100%; block-size: 100%; }
-.cw-pomo__track { fill: none; stroke: var(--cw-surface-container-highest); }
-.cw-pomo__arc {
-  fill: none;
-  stroke: var(--pomo-ink);
-  /* The fraction is set every second from real time; this only eases between seconds. */
-  transition: stroke-dashoffset var(--cw-effect), stroke var(--cw-effect-fast);
-}
-.cw-pomo__center {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  gap: 2px;
-  text-align: center;
-  pointer-events: none;
-}
-.cw-pomo__phase { display: inline-flex; align-items: center; gap: 8px; font: var(--cw-type-title-medium); }
-.cw-pomo__ring[data-tone="tertiary"] .cw-pomo__phase { color: var(--cw-tertiary); }
-.cw-pomo__clock { font-size: 3.5rem; font-size: clamp(2rem, 23cqi, 7rem); line-height: 1.15; color: var(--cw-on-surface); }
-.cw-pomo__ring[data-long="true"] .cw-pomo__clock { font-size: clamp(1.5rem, 16cqi, 5rem); }
-.cw-pomo__round { font: var(--cw-type-body-medium); color: var(--cw-on-surface-variant); }
-
-.cw-pomo__tools {
-  display: grid;
-  grid-template-columns: 48px minmax(0, 1fr) 48px;
-  align-items: center;
-  justify-items: center;
-  gap: 8px;
-  inline-size: 100%;
-}
 .cw-pomo__tool {
   flex: none;
   display: inline-grid;
@@ -764,26 +718,6 @@ dialog.cw-sheet[data-expanded="true"] { min-block-size: min(90dvh, calc(var(--sh
 .cw-pomo__badge:hover { background: var(--cw-surface-container); }
 .cw-pomo__next { font: var(--cw-type-body-medium); color: var(--cw-on-surface-variant); text-align: center; }
 
-.cw-pomo__actions { display: flex; gap: 8px; inline-size: 100%; min-block-size: 52px; }
-.cw-pomo__actions > .cw-pomo__cta { flex: 1 1 0; min-inline-size: 0; min-block-size: 52px; font: var(--cw-type-title-medium); }
-.cw-pomo__actions > .cw-pomo__break { background: var(--cw-secondary); color: var(--cw-on-secondary); }
-.cw-pomo__actions > .cw-pomo__resume { background: var(--cw-tertiary); color: var(--cw-on-tertiary); }
-.cw-pomo__actions > .cw-pomo__stop { background: var(--cw-surface-container-high); color: var(--cw-on-surface); }
-/* Always reserved: the ring never jumps when a secondary action appears. */
-.cw-pomo__links { display: flex; flex-wrap: wrap; justify-content: center; gap: 0 8px; min-block-size: 44px; margin-block-start: -8px; }
-.cw-pomo__link {
-  min-block-size: 44px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--cw-shape-md);
-  background: transparent;
-  color: var(--cw-on-surface-variant);
-  font: var(--cw-type-label-large);
-  text-decoration: underline;
-  text-underline-offset: 4px;
-  cursor: pointer;
-}
-.cw-pomo__link:hover { color: var(--cw-on-surface); background: var(--cw-surface-container); }
 .cw-pomo__err { font: var(--cw-type-body-small); color: var(--cw-error); }
 
 /* Fullscreen focus: solid canvas over the shell, below messages (60) and dialogs (top layer). */
@@ -799,30 +733,8 @@ dialog.cw-sheet[data-expanded="true"] { min-block-size: min(90dvh, calc(var(--sh
   background: var(--cw-surface-container-lowest);
   color: var(--cw-on-surface);
 }
-.cw-pomo-full .cw-pomo__stage {
-  --pomo-ring: clamp(180px, min(100vw - 48px, 100dvh - 380px), 560px);
-  gap: 24px;
-  max-inline-size: 560px;
-}
-.cw-pomo-full :is(.cw-pomo__tools, .cw-pomo__actions) { max-inline-size: 420px; }
 /* Messages move to the top so Undo never covers the primary action. */
 body:has(.cw-pomo-full) .shell .snackbar-region { inset-block: calc(16px + env(safe-area-inset-top, 0px)) auto; }
-/* Landscape phones: ring beside its controls. */
-@media (height < 560px) and (orientation: landscape) {
-  .cw-pomo-full .cw-pomo__stage {
-    --pomo-ring: min(100dvh - 48px, 44vw);
-    grid-template-columns: var(--pomo-ring) minmax(0, 1fr);
-    grid-template-rows: 1fr auto auto 1fr;
-    gap: 12px 32px;
-    max-inline-size: 840px;
-  }
-  .cw-pomo-full .cw-pomo__ring { grid-column: 1; grid-row: 1 / span 4; align-self: center; }
-  .cw-pomo-full :is(.cw-pomo__head, .cw-pomo__tools, .cw-pomo__actions, .cw-pomo__links) { grid-column: 2; }
-  .cw-pomo-full .cw-pomo__head { align-self: end; }
-  .cw-pomo-full .cw-pomo__links { align-self: start; margin-block-start: 0; }
-}
-
-/* Sheets: edit (title · @ · #) and settings. */
 .cw-pomo-sheet .sheet-body { gap: 16px; }
 /* Chips grow so their × keeps a 44 px target. */
 .cw-pomo-sheet .cw-mention-chip { min-block-size: 44px; }
@@ -863,7 +775,6 @@ body:has(.cw-pomo-full) .shell .snackbar-region { inset-block: calc(16px + env(s
 }
 .cw-pomoedit__add:hover { background: var(--cw-surface-container-highest); }
 .cw-pomoedit__card {
-  --pomo-ring: 200px;
   display: grid;
   justify-items: center;
   gap: 8px;
@@ -871,7 +782,7 @@ body:has(.cw-pomo-full) .shell .snackbar-region { inset-block: calc(16px + env(s
   border-radius: var(--cw-shape-lg-plus);
   background: var(--cw-surface-container-lowest);
 }
-.cw-pomoedit__card:not(:has(.cw-pomo__ring)) { padding: 2px 16px; }
+.cw-pomoedit__card:not(:has(.cw-horo)) { padding: 2px 16px; }
 .cw-pomoedit__settings {
   display: inline-flex;
   align-items: center;
@@ -959,7 +870,5 @@ label.cw-pomoset__row { cursor: pointer; }
   .cw-xc__preset[aria-pressed="true"],
   .cw-pomo__preset[aria-pressed="true"] { outline: 2px solid Highlight; outline-offset: -4px; }
   .cw-mention__opt[data-active="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
-  .cw-pomo__arc { stroke: Highlight !important; }
-  .cw-pomo__track { stroke: GrayText; }
   .cw-goal-row__track > span { background: Highlight; }
 }

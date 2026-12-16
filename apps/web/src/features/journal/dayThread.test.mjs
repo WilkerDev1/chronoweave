@@ -261,3 +261,39 @@ test('rows keep recent-first order within the day', () => {
   const [[, rows]] = T.journalDays([early, late], MAD, at(23))
   assert.deepEqual(rows.map((r) => r.entry.id), ['late', 'early'])
 })
+
+test('the marks follow the real length of the day: 96 quarters, 92 in spring, 100 in autumn', () => {
+  const count = (day, tz) => {
+    const f = T.dayFrame(day, tz)
+    const { rest, bars } = T.threadTicks(T.layoutDay([], f), 4)
+    assert.equal(bars.length, 0)
+    assert.equal(rest[0].frac, 0)
+    assert.equal(rest.at(-1).frac, 1)
+    return rest.length - 1
+  }
+  assert.equal(count(DAY, MAD), 96)
+  assert.equal(count('2026-03-08', NY), 92)
+  assert.equal(count('2026-11-01', NY), 100)
+})
+
+test('a mark is lit in [start, end), with the hours taller', () => {
+  const l = layoutOf([entry([[at(9), at(10, 30)]], { id: 'a' })])
+  const { rest, bars } = T.threadTicks(l, 4)
+  assert.equal(bars.length, 1)
+  assert.deepEqual(bars[0].ticks.map((t) => Math.round(t.frac * 96)), [36, 37, 38, 39, 40, 41])
+  assert.deepEqual(bars[0].ticks.map((t) => t.hour), [true, false, false, false, true, false])
+  assert.equal(rest.length + bars[0].ticks.length, 97)
+})
+
+test('simultaneous activities light both halves and a tiny stretch keeps a mark of its own', () => {
+  const two = layoutOf([entry([[at(9), at(11)]], { id: 'a' }), entry([[at(10), at(12)]], { id: 'b' })])
+  const { bars } = T.threadTicks(two, 4)
+  const at10 = bars.filter((b) => b.ticks.some((t) => Math.round(t.frac * 96) === 40)).map((b) => b.slot)
+  assert.deepEqual(at10.sort(), ['bottom', 'top'])
+
+  const tiny = layoutOf([entry([[at(9, 2), at(9, 5)]], { id: 'tiny' })])
+  const one = T.threadTicks(tiny, 4)
+  assert.equal(one.bars[0].ticks.length, 1)
+  assert.ok(Math.abs(one.bars[0].ticks[0].frac - (9 * 60 + 3.5) / 1440) < 1e-9)
+  assert.equal(one.rest.length, 97)
+})

@@ -19,6 +19,7 @@ import dev.chronoweave.wearbridge.sync.FlushResult
 import dev.chronoweave.wearbridge.sync.HttpTrackerApiClient
 import dev.chronoweave.wearbridge.sync.PendingActionQueue
 import dev.chronoweave.wearbridge.sync.PhoneEntryAliases
+import dev.chronoweave.wearbridge.sync.RejectionLog
 import dev.chronoweave.wearbridge.sync.ServerUrlPolicy
 import dev.chronoweave.wearbridge.sync.SnapshotCache
 import dev.chronoweave.wearbridge.sync.WearSyncEngine
@@ -86,6 +87,7 @@ object WearBridgeManager {
                     scheduler = WorkManagerRetryScheduler(app),
                     logger = androidLogger,
                     phoneAliases = aliases(app),
+                    rejections = RejectionLog(state),
                 ).also { engineInstance = it }
             }
         }
@@ -191,6 +193,7 @@ object WearBridgeManager {
         credentials(app).clear()
         val engine = engine(app)
         engine.queue.clear()
+        engine.rejections.clear()
         SnapshotCache(SharedPreferencesKeyValueStore.state(app)).clear()
         aliases(app).clear()
     }

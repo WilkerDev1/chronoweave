@@ -122,6 +122,18 @@ export function presetIdOf(c: Pick<PomodoroConfig, 'focus_seconds' | 'short_seco
   return hit ? hit.id : 'custom'
 }
 
+/**
+ * Next duration of the dial's phase pill: the presets in order, then the user's own
+ * durations (when they kept any), and around again. The blocks per long break never change.
+ */
+export function cycleConfig(current: PomodoroConfig, custom: PomodoroConfig | null): PomodoroConfig {
+  const ring = PRESETS.map((p) => presetConfig(p, current.cycles_per_long_break))
+  if (custom && presetIdOf(custom) === 'custom') ring.push({ ...custom, cycles_per_long_break: current.cycles_per_long_break })
+  const id = presetIdOf(current)
+  const at = id === 'custom' ? ring.length - 1 : PRESETS.findIndex((p) => p.id === id)
+  return ring[(at + 1) % ring.length]
+}
+
 const per = (s: Pick<PomodoroSession, 'cycles_per_long_break'>) => Math.max(1, Math.trunc(s.cycles_per_long_break) || DEFAULT_CYCLES)
 const wrap = (n: number, cycles: number) => ((((n - 1) % cycles) + cycles) % cycles) + 1
 

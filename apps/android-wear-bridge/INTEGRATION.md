@@ -153,6 +153,22 @@ Each action type requires certain fields:
 
 5. After each round the watch receives the freshest snapshot. That is the `POST` response if it returned one, otherwise a `GET`, otherwise the cached copy marked `stale`.
 
+### Flagship extensions (W1, additive `v=1`)
+
+Every field below is optional, read **and written back** by the bridge (`CanonicalContractTest`, `FlagshipBridgeTest`):
+
+| Where | Field | Bridge behaviour |
+|---|---|---|
+| root | `wear_caps` | Server value masked with `BRIDGE_WEAR_CAPS = 3` (bit 0 `assign`/`title`/`note`, bit 1 `offline` replays). Omitted while the phone has no sync credentials. |
+| `active_timers[]` | `project_id`, `tag_ids`, `revision` | Kept verbatim, also when trimming; an empty `tag_ids` stays `[]`. |
+| `goals_summary[]` | `scope`, `until_ms` | `GoalScope` JSON; an unknown scope reads as absent, never as `all`. |
+| root | `hilo` | «El hilo del día». Malformed tuples or dangling indices drop the whole object. |
+| root | `rejected_action_ids` | Stamped by the bridge: permanent refusals (4xx, unknown action, invalid payload with a usable id). Prevails over `acked_action_ids`, which still lists the id as a transport ack. |
+
+Actions: `assign` (exactly one of `project_id`, `clear_project: true`, `add_tag_id`, `remove_tag_id`), `title` (`text` ≤ 80 chars), `note` (`text` ≤ 240 chars), each with exactly one of `entry_id` / `entry_client_ref`; `if_revision` is required for a title or project change on an `entry_id`. `offline: true` keeps the original `client_ts_ms` (≤ 30 days). The bridge also adds `offline: true` itself to a gesture it held longer than the server's 10-minute window when the cached server snapshot advertises bit 1. `client_action_id` is 1..64 of `[A-Za-z0-9_-]`.
+
+`encodeBounded()` publishes at most 4095 bytes, measured on the final serialization: first `hilo` alone shrinks (marked and recent blocks kept, dictionary and indices rebuilt, `cut = 1`) or is omitted, then the usual trimming with `truncated = true`; acks of the current gesture, rejections, references and timers outlive catalogs.
+
 ## 5. Server contract expected from `tracker-server`
 
 - `POST /api/v1/wear/action`

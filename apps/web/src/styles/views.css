@@ -1275,35 +1275,12 @@
 
 /* ================================================================ Bitácora · El Hilo del día y Cierre del día */
 
-/* Ribbon: 10 px of solid project ink between the two local midnights, on surface-low.
-   The 44 px pointer surface around it resolves taps by instant and thread. */
+/* Marks, cards and headings of this section are drawn in features/journal/JournalCraft.css;
+   here live its layout and its lists. */
 /* Thread and Cierre span the same width as the .journal-entries cards, flush on both edges. */
 .journal-day .journal-thread { display: grid; gap: 4px; margin-block-end: 12px; box-sizing: border-box; inline-size: 100%; max-inline-size: 100%; min-inline-size: 0; }
 .journal-day .journal-thread-head { display: flex; align-items: baseline; gap: 8px; font: var(--cw-type-label-large); color: var(--cw-on-surface-variant); }
 .journal-day .journal-thread-sum .cw-metric { color: var(--cw-on-surface); }
-.journal-day .journal-thread-surface { position: relative; block-size: 44px; cursor: pointer; touch-action: manipulation; }
-.journal-day .journal-thread-ribbon {
-  position: absolute; inset-inline: 0; inset-block-start: 6px; block-size: 10px;
-  background: var(--cw-surface-container-low); outline: 1px solid var(--cw-outline-variant);
-  border-radius: 2px;
-}
-.journal-day .journal-thread-piece {
-  position: absolute; inset-block-start: 0; block-size: 10px; min-inline-size: 2px;
-  background: var(--ink, var(--cw-project-slate));
-}
-.journal-day .journal-thread-piece[data-slot="top"] { block-size: 4px; }
-.journal-day .journal-thread-piece[data-slot="bottom"] { inset-block-start: 6px; block-size: 4px; }
-.journal-day .journal-thread-shift {
-  position: absolute; inset-block-start: -3px; block-size: 16px; inline-size: 2px; margin-inline-start: -1px;
-  background: var(--cw-tertiary);
-}
-.journal-day .journal-thread-ticks { position: absolute; inset-inline: 0; inset-block-start: 20px; block-size: 16px; }
-.journal-day .journal-thread-tick {
-  position: absolute; transform: translateX(-50%);
-  font: var(--cw-type-label-small); color: var(--cw-on-surface-variant); font-variant-numeric: tabular-nums;
-}
-.journal-day .journal-thread-tick[data-edge="start"] { transform: none; }
-.journal-day .journal-thread-tick[data-edge="end"] { transform: translateX(-100%); }
 .journal-day .journal-thread-note {
   display: flex; align-items: center; gap: 6px;
   font: var(--cw-type-body-small); color: var(--cw-on-tertiary-container);
@@ -1359,7 +1336,6 @@
 .journal-day .journal-closing-btn { min-block-size: 48px; }
 
 @media (forced-colors: active) {
-  .journal-day .journal-thread-ribbon { forced-color-adjust: none; outline-color: CanvasText; }
   .journal-day .journal-entry[data-located="true"] { outline-color: Highlight; }
 }
 @media (prefers-reduced-motion: reduce) {

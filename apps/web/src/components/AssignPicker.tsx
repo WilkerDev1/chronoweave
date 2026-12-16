@@ -1,10 +1,13 @@
 import { useMemo, useState } from 'react'
+import { useCompact } from '../features/deck/useMedia'
 import { useApp } from '../lib/store'
 import { useLookup } from '../lib/lookup'
 import { Icon } from './Icon'
 import { ProjectMark } from './ProjectMark'
 import { ActivityMark } from './ActivityMark'
 import { Sheet } from './Sheet'
+import './CwSelect.css'
+import './MenusPolish.css'
 
 export interface Assignment {
   project_id: string | null
@@ -36,6 +39,8 @@ export function AssignPicker({ value, onChange, compact, id }: Props) {
   const lk = useLookup(catalog)
   const [open, setOpen] = useState(false)
   const [q, setQ] = useState('')
+  /** Phones: never raise the keyboard on open; the search bar is one tap away. */
+  const phone = useCompact()
   const project = lk.project(value.project_id)
   const task = lk.task(value.task_id)
 
@@ -78,16 +83,40 @@ export function AssignPicker({ value, onChange, compact, id }: Props) {
         open={open}
         onClose={() => setOpen(false)}
         title="Proyecto, tarea y etiquetas"
+        className="cw-assign-sheet"
         footer={
           <button type="button" className="cw-button" onClick={() => setOpen(false)}>
             Listo
           </button>
         }
       >
-        <label className="field">
-          <span className="field-label">Buscar</span>
-          <input className="input" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Proyecto, tarea o etiqueta" autoFocus />
-        </label>
+        <div className="mp-head">
+          <div className="cw-select__search">
+            <label htmlFor={`${id ?? 'assign'}-q`} className="sr-only">
+              Buscar proyecto, tarea o etiqueta
+            </label>
+            <Icon name="search" size={20} className="cw-select__search-icon" />
+            <input
+              id={`${id ?? 'assign'}-q`}
+              className="input cw-select__search-input"
+              type="search"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="Buscar proyecto, tarea o etiqueta"
+              autoComplete="off"
+              enterKeyHint="search"
+              data-draft="false"
+              autoFocus={!phone}
+            />
+            {q && (
+              <button type="button" className="cw-select__clear" aria-label="Borrar búsqueda" onClick={() => setQ('')}>
+                <Icon name="close" size={18} />
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="mp-scroll">
+        <h3 className="section-label mp-section">Proyecto y tarea</h3>
         <div className="pick-list" role="list">
           <button
             type="button"
@@ -97,8 +126,8 @@ export function AssignPicker({ value, onChange, compact, id }: Props) {
             onClick={() => onChange({ ...value, project_id: null, task_id: null })}
           >
             <Icon name="block" size={20} />
-            <span>Sin proyecto</span>
-            {!value.project_id && <Icon name="check" size={20} className="pick-check" />}
+            <span className="pick-text">Sin proyecto</span>
+            {!value.project_id && <Icon name="check" size={18} className="pick-check" />}
           </button>
           {projects.map((p) => {
             const tasks = lk.tasksOf(p.id).filter((t) => !t.archived && (!term || t.name.toLowerCase().includes(term) || p.name.toLowerCase().includes(term)))
@@ -112,11 +141,11 @@ export function AssignPicker({ value, onChange, compact, id }: Props) {
                   onClick={() => onChange({ ...value, project_id: p.id, task_id: null })}
                 >
                   <ProjectBadge project={p} swatch={lk.swatch(p.id)} />
-                  <span>
-                    {p.name}
-                    {lk.client(p.client_id) && <small className="muted"> · {lk.client(p.client_id)?.name}</small>}
+                  <span className="pick-text">
+                    <span className="pick-name">{p.name}</span>
+                    {lk.client(p.client_id) && <small className="pick-sub">{lk.client(p.client_id)?.name}</small>}
                   </span>
-                  {selected && !value.task_id && <Icon name="check" size={20} className="pick-check" />}
+                  {selected && !value.task_id && <Icon name="check" size={18} className="pick-check" />}
                 </button>
                 {tasks.map((t) => (
                   <button
@@ -127,16 +156,16 @@ export function AssignPicker({ value, onChange, compact, id }: Props) {
                     onClick={() => onChange({ ...value, project_id: p.id, task_id: t.id })}
                   >
                     <Icon name={t.completed ? 'task_alt' : 'subdirectory_arrow_right'} size={18} />
-                    <span className={t.completed ? 'done' : undefined}>{t.name}</span>
-                    {value.task_id === t.id && <Icon name="check" size={20} className="pick-check" />}
+                    <span className={`pick-text${t.completed ? ' done' : ''}`}>{t.name}</span>
+                    {value.task_id === t.id && <Icon name="check" size={18} className="pick-check" />}
                   </button>
                 ))}
               </div>
             )
           })}
-          {projects.length === 0 && <p className="muted">No hay proyectos que coincidan. Créalos en Proyectos.</p>}
+          {projects.length === 0 && <p className="muted mp-empty">No hay proyectos que coincidan. Créalos en Proyectos.</p>}
         </div>
-        <h3 className="section-label">Etiquetas</h3>
+        <h3 className="section-label mp-section">Etiquetas</h3>
         <div className="chip-row">
           {tags.map((t) => {
             const on = value.tag_ids.includes(t.id)
@@ -148,7 +177,8 @@ export function AssignPicker({ value, onChange, compact, id }: Props) {
               </button>
             )
           })}
-          {tags.length === 0 && <p className="muted">Sin etiquetas todavía.</p>}
+          {tags.length === 0 && <p className="muted">{term ? 'Ninguna etiqueta coincide.' : 'Sin etiquetas todavía.'}</p>}
+        </div>
         </div>
       </Sheet>
     </>

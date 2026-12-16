@@ -845,6 +845,24 @@ pub const WEAR_MAX_ACKED_IDS: usize = 20;
 /// Bezel scrubbing range (± one day).
 pub const WEAR_MAX_ADJUST_SECS: i64 = 86_400;
 pub const WEAR_MAX_CLIENT_ACTION_ID_LEN: usize = 128;
+/// `wear_caps` bit 0: the `assign`, `title` and `note` actions.
+pub const WEAR_CAP_EDIT_ACTIONS: u32 = 1;
+/// `wear_caps` bit 1: `offline: true` replays keep their original
+/// `client_ts_ms` for up to [`WEAR_MAX_OFFLINE_AGE_MS`].
+pub const WEAR_CAP_OFFLINE_REPLAY: u32 = 1 << 1;
+/// Capabilities of this server, published as `wear_caps` (`3`).
+pub const WEAR_CAPS: u32 = WEAR_CAP_EDIT_ACTIONS | WEAR_CAP_OFFLINE_REPLAY;
+/// `title` text limit (characters).
+pub const WEAR_MAX_TITLE_CHARS: usize = 80;
+/// `note` text limit (characters).
+pub const WEAR_MAX_NOTE_CHARS: usize = 240;
+/// Oldest offline replay honoured (aligned with the 30-day receipt TTL).
+pub const WEAR_MAX_OFFLINE_AGE_MS: i64 = 30 * 86_400_000;
+/// Watch clocks may run slightly ahead of the server; beyond this an
+/// offline timestamp is rejected as being in the future.
+pub const WEAR_MAX_FUTURE_SKEW_MS: i64 = 2 * 60 * 1000;
+
+pub use crate::wear::WearHilo;
 
 /// Compact timer for watches: live elapsed = `accumulated_ms + (now - running_since_ms)`.
 ///
@@ -874,6 +892,16 @@ pub struct WearTimer {
     /// Older watches ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// Classification (additive). With `revision` and `tag_ids` present an
+    /// omitted `project_id` means «free»; without the whole group the scope
+    /// is unknown (older servers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag_ids: Option<Vec<Uuid>>,
+    /// Entry revision, the base of `if_revision` on `title` / `assign`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -918,6 +946,13 @@ pub struct WearGoalSummary {
     /// Mes / Período). Optional for older servers, which omitted it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub period: Option<String>,
+    /// What counts toward the goal (`{"type":"all"}`,
+    /// `{"type":"project","id":"…"}`, `tag`, `task`). Additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<GoalScope>,
+    /// Exclusive end of the current period (local midnight, epoch ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_ms: Option<i64>,
 }
 
 fn wear_version() -> u8 {
@@ -931,7 +966,8 @@ pub struct WearSnapshot {
     pub v: u8,
     pub server_time_ms: i64,
     pub today_total_ms: i64,
-    /// Target of the active daily goal (the "all time" one first), if any.
+    /// Target of the active daily goal scoped to all time, if any (a daily
+    /// project/tag goal never fills this field).
     #[serde(default)]
     pub daily_goal_target_ms: Option<i64>,
     pub active_timers: Vec<WearTimer>,
@@ -955,6 +991,17 @@ pub struct WearSnapshot {
     /// Non-archived tags for Quick Start (≤ [`WEAR_MAX_TAGS`], by name).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<WearTag>,
+    /// Capability bits ([`WEAR_CAPS`]); absent (0) on older servers, which
+    /// keeps watches on the classic actions and local drafts.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub wear_caps: u32,
+    /// «El hilo del día» (see [`crate::wear`]); absent on older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hilo: Option<WearHilo>,
+}
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
 }
 
 /// Compact Pomodoro summary for watches (`PomodoroSummary` in the bridge).
@@ -1167,9 +1214,10 @@ pub struct SplitEntryResponse {
     pub second: TimeEntry,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WearAction {
+    #[default]
     Start,
     Pause,
     Resume,
@@ -1178,11 +1226,40 @@ pub enum WearAction {
     Adjust,
     /// «Marca este momento»: appends `- 🔖 Marca a las HH:MM (+Xm)` to the
     /// running entry's notes. Needs exactly one of `entry_id` /
-    /// `entry_client_ref`; the client sends no text.
+    /// `entry_client_ref`; the client sends no text. The validated instant
+    /// is kept on the receipt (`marked_at_ms`) for `hilo.m`.
     Bookmark,
+    /// Classify an entry (`wear_caps` bit 0): exactly one of `project_id`,
+    /// `clear_project: true`, `add_tag_id`, `remove_tag_id`.
+    Assign,
+    /// Replace the entry description with `text` (≤ 80 characters).
+    Title,
+    /// Append `text` (≤ 240 characters) as one line of the entry notes.
+    Note,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl WearAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Pause => "pause",
+            Self::Resume => "resume",
+            Self::Stop => "stop",
+            Self::Adjust => "adjust",
+            Self::Bookmark => "bookmark",
+            Self::Assign => "assign",
+            Self::Title => "title",
+            Self::Note => "note",
+        }
+    }
+
+    /// Actions gated by `wear_caps` bit 0, which edit an existing entry.
+    pub fn is_edit(self) -> bool {
+        matches!(self, Self::Assign | Self::Title | Self::Note)
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WearActionRequest {
     pub action: WearAction,
     #[serde(default)]
@@ -1207,12 +1284,33 @@ pub struct WearActionRequest {
     /// offline taps keep their real time.
     #[serde(default)]
     pub client_ts_ms: Option<i64>,
-    /// `start` only: start a new timer on this project (Quick Start).
+    /// `start`: start a new timer on this project (Quick Start).
+    /// `assign`: move the entry to this project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<Uuid>,
     /// `start` only: start a new timer with this tag (Quick Start).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag_id: Option<Uuid>,
+    /// `assign` only: remove the entry's project (`true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_project: Option<bool>,
+    /// `assign` only: add this tag to the entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add_tag_id: Option<Uuid>,
+    /// `assign` only: remove this tag from the entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remove_tag_id: Option<Uuid>,
+    /// `title` / `note`: the dictated or typed text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// `assign` / `title` / `note`: the entry revision the watch saw. Required
+    /// for `title` and project changes on an entry addressed by `entry_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_revision: Option<i64>,
+    /// Replay of a gesture queued offline (`wear_caps` bit 1): `client_ts_ms`
+    /// is honoured up to 30 days back instead of 10 minutes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offline: Option<bool>,
 }
 
 impl WearActionRequest {
@@ -1244,27 +1342,146 @@ impl WearActionRequest {
                 "must be between 1 and 86400",
             ));
         }
-        if self.action == WearAction::Bookmark {
-            if self.entry_id.is_some() == self.entry_client_ref.is_some() {
+        if self.offline == Some(true) && self.client_ts_ms.is_none() {
+            return Err(CoreError::validation(
+                "client_ts_ms",
+                "required for offline replays",
+            ));
+        }
+        let single_entry = self.entry_id.is_some() != self.entry_client_ref.is_some();
+        let action = self.action.as_str();
+        if matches!(self.action, WearAction::Bookmark) || self.action.is_edit() {
+            if !single_entry {
                 return Err(CoreError::validation(
                     "entry_id",
-                    "bookmark needs exactly one of entry_id or entry_client_ref",
+                    format!("{action} needs exactly one of entry_id or entry_client_ref"),
                 ));
             }
             for (field, set) in [
                 ("quick_activity_id", self.quick_activity_id.is_some()),
-                ("project_id", self.project_id.is_some()),
                 ("tag_id", self.tag_id.is_some()),
                 ("adjust_delta_secs", self.adjust_delta_secs.is_some()),
                 ("focus_target_secs", self.focus_target_secs.is_some()),
             ] {
                 if set {
-                    return Err(CoreError::validation(field, "not allowed for bookmark"));
+                    return Err(CoreError::validation(
+                        field,
+                        format!("not allowed for {action}"),
+                    ));
                 }
             }
         }
-        if self.action == WearAction::Adjust {
-            match self.adjust_delta_secs {
+        // Fields that only the edit actions understand.
+        let assign_fields = [
+            ("clear_project", self.clear_project.is_some()),
+            ("add_tag_id", self.add_tag_id.is_some()),
+            ("remove_tag_id", self.remove_tag_id.is_some()),
+        ];
+        if self.action != WearAction::Assign {
+            for (field, set) in assign_fields {
+                if set {
+                    return Err(CoreError::validation(
+                        field,
+                        format!("not allowed for {action}"),
+                    ));
+                }
+            }
+        }
+        if !matches!(self.action, WearAction::Title | WearAction::Note) && self.text.is_some() {
+            return Err(CoreError::validation(
+                "text",
+                format!("not allowed for {action}"),
+            ));
+        }
+        if !self.action.is_edit() && self.if_revision.is_some() {
+            return Err(CoreError::validation(
+                "if_revision",
+                format!("not allowed for {action}"),
+            ));
+        }
+        if !matches!(self.action, WearAction::Start | WearAction::Assign)
+            && self.project_id.is_some()
+        {
+            return Err(CoreError::validation(
+                "project_id",
+                format!("not allowed for {action}"),
+            ));
+        }
+        if self.action.is_edit() && self.client_action_id.is_none() {
+            return Err(CoreError::validation(
+                "client_action_id",
+                format!("{action} needs a stable client_action_id"),
+            ));
+        }
+        if self.action.is_edit() && self.client_ts_ms.is_none() {
+            return Err(CoreError::validation(
+                "client_ts_ms",
+                format!("{action} needs client_ts_ms"),
+            ));
+        }
+        if let Some(r) = self.if_revision
+            && r < 0
+        {
+            return Err(CoreError::validation("if_revision", "must not be negative"));
+        }
+        // A remote entry (addressed by server id) needs the revision the
+        // watch saw before its title or project can change.
+        let remote = self.entry_id.is_some();
+        match self.action {
+            WearAction::Assign => {
+                let n = [
+                    self.project_id.is_some(),
+                    self.clear_project == Some(true),
+                    self.add_tag_id.is_some(),
+                    self.remove_tag_id.is_some(),
+                ]
+                .iter()
+                .filter(|b| **b)
+                .count();
+                if n != 1 || self.clear_project == Some(false) {
+                    return Err(CoreError::validation(
+                        "assign",
+                        "needs exactly one of project_id, clear_project: true, add_tag_id or remove_tag_id",
+                    ));
+                }
+                let moves_project = self.project_id.is_some() || self.clear_project.is_some();
+                if remote && moves_project && self.if_revision.is_none() {
+                    return Err(CoreError::validation(
+                        "if_revision",
+                        "required to change the project of an entry addressed by entry_id",
+                    ));
+                }
+            }
+            WearAction::Title | WearAction::Note => {
+                let max = if self.action == WearAction::Title {
+                    WEAR_MAX_TITLE_CHARS
+                } else {
+                    WEAR_MAX_NOTE_CHARS
+                };
+                let text = self.text.as_deref().unwrap_or("").trim();
+                if text.is_empty() {
+                    return Err(CoreError::validation("text", "must not be empty"));
+                }
+                if text.chars().count() > max {
+                    return Err(CoreError::validation(
+                        "text",
+                        format!("must be at most {max} characters"),
+                    ));
+                }
+                if text.chars().any(char::is_control) {
+                    return Err(CoreError::validation(
+                        "text",
+                        "must be a single line without control characters",
+                    ));
+                }
+                if self.action == WearAction::Title && remote && self.if_revision.is_none() {
+                    return Err(CoreError::validation(
+                        "if_revision",
+                        "required to retitle an entry addressed by entry_id",
+                    ));
+                }
+            }
+            WearAction::Adjust => match self.adjust_delta_secs {
                 Some(d)
                     if d != 0 && (-WEAR_MAX_ADJUST_SECS..=WEAR_MAX_ADJUST_SECS).contains(&d) => {}
                 _ => {
@@ -1273,9 +1490,29 @@ impl WearActionRequest {
                         "must be a non-zero number of seconds within ±86400",
                     ));
                 }
-            }
+            },
+            _ => {}
         }
         Ok(())
+    }
+
+    /// The trimmed `text` of `title` / `note`.
+    pub fn clean_text(&self) -> Option<&str> {
+        self.text.as_deref().map(str::trim)
+    }
+
+    /// Effective time of the gesture: offline replays (`offline: true`)
+    /// keep their original `client_ts_ms` for up to 30 days and are rejected
+    /// when older or in the future; live taps use [`wear_action_time`].
+    pub fn action_time(&self, now: DateTime<Utc>) -> crate::error::CoreResult<DateTime<Utc>> {
+        match (self.offline, self.client_ts_ms) {
+            (Some(true), Some(ts)) => wear_offline_action_time(ts, now),
+            (Some(true), None) => Err(crate::error::CoreError::validation(
+                "client_ts_ms",
+                "required for offline replays",
+            )),
+            _ => Ok(wear_action_time(self.client_ts_ms, now)),
+        }
     }
 }
 
@@ -1292,6 +1529,30 @@ pub fn wear_action_time(client_ts_ms: Option<i64>, now: DateTime<Utc>) -> DateTi
         }
         _ => now,
     }
+}
+
+/// Time of an offline replay (`wear_caps` bit 1): `client_ts_ms` itself when
+/// it is at most 30 days old; up to 2 minutes ahead (watch clock skew) is
+/// clamped to `now`, anything later is rejected.
+pub fn wear_offline_action_time(
+    client_ts_ms: i64,
+    now: DateTime<Utc>,
+) -> crate::error::CoreResult<DateTime<Utc>> {
+    use crate::error::CoreError;
+    let now_ms = now.timestamp_millis();
+    if client_ts_ms > now_ms.saturating_add(WEAR_MAX_FUTURE_SKEW_MS) {
+        return Err(CoreError::validation(
+            "client_ts_ms",
+            "offline gesture is in the future",
+        ));
+    }
+    if now_ms.saturating_sub(client_ts_ms) > WEAR_MAX_OFFLINE_AGE_MS {
+        return Err(CoreError::validation(
+            "client_ts_ms",
+            "offline gesture is older than 30 days",
+        ));
+    }
+    Ok(DateTime::from_timestamp_millis(client_ts_ms.min(now_ms)).unwrap_or(now))
 }
 
 #[cfg(test)]
@@ -1424,5 +1685,287 @@ mod tests {
         assert_eq!(wear_action_time(Some(1_000_005_000), now), now);
         assert_eq!(wear_action_time(Some(1), now), now);
         assert_eq!(wear_action_time(None, now), now);
+    }
+
+    /// The four independent bodies of the spec («Acciones»), each < 1024 B.
+    const SPEC_EDIT_ACTIONS: [&str; 4] = [
+        r#"{"action":"assign","client_action_id":"a1","client_ts_ms":1797426000000,"entry_client_ref":"s1","project_id":"11111111-1111-4111-8111-111111111111"}"#,
+        r#"{"action":"assign","client_action_id":"a2","client_ts_ms":1797426010000,"entry_client_ref":"s1","add_tag_id":"22222222-2222-4222-8222-222222222222"}"#,
+        r#"{"action":"title","client_action_id":"a3","client_ts_ms":1797426020000,"entry_client_ref":"s1","text":"Revisión de planos"}"#,
+        r#"{"action":"note","client_action_id":"a4","client_ts_ms":1797426030000,"entry_client_ref":"s1","text":"Falta la medida del patio."}"#,
+    ];
+
+    #[test]
+    fn canonical_edit_actions_validate_and_round_trip() {
+        for body in SPEC_EDIT_ACTIONS {
+            assert!(body.len() < 1024);
+            let r: WearActionRequest = serde_json::from_str(body).unwrap();
+            assert!(r.action.is_edit());
+            r.validate().unwrap();
+            // Re-serialization carries every field the watch sent.
+            let back: WearActionRequest =
+                serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+            assert_eq!(
+                serde_json::to_value(&back).unwrap(),
+                serde_json::to_value(&r).unwrap()
+            );
+        }
+        let caps: Vec<u32> = vec![WEAR_CAP_EDIT_ACTIONS, WEAR_CAP_OFFLINE_REPLAY, WEAR_CAPS];
+        assert_eq!(caps, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn edit_actions_reject_ambiguous_or_oversized_bodies() {
+        let base = r#""client_action_id":"x1","client_ts_ms":1"#;
+        let ok = |body: String| {
+            let r: WearActionRequest = serde_json::from_str(&body).unwrap();
+            r.validate()
+        };
+        let p = "11111111-1111-4111-8111-111111111111";
+        let id = "33333333-3333-4333-8333-333333333333";
+        // Exactly one assign operation.
+        for extra in [
+            String::new(),
+            format!(r#","project_id":"{p}","add_tag_id":"{p}""#),
+            format!(r#","clear_project":true,"remove_tag_id":"{p}""#),
+            r#","clear_project":false"#.to_string(),
+            format!(r#","project_id":"{p}","clear_project":true"#),
+        ] {
+            assert!(
+                ok(format!(
+                    r#"{{"action":"assign","entry_client_ref":"s1",{base}{extra}}}"#
+                ))
+                .is_err(),
+                "{extra}"
+            );
+        }
+        ok(format!(
+            r#"{{"action":"assign","entry_client_ref":"s1",{base},"clear_project":true}}"#
+        ))
+        .unwrap();
+        ok(format!(
+            r#"{{"action":"assign","entry_client_ref":"s1",{base},"remove_tag_id":"{p}"}}"#
+        ))
+        .unwrap();
+        // Remote entries need if_revision for project and title changes,
+        // not for tags or notes.
+        assert!(
+            ok(format!(
+                r#"{{"action":"assign","entry_id":"{id}",{base},"project_id":"{p}"}}"#
+            ))
+            .is_err()
+        );
+        assert!(
+            ok(format!(
+                r#"{{"action":"assign","entry_id":"{id}",{base},"clear_project":true}}"#
+            ))
+            .is_err()
+        );
+        ok(format!(
+            r#"{{"action":"assign","entry_id":"{id}",{base},"project_id":"{p}","if_revision":4}}"#
+        ))
+        .unwrap();
+        ok(format!(
+            r#"{{"action":"assign","entry_id":"{id}",{base},"add_tag_id":"{p}"}}"#
+        ))
+        .unwrap();
+        assert!(
+            ok(format!(
+                r#"{{"action":"title","entry_id":"{id}",{base},"text":"Plano"}}"#
+            ))
+            .is_err()
+        );
+        ok(format!(
+            r#"{{"action":"title","entry_id":"{id}",{base},"text":"Plano","if_revision":0}}"#
+        ))
+        .unwrap();
+        ok(format!(
+            r#"{{"action":"note","entry_id":"{id}",{base},"text":"Plano"}}"#
+        ))
+        .unwrap();
+        // Text limits (characters, not bytes), emptiness and single line.
+        let t80 = "ñ".repeat(80);
+        ok(format!(
+            r#"{{"action":"title","entry_client_ref":"s1",{base},"text":"{t80}"}}"#
+        ))
+        .unwrap();
+        assert!(
+            ok(format!(
+                r#"{{"action":"title","entry_client_ref":"s1",{base},"text":"{t80}x"}}"#
+            ))
+            .is_err()
+        );
+        let n240 = "🙂".repeat(240);
+        ok(format!(
+            r#"{{"action":"note","entry_client_ref":"s1",{base},"text":"{n240}"}}"#
+        ))
+        .unwrap();
+        assert!(
+            ok(format!(
+                r#"{{"action":"note","entry_client_ref":"s1",{base},"text":"{n240}x"}}"#
+            ))
+            .is_err()
+        );
+        for bad in [r#""""#, r#""   ""#, r#""a\nb""#] {
+            assert!(
+                ok(format!(
+                    r#"{{"action":"note","entry_client_ref":"s1",{base},"text":{bad}}}"#
+                ))
+                .is_err(),
+                "{bad}"
+            );
+        }
+        // Both or no references; missing id or time; stray fields.
+        assert!(ok(format!(r#"{{"action":"note",{base},"text":"a"}}"#)).is_err());
+        assert!(
+            ok(format!(
+                r#"{{"action":"note","entry_id":"{id}","entry_client_ref":"s1",{base},"text":"a"}}"#
+            ))
+            .is_err()
+        );
+        assert!(
+            ok(r#"{"action":"note","entry_client_ref":"s1","client_ts_ms":1,"text":"a"}"#.into())
+                .is_err()
+        );
+        assert!(
+            ok(
+                r#"{"action":"note","entry_client_ref":"s1","client_action_id":"x","text":"a"}"#
+                    .into()
+            )
+            .is_err()
+        );
+        assert!(
+            ok(format!(
+                r#"{{"action":"pause","entry_client_ref":"s1",{base},"text":"a"}}"#
+            ))
+            .is_err()
+        );
+        assert!(
+            ok(format!(
+                r#"{{"action":"stop","entry_client_ref":"s1",{base},"if_revision":1}}"#
+            ))
+            .is_err()
+        );
+        assert!(ok(format!(r#"{{"action":"start",{base},"add_tag_id":"{p}"}}"#)).is_err());
+        assert!(ok(format!(r#"{{"action":"note","entry_client_ref":"s1",{base},"text":"a","project_id":"{p}"}}"#)).is_err());
+        assert!(
+            ok(format!(
+                r#"{{"action":"title","entry_client_ref":"s1",{base},"text":"a","if_revision":-1}}"#
+            ))
+            .is_err()
+        );
+        // Offline replays need their original time.
+        assert!(ok(r#"{"action":"start","offline":true}"#.into()).is_err());
+        ok(r#"{"action":"start","offline":true,"client_ts_ms":5}"#.into()).unwrap();
+        // Quick Start keeps project + tag together.
+        let r: WearActionRequest = serde_json::from_str(&format!(
+            r#"{{"action":"start","project_id":"{p}","tag_id":"{id}"}}"#
+        ))
+        .unwrap();
+        r.validate().unwrap();
+        assert!(r.project_id.is_some() && r.tag_id.is_some());
+    }
+
+    #[test]
+    fn offline_replays_keep_their_time_for_thirty_days() {
+        let now = DateTime::from_timestamp_millis(10_000_000_000).unwrap();
+        let now_ms = now.timestamp_millis();
+        let two_hours = now_ms - 2 * 3_600_000;
+        let req = |offline: Option<bool>, ts: i64| WearActionRequest {
+            offline,
+            client_ts_ms: Some(ts),
+            ..serde_json::from_str(r#"{"action":"start"}"#).unwrap()
+        };
+        // Classic window: a 2 h old tap collapses to now; offline keeps it.
+        assert_eq!(req(None, two_hours).action_time(now).unwrap(), now);
+        assert_eq!(
+            req(Some(true), two_hours)
+                .action_time(now)
+                .unwrap()
+                .timestamp_millis(),
+            two_hours
+        );
+        let month = now_ms - WEAR_MAX_OFFLINE_AGE_MS;
+        assert_eq!(
+            req(Some(true), month)
+                .action_time(now)
+                .unwrap()
+                .timestamp_millis(),
+            month
+        );
+        assert!(req(Some(true), month - 1).action_time(now).is_err());
+        // Slight watch skew clamps to now; the real future is rejected.
+        assert_eq!(
+            req(Some(true), now_ms + 60_000).action_time(now).unwrap(),
+            now
+        );
+        assert!(
+            req(Some(true), now_ms + WEAR_MAX_FUTURE_SKEW_MS + 1)
+                .action_time(now)
+                .is_err()
+        );
+        assert_eq!(req(Some(false), two_hours).action_time(now).unwrap(), now);
+    }
+
+    #[test]
+    fn flagship_snapshot_fields_are_additive() {
+        let id = Uuid::from_u128(7);
+        let timer = WearTimer {
+            entry_id: id,
+            id,
+            name: "Diseño".into(),
+            title: "Diseño".into(),
+            color: "#FFAF91".into(),
+            state: TimerState::Running,
+            elapsed_ms: 1,
+            accumulated_ms: 0,
+            running_since_ms: Some(1),
+            quick_activity_id: None,
+            client_ref: None,
+            icon: None,
+            project_id: None,
+            tag_ids: Some(Vec::new()),
+            revision: Some(3),
+        };
+        let v = serde_json::to_value(&timer).unwrap();
+        // Free timer: project omitted, empty tag list and revision present.
+        assert!(v.get("project_id").is_none());
+        assert_eq!(v["tag_ids"], serde_json::json!([]));
+        assert_eq!(v["revision"], 3);
+        let goal = WearGoalSummary {
+            id,
+            name: "Tesis".into(),
+            actual_ms: 1,
+            target_ms: 2,
+            pacing: crate::models::PacingStatus::OnTrack,
+            period: Some("day".into()),
+            scope: Some(GoalScope::Project(id)),
+            until_ms: Some(86_400_000),
+        };
+        let v = serde_json::to_value(&goal).unwrap();
+        assert_eq!(
+            v["scope"],
+            serde_json::json!({"type": "project", "id": "00000000-0000-0000-0000-000000000007"})
+        );
+        assert_eq!(v["until_ms"], 86_400_000);
+        let all = serde_json::to_value(GoalScope::All).unwrap();
+        assert_eq!(all, serde_json::json!({"type": "all"}));
+        // Legacy timers and goals (no new fields) still parse.
+        let t: WearTimer = serde_json::from_str(
+            r##"{"entry_id":"00000000-0000-0000-0000-000000000007","id":"00000000-0000-0000-0000-000000000007","name":"a","title":"a","color":"#000000","state":"paused","accumulated_ms":0}"##,
+        )
+        .unwrap();
+        assert!(t.tag_ids.is_none() && t.revision.is_none() && t.project_id.is_none());
+        let s: WearSnapshot = serde_json::from_str(
+            r#"{"server_time_ms":1,"today_total_ms":0,"active_timers":[],"quick_activities":[],"wear_caps":3,"hilo":{"d":0,"z":"UTC","n":1440,"p":[],"b":[],"m":[],"cut":0}}"#,
+        )
+        .unwrap();
+        assert_eq!(s.wear_caps, 3);
+        assert_eq!(s.hilo.as_ref().unwrap().n, 1440);
+        let mut s = s;
+        s.wear_caps = 0;
+        s.hilo = None;
+        let v = serde_json::to_value(&s).unwrap();
+        assert!(v.get("wear_caps").is_none() && v.get("hilo").is_none());
     }
 }

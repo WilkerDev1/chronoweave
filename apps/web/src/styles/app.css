@@ -1049,6 +1049,7 @@ select.input { cursor: pointer; }
 }
 .auth-footer-btn:hover:not(:disabled) { background: var(--cw-surface-container-high); color: var(--cw-on-surface); }
 .auth-footer-btn:disabled { cursor: not-allowed; opacity: .6; }
+.auth-back { justify-self: center; margin-block-start: 8px; text-decoration: none; gap: 6px; }
 .auth-footer-dot { flex: none; }
 .auth-host { min-inline-size: 0; max-inline-size: min(60%, 260px); }
 .auth-host-name { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

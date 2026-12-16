@@ -64,7 +64,9 @@ class WearSyncProtocolTest {
     @Test
     fun invalid_actions_are_rejected() {
         val ok = WearAction("valid-id-0001", WearActionType.PAUSE, entryId = "e", clientTsMs = 1)
-        assertRejects { ok.copy(clientActionId = "short").validate() }
+        // Ids are 1..64 of [A-Za-z0-9_-] (the spec's own examples use `a1`, `s1`).
+        assertRejects { ok.copy(clientActionId = "").validate() }
+        assertRejects { ok.copy(clientActionId = "x".repeat(65)).validate() }
         assertRejects { ok.copy(clientActionId = "has space 123").validate() }
         assertRejects { ok.copy(entryId = null).validate() }
         assertRejects { ok.copy(clientTsMs = 0).validate() }

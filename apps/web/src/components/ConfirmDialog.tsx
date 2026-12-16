@@ -156,6 +156,16 @@ export function ConfirmDialogHost() {
   )
 }
 
+/**
+ * Leading icon badge of a dialog: red only for irreversible removal and failures, copper for
+ * questions and prompts, sage for plain notices (DESIGN.md colour roles).
+ */
+export function dialogBadge(kind: 'confirm' | 'alert' | 'prompt', opts: { destructive?: boolean; tone?: 'error' }): { icon: string; tone: 'error' | 'primary' | 'secondary' } {
+  if (kind === 'confirm') return opts.destructive ? { icon: 'delete_forever', tone: 'error' } : { icon: 'help', tone: 'primary' }
+  if (kind === 'prompt') return { icon: 'edit', tone: 'primary' }
+  return opts.tone === 'error' ? { icon: 'error', tone: 'error' } : { icon: 'info', tone: 'secondary' }
+}
+
 function DialogBody({ req }: { req: DialogRequest }) {
   const cancelRef = useRef<HTMLButtonElement>(null)
   const confirmRef = useRef<HTMLButtonElement>(null)
@@ -199,6 +209,7 @@ function DialogBody({ req }: { req: DialogRequest }) {
   const o = req.options
   const destructive = req.kind === 'confirm' && req.options.destructive
   const errorTone = req.kind === 'alert' && req.options.tone === 'error'
+  const badge = dialogBadge(req.kind, { destructive, tone: errorTone ? 'error' : undefined })
   const confirmText = req.kind === 'alert' ? (req.options.confirmLabel ?? 'Entendido') : req.options.confirmLabel
   const cancelText = req.kind === 'alert' ? null : (req.options.cancelLabel ?? 'Cancelar')
 
@@ -206,10 +217,14 @@ function DialogBody({ req }: { req: DialogRequest }) {
     // Declared clean: a dismissal here is a cancel, never a guarded draft.
     <form className="cw-confirm__body" data-dirty="false" onSubmit={submit} noValidate>
       {o.message && (
-        <p id={msgId} className="cw-confirm__message" data-tone={errorTone ? 'error' : undefined}>
-          {errorTone && <Icon name="error" size={20} />}
-          <span>{o.message}</span>
-        </p>
+        <div className="cw-confirm__lead">
+          <span className="cw-confirm__badge" data-tone={badge.tone} aria-hidden="true">
+            <Icon name={badge.icon} size={22} />
+          </span>
+          <p id={msgId} className="cw-confirm__message" data-tone={errorTone ? 'error' : undefined}>
+            {o.message}
+          </p>
+        </div>
       )}
       {req.kind === 'prompt' && (
         <div className="field">

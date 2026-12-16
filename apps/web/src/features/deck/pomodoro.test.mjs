@@ -230,3 +230,24 @@ test('cleanTitle drops an abandoned @ or # trigger only', () => {
   assert.equal(P.cleanTitle('#'), '')
   assert.equal(P.cleanTitle('C# y correo a@'), 'C# y correo a@')
 })
+
+test('the phase pill cycles the presets, then the user’s own durations, and keeps the blocks per long break', () => {
+  const start = { ...P.presetConfig(P.PRESETS[0], 6) }
+  const own = { focus_seconds: 2400, short_seconds: 420, long_seconds: 1200, cycles_per_long_break: 3 }
+  let c = start
+  for (const p of P.PRESETS.slice(1)) {
+    c = P.cycleConfig(c, own)
+    assert.equal(P.presetIdOf(c), p.id)
+    assert.equal(c.cycles_per_long_break, 6)
+  }
+  c = P.cycleConfig(c, own)
+  assert.deepEqual(c, { ...own, cycles_per_long_break: 6 })
+  assert.deepEqual(P.cycleConfig(c, own), start)
+})
+
+test('without own durations the pill only visits the presets', () => {
+  const last = P.presetConfig(P.PRESETS.at(-1), 4)
+  assert.deepEqual(P.cycleConfig(last, null), P.presetConfig(P.PRESETS[0], 4))
+  // A saved "own" value that equals a preset is not an extra stop.
+  assert.deepEqual(P.cycleConfig(last, P.presetConfig(P.PRESETS[1], 4)), P.presetConfig(P.PRESETS[0], 4))
+})

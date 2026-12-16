@@ -230,7 +230,7 @@ export interface ThreadSegment extends DaySlice {
   overlaps: number[]
 }
 
-/** A drawable stretch: `full` fills the 10 px ribbon, `top`/`bottom` are the two 4 px threads. */
+/** A drawable stretch: `full` fills the ribbon's height, `top`/`bottom` are the two half-height threads. */
 export interface ThreadPiece {
   seg: number
   start: number
@@ -329,6 +329,42 @@ export function layoutDay(slices: readonly DaySlice[], frame: DayFrame): ThreadL
   }
   for (const o of overflows) o.segs.sort((x, y) => x - y)
   return { frame, segments, pieces, overflows, uniqueMs: unionMs(segments), peak }
+}
+
+/** One vertical mark of the thread. `hour` marks are taller. */
+export interface ThreadTick {
+  frac: number
+  hour: boolean
+}
+
+/** Marks lit by one drawn stretch, in the ink of its project. */
+export interface ThreadBar {
+  seg: number
+  slot: ThreadPiece['slot']
+  ticks: ThreadTick[]
+}
+
+/**
+ * The day as a row of marks, like the edge of a dial: `perHour` marks for every real hour
+ * (a 23 h day has fewer, a 25 h day has more) plus the closing one. A mark is lit when its
+ * instant falls in [start, end). A stretch too short to reach any mark gets one of its own
+ * at its midpoint, so nothing that was logged disappears. `rest` are the unlit marks.
+ */
+export function threadTicks(layout: ThreadLayout, perHour: number): { rest: ThreadTick[]; bars: ThreadBar[] } {
+  const { frame, pieces } = layout
+  const n = Math.max(1, Math.round((frame.length / 3_600_000) * perHour))
+  const marks = Array.from({ length: n + 1 }, (_, i) => ({ frac: i / n, hour: i % perHour === 0, t: frame.start + (frame.length * i) / n }))
+  const lit = new Set<number>()
+  const bars = pieces.map((p): ThreadBar => {
+    const ticks: ThreadTick[] = []
+    marks.forEach((m, i) => {
+      if (m.t < p.start || m.t >= p.end) return
+      lit.add(i)
+      ticks.push({ frac: m.frac, hour: m.hour })
+    })
+    return { seg: p.seg, slot: p.slot, ticks: ticks.length ? ticks : [{ frac: (p.from + p.to) / 2, hour: false }] }
+  })
+  return { rest: marks.filter((_, i) => !lit.has(i)).map(({ frac, hour }) => ({ frac, hour })), bars }
 }
 
 /**

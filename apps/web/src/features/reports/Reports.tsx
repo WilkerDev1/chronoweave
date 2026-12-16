@@ -23,6 +23,7 @@ import { ReportHint } from './ReportHint'
 import { prefersBar } from './reportHint'
 import './reportActions.css'
 import './reports-desktop.css'
+import './ReportsCraft.css'
 import { BreakdownTable } from './BreakdownTable'
 import { DescriptionSearch, FilterMenu } from './DesktopToolbar'
 import { DetailedTable } from './DetailedTable'
@@ -814,10 +815,31 @@ export function Reports() {
             <div className="report-lead">
               <div className="report-col">
                 <section className="report-section report-hero" aria-labelledby="total-title">
-                  <h2 id="total-title" className="report-hero-label" tabIndex={-1}>
-                    Total registrado
-                  </h2>
-                  <p className="report-hero-total cw-timer">{exact(report.totalLogged, df)}</p>
+                  <div className="report-hero-kpi">
+                    <h2 id="total-title" className="report-hero-label" tabIndex={-1}>
+                      Total registrado
+                    </h2>
+                    <p className="report-hero-total cw-timer">{exact(report.totalLogged, df)}</p>
+                    <ul className="report-facts">
+                      <li>
+                        {overlap ? (
+                          <>
+                            Único <span className="cw-metric">{fmtDuration(report.uniqueLogged, df)}</span>
+                          </>
+                        ) : (
+                          plural(report.entryCount, 'registro', 'registros')
+                        )}
+                      </li>
+                      {report.dailyAvg !== null && (
+                        <li>
+                          Promedio <span className="cw-metric">{fmtDuration(report.dailyAvg, df)}</span>/día
+                        </li>
+                      )}
+                      <li>
+                        Racha <span className="cw-metric">{plural(report.streak.current, 'día', 'días')}</span>
+                      </li>
+                    </ul>
+                  </div>
                   <ReportHint
                     entries={entries}
                     report={report}
@@ -828,25 +850,6 @@ export function Reports() {
                     df={df}
                     fallbackFocusId="total-title"
                   />
-                  <ul className="report-facts">
-                    <li>
-                      {overlap ? (
-                        <>
-                          Único <span className="cw-metric">{fmtDuration(report.uniqueLogged, df)}</span>
-                        </>
-                      ) : (
-                        plural(report.entryCount, 'registro', 'registros')
-                      )}
-                    </li>
-                    {report.dailyAvg !== null && (
-                      <li>
-                        Promedio <span className="cw-metric">{fmtDuration(report.dailyAvg, df)}</span>/día
-                      </li>
-                    )}
-                    <li>
-                      Racha <span className="cw-metric">{plural(report.streak.current, 'día', 'días')}</span>
-                    </li>
-                  </ul>
                   <StackedBars
                     days={bars}
                     lk={lk}

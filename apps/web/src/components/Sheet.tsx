@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { haptic } from '../lib/haptics'
 import { Icon } from './Icon'
+import './MenusPolish.css'
 
 interface Props {
   open: boolean

@@ -10,6 +10,7 @@ import { useApp } from '../lib/store'
 import type { TimeEntry } from '../lib/types'
 import { ActivityMark, markFor } from './ActivityMark'
 import { Icon } from './Icon'
+import './MenusPolish.css'
 
 export type PaletteGroup = 'Ir a' | 'Acciones' | 'Favoritos' | 'Recientes'
 
@@ -282,6 +283,11 @@ function PaletteBody({ commands, onClose }: { commands: PaletteCommand[]; onClos
                 </span>
                 <span className="cw-palette__label">{c.label}</span>
                 {c.hint && <span className="cw-palette__hint">{c.hint}</span>}
+                {i === activeIndex && (
+                  <kbd className="cw-palette__enter" aria-hidden="true">
+                    ↵
+                  </kbd>
+                )}
                 <span className="sr-only">, {c.group}</span>
               </div>
             </li>

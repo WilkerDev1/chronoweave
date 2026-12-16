@@ -9,16 +9,17 @@ use tracker_core::analytics::{
     export_csv, goal_current_progress, goal_progress, period_window,
 };
 use tracker_core::api::{
-    GoalInput, GoalPatch, ReportQuery, StartTimerRequest, WEAR_MAX_ACKED_IDS, WEAR_MAX_GOALS,
-    WEAR_MAX_PROJECTS, WEAR_MAX_TAGS, WEAR_PROTOCOL_VERSION, WearAction, WearActionRequest,
-    WearGoalSummary, WearPomodoro, WearProject, WearQuickActivity, WearSnapshot, WearTag,
-    WearTimer, wear_action_time,
+    GoalInput, GoalPatch, ReportQuery, StartTimerRequest, WEAR_CAPS, WEAR_MAX_ACKED_IDS,
+    WEAR_MAX_GOALS, WEAR_MAX_PROJECTS, WEAR_MAX_TAGS, WEAR_PROTOCOL_VERSION, WearAction,
+    WearActionRequest, WearGoalSummary, WearHilo, WearPomodoro, WearProject, WearQuickActivity,
+    WearSnapshot, WearTag, WearTimer,
 };
 use tracker_core::models::{
     DEFAULT_PROJECT_COLOR, EntryKind, Goal, GoalPeriod, GoalProgress, GoalScope, MAX_NOTES_LEN,
     Project, QuickActivity, Tag, TimeEntry, TimerState,
 };
 use tracker_core::time::{day_bounds, days_after, days_before, local_date, range_bounds};
+use tracker_core::wear::{HiloMark, HiloSpan, WEAR_HILO_BUDGET_BYTES, build_hilo};
 use uuid::Uuid;
 
 use crate::catalog::load_catalog;
@@ -26,7 +27,7 @@ use crate::entries::{
     TimerOp, active_entries, commit_entry, entries_overlapping, live_entry, start_timer_in,
     stop_timer_in, timer_transition_in,
 };
-use crate::record::{fetch, fetch_all};
+use crate::record::{check_revision, fetch, fetch_all};
 use crate::settings::load_settings;
 use crate::{StorageError, StorageResult, Store};
 
@@ -204,8 +205,8 @@ impl Store {
     ) -> StorageResult<WearSnapshot> {
         req.validate()?;
         let now = Utc::now();
-        let at = wear_action_time(req.client_ts_ms, now);
         let action_id = req.client_action_id.as_deref().map(str::trim);
+        let offline = req.offline == Some(true);
         let mut tx = self.begin().await?;
         if let Some(aid) = action_id {
             let seen: Option<i64> = sqlx::query_scalar(
@@ -220,6 +221,11 @@ impl Store {
                 return self.wear_snapshot(user_id, Utc::now()).await;
             }
         }
+        // After the replay check: an accepted gesture replays even once its
+        // original time has aged out of the offline window.
+        let at = req.action_time(now)?;
+        // Set by `bookmark`: the validated instant, kept on the receipt.
+        let mut marked_at: Option<DateTime<Utc>> = None;
         let target = match (req.entry_id, req.entry_client_ref.as_deref().map(str::trim)) {
             (Some(id), _) => Some(id),
             (None, Some(r)) => {
@@ -332,7 +338,11 @@ impl Store {
                 let id = required()?;
                 // An offline stop (`client_ts_ms`) before a Pomodoro block's
                 // due time wins, even after the sweep closed it at `due_at`.
-                if live_entry(tx.conn(), user_id, id).await?.is_active() {
+                let e = live_entry(tx.conn(), user_id, id).await?;
+                if e.is_active() {
+                    if offline {
+                        check_offline_order(&e, at)?;
+                    }
                     stop_timer_in(&mut tx, user_id, id, Some(at), now).await?;
                 } else {
                     crate::pomodoro::early_stop(&mut tx, user_id, id, at, now).await?;
@@ -349,6 +359,9 @@ impl Store {
                     }
                     _ => None,
                 };
+                if op.is_some() && offline {
+                    check_offline_order(&e, at)?;
+                }
                 if let Some((op, stop_others)) = op {
                     timer_transition_in(&mut tx, user_id, id, Some(at), op, stop_others, now)
                         .await?;
@@ -369,20 +382,35 @@ impl Store {
                 let tz = load_settings(tx.conn(), user_id).await?.settings.tz();
                 append_bookmark(&mut e, at, now, tz)?;
                 commit_entry(&mut tx, &mut e, now, None).await?;
+                marked_at = Some(at);
+                (Some(id), None)
+            }
+            WearAction::Assign | WearAction::Title | WearAction::Note => {
+                let id = required()?;
+                // The revision the watch saw is checked before a due
+                // Pomodoro block closes (that internal bump is not a
+                // conflicting edit).
+                check_revision(&live_entry(tx.conn(), user_id, id).await?, req.if_revision)?;
+                crate::pomodoro::resolve_due_for_entry(&mut tx, user_id, id, now).await?;
+                let mut e = live_entry(tx.conn(), user_id, id).await?;
+                if apply_wear_edit(&mut e, &req)? {
+                    commit_entry(&mut tx, &mut e, now, None).await?;
+                }
                 (Some(id), None)
             }
         };
         if let Some(aid) = action_id {
             sqlx::query(
-                "INSERT INTO wear_action_receipts (user_id, client_action_id, action, entry_id, created_entry_id, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO wear_action_receipts (user_id, client_action_id, action, entry_id, created_entry_id, created_at, marked_at_ms)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(user_id.to_string())
             .bind(aid)
-            .bind(wear_action_name(req.action))
+            .bind(req.action.as_str())
             .bind(touched.map(|u| u.to_string()))
             .bind(created.map(|u| u.to_string()))
             .bind(now.timestamp_millis())
+            .bind(marked_at.map(|t| t.timestamp_millis()))
             .execute(tx.conn())
             .await?;
             // Receipts only need to outlive a watch's offline queue.
@@ -400,15 +428,90 @@ impl Store {
 /// Wear receipts are kept for 30 days.
 const WEAR_RECEIPT_TTL_MS: i64 = 30 * 86_400_000;
 
-fn wear_action_name(a: WearAction) -> &'static str {
-    match a {
-        WearAction::Start => "start",
-        WearAction::Pause => "pause",
-        WearAction::Resume => "resume",
-        WearAction::Stop => "stop",
-        WearAction::Adjust => "adjust",
-        WearAction::Bookmark => "bookmark",
+/// An offline replay must not rewrite history before the entry's latest
+/// boundary (another device changed it meanwhile): a conflict, never a
+/// silent clamp that would turn hours of work into minutes.
+fn check_offline_order(e: &TimeEntry, at: DateTime<Utc>) -> StorageResult<()> {
+    let floor = e
+        .segments
+        .last()
+        .map(|s| s.ended_at.unwrap_or(s.started_at))
+        .unwrap_or(e.start_time);
+    if at < floor {
+        return Err(StorageError::conflict(
+            "offline gesture predates the timer's latest change",
+        ));
     }
+    Ok(())
+}
+
+/// Applies `assign` / `title` / `note` to `e`. Segments, state, favorite,
+/// remaining tags and the Pomodoro link are untouched. Returns `false` when
+/// nothing changes (adding a present tag, the same project…), so the entry
+/// is not rewritten.
+fn apply_wear_edit(e: &mut TimeEntry, req: &WearActionRequest) -> StorageResult<bool> {
+    let text = req.clean_text().unwrap_or_default();
+    match req.action {
+        WearAction::Title => {
+            if e.description == text {
+                return Ok(false);
+            }
+            e.description = text.to_string();
+        }
+        WearAction::Note => {
+            let mut notes = e.notes.clone();
+            if !notes.is_empty() && !notes.ends_with('\n') {
+                notes.push('\n');
+            }
+            notes.push_str("- ");
+            notes.push_str(text);
+            if notes.chars().count() > MAX_NOTES_LEN {
+                return Err(StorageError::invalid(
+                    "text",
+                    format!("the note would exceed {MAX_NOTES_LEN} characters"),
+                ));
+            }
+            e.notes = notes;
+        }
+        WearAction::Assign => {
+            if let Some(p) = req.project_id {
+                if e.project_id == Some(p) {
+                    return Ok(false);
+                }
+                if e.task_id.is_some() {
+                    return Err(StorageError::invalid(
+                        "project_id",
+                        "the entry's task belongs to another project; clear the task before moving it",
+                    ));
+                }
+                e.project_id = Some(p);
+            } else if req.clear_project == Some(true) {
+                if e.project_id.is_none() {
+                    return Ok(false);
+                }
+                if e.task_id.is_some() {
+                    return Err(StorageError::invalid(
+                        "project_id",
+                        "the entry's task needs its project; clear the task before removing it",
+                    ));
+                }
+                e.project_id = None;
+            } else if let Some(t) = req.add_tag_id {
+                if e.tag_ids.contains(&t) {
+                    return Ok(false);
+                }
+                e.tag_ids.push(t);
+            } else if let Some(t) = req.remove_tag_id {
+                let before = e.tag_ids.len();
+                e.tag_ids.retain(|x| *x != t);
+                if e.tag_ids.len() == before {
+                    return Ok(false);
+                }
+            }
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
 }
 
 /// Appends `- 🔖 Marca a las HH:MM (+Xm)` to a running entry's notes: `HH:MM`
@@ -564,6 +667,9 @@ async fn wear_snapshot_in(
                 quick_activity_id: e.quick_activity_id,
                 client_ref: client_refs.get(&e.id).cloned(),
                 icon,
+                project_id: e.project_id,
+                tag_ids: Some(e.tag_ids.clone()),
+                revision: Some(e.revision),
             }
         })
         .collect();
@@ -581,6 +687,21 @@ async fn wear_snapshot_in(
                 .sum::<i64>()
         })
         .sum();
+    // The day thread is projected before `today` is reused for goals.
+    let hilo = wear_hilo(
+        &mut *c,
+        user_id,
+        &today,
+        HiloCatalog {
+            projects: &projects,
+            tags: &tags,
+            quick: &quick_by_id,
+        },
+        tz,
+        (day_start, day_end),
+        now,
+    )
+    .await?;
 
     // Goals: current-period progress only (no streak history).
     let mut goals: Vec<Goal> = fetch_all::<Goal>(&mut *c, user_id, false)
@@ -594,9 +715,11 @@ async fn wear_snapshot_in(
             .then_with(|| (a.scope != GoalScope::All).cmp(&(b.scope != GoalScope::All)))
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
+    // Only an all-time daily goal describes «today's total»: a daily
+    // project or tag goal measures something else.
     let daily_goal_target_ms = goals
         .iter()
-        .find(|g| g.period == GoalPeriod::Daily)
+        .find(|g| g.period == GoalPeriod::Daily && g.scope == GoalScope::All)
         .map(|g| g.target_seconds.saturating_mul(1000));
     goals.truncate(WEAR_MAX_GOALS);
     let goals_summary = if goals.is_empty() {
@@ -630,6 +753,8 @@ async fn wear_snapshot_in(
                         GoalPeriod::Monthly => Some("month".into()),
                         GoalPeriod::Custom => Some("custom".into()),
                     },
+                    scope: Some(g.scope),
+                    until_ms: Some(day_bounds(p.period_end, tz).1.timestamp_millis()),
                 }
             })
             .collect()
@@ -668,7 +793,95 @@ async fn wear_snapshot_in(
         pomodoro: crate::pomodoro::latest_session(&mut *c, user_id)
             .await?
             .map(|s| WearPomodoro::from_session(&s, now)),
+        wear_caps: WEAR_CAPS,
+        hilo: Some(hilo),
     })
+}
+
+/// Catalog lookups for the day thread's dictionary.
+struct HiloCatalog<'a> {
+    projects: &'a HashMap<Uuid, Project>,
+    tags: &'a HashMap<Uuid, Tag>,
+    quick: &'a HashMap<Uuid, &'a QuickActivity>,
+}
+
+/// «El hilo del día» (see [`tracker_core::wear`]): worked `Logged` segments
+/// of the local day up to `now`, labelled by project, else favorite, else
+/// first tag, else description; plus bookmarks whose receipt kept an exact
+/// instant. Never carries notes.
+async fn wear_hilo(
+    c: &mut SqliteConnection,
+    user_id: Uuid,
+    today: &[TimeEntry],
+    cat: HiloCatalog<'_>,
+    tz: chrono_tz::Tz,
+    (day_start, day_end): (DateTime<Utc>, DateTime<Utc>),
+    now: DateTime<Utc>,
+) -> StorageResult<WearHilo> {
+    let mut spans = Vec::new();
+    for e in today.iter().filter(|e| e.kind == EntryKind::Logged) {
+        let project = e.project_id.and_then(|id| cat.projects.get(&id));
+        let qa = e.quick_activity_id.and_then(|id| cat.quick.get(&id));
+        let tag = e.tag_ids.first().and_then(|id| cat.tags.get(id));
+        let (key, color, name) = if let Some(p) = project {
+            (format!("p:{}", p.id), p.color.clone(), p.name.clone())
+        } else if let Some(q) = qa {
+            (format!("q:{}", q.id), q.color.clone(), q.name.clone())
+        } else if let Some(t) = tag {
+            (
+                format!("t:{}", t.id),
+                t.color
+                    .clone()
+                    .unwrap_or_else(|| DEFAULT_PROJECT_COLOR.into()),
+                format!("#{}", t.name),
+            )
+        } else {
+            let d = e.description.trim();
+            (
+                format!("f:{d}"),
+                DEFAULT_PROJECT_COLOR.into(),
+                d.to_string(),
+            )
+        };
+        for (s, t) in clipped_intervals(e, day_start, day_end.min(now), now) {
+            spans.push(HiloSpan {
+                entry_id: e.id,
+                key: key.clone(),
+                color: color.clone(),
+                name: name.clone(),
+                start: s,
+                end: t,
+            });
+        }
+    }
+    let rows: Vec<(Option<String>, i64)> = sqlx::query_as(
+        "SELECT entry_id, marked_at_ms FROM wear_action_receipts
+         WHERE user_id = ? AND marked_at_ms IS NOT NULL AND marked_at_ms >= ? AND marked_at_ms < ?
+         ORDER BY marked_at_ms, rowid",
+    )
+    .bind(user_id.to_string())
+    .bind(day_start.timestamp_millis())
+    .bind(day_end.timestamp_millis())
+    .fetch_all(&mut *c)
+    .await?;
+    let marks: Vec<HiloMark> = rows
+        .into_iter()
+        .filter_map(|(entry, at)| {
+            Some(HiloMark {
+                entry_id: Uuid::parse_str(&entry?).ok()?,
+                at: DateTime::from_timestamp_millis(at)?,
+            })
+        })
+        .collect();
+    Ok(build_hilo(
+        tz.name(),
+        day_start,
+        day_end,
+        now,
+        &spans,
+        &marks,
+        WEAR_HILO_BUDGET_BYTES,
+    ))
 }
 
 /// Quick Start projects: live and non-archived, by name, capped.

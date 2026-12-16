@@ -151,3 +151,53 @@ test('combobox markup keeps a free-text field with combobox semantics', () => {
   assert.match(m, /aria-expanded="false"/)
   assert.doesNotMatch(m, /<(datalist)\b| list=/)
 })
+
+test('initialFocus: phones never focus the search field (no keyboard hijack); desktop types straight away', () => {
+  assert.equal(M.initialFocus('sheet', true), 'list', 'searchable sheet focuses the listbox, keyboard stays down')
+  assert.equal(M.initialFocus('sheet', false), 'list')
+  assert.equal(M.initialFocus('menu', true), 'search')
+  assert.equal(M.initialFocus('menu', false), 'list')
+})
+
+test('listScrollTop: nearest keeps an 8px margin, center puts the choice mid-list, never negative', () => {
+  // Visible: 0..300. Row at 100 (56 tall) is visible: no scroll.
+  assert.equal(M.listScrollTop(0, 300, 100, 56, 'nearest'), 0)
+  // Row clipped below: bottom edge + 8px pad lands at the view bottom.
+  assert.equal(M.listScrollTop(0, 300, 280, 56, 'nearest'), 280 + 56 + 8 - 300)
+  // Row clipped above (e.g. was hidden under a header): top edge - 8px.
+  assert.equal(M.listScrollTop(500, 300, 490, 56, 'nearest'), 482)
+  assert.equal(M.listScrollTop(10, 300, 2, 56, 'nearest'), 0, 'clamped at 0')
+  // Centre on open: row middle at the view middle.
+  assert.equal(M.listScrollTop(0, 300, 1000, 56, 'center'), 1000 + 28 - 150)
+  assert.equal(M.listScrollTop(0, 300, 20, 56, 'center'), 0)
+})
+
+test('filterOptions also matches the badge and hidden keywords (IANA id, offset)', () => {
+  const zones = [
+    { value: 'America/Santo_Domingo', label: 'Santo Domingo', subtitle: 'América', badge: 'GMT-4', keywords: 'America/Santo_Domingo' },
+    { value: 'Europe/Madrid', label: 'Madrid', subtitle: 'Europa', badge: 'GMT+1', keywords: 'Europe/Madrid' },
+  ]
+  assert.deepEqual(M.filterOptions(zones, 'gmt-4').map((o) => o.value), ['America/Santo_Domingo'])
+  assert.deepEqual(M.filterOptions(zones, 'santo_domingo').map((o) => o.value), ['America/Santo_Domingo'])
+  assert.deepEqual(M.filterOptions(zones, 'europe').map((o) => o.value), ['Europe/Madrid'])
+  assert.deepEqual(M.filterOptions(zones, 'america').map((o) => o.value), ['America/Santo_Domingo'])
+})
+
+test('option row: label + subtitle on the left, offset badge right-aligned on the same line, check last', () => {
+  const row = (selected) =>
+    M.renderToStaticMarkup(h(M.CwOptionRow, { id: 'tz-o3', option: { value: 'x', label: 'Santo Domingo', subtitle: 'América', badge: 'GMT-4' }, selected, active: false }))
+  const on = row(true)
+  assert.match(on, /role="option"/)
+  assert.match(on, /aria-selected="true"/)
+  const text = on.indexOf('cw-select__text')
+  const badge = on.indexOf('<span class="cw-select__badge">GMT-4</span>')
+  const check = on.indexOf('cw-select__check')
+  assert.ok(text >= 0 && badge > text && check > badge, 'text → badge → check, one row')
+  assert.ok(on.indexOf('cw-select__subtitle') < badge, 'subtitle stays inside the text column, badge is outside it')
+  assert.match(on, /cw-select__check" aria-hidden="true"><span class="material-symbols-rounded cw-icon"[^>]*>check</)
+  const off = row(false)
+  assert.match(off, /aria-selected="false"/)
+  assert.match(off, /<span class="cw-select__check" aria-hidden="true"><\/span>/, 'check slot reserved but empty')
+  const plain = M.renderToStaticMarkup(h(M.CwOptionRow, { id: 'a', option: { value: 'a', label: 'Lunes' }, selected: false, active: false }))
+  assert.doesNotMatch(plain, /cw-select__badge/)
+})

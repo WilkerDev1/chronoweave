@@ -6,9 +6,11 @@ import { useSyncExternalStore } from 'react'
 import { storage } from '../../lib/storage'
 import { getState, onSignOut } from '../../lib/store'
 import type { Assignment } from '../../components/AssignPicker'
-import { normalizeConfig, type PomodoroConfig } from './pomodoro'
+import { cycleConfig, normalizeConfig, presetIdOf, type PomodoroConfig } from './pomodoro'
 
 const CONFIG_KEY = 'deck.pomodoro.config'
+/** The user's last own durations, so cycling the presets never loses them. */
+const CUSTOM_KEY = 'deck.pomodoro.custom'
 
 const subs = new Set<() => void>()
 const emit = () => subs.forEach((s) => s())
@@ -22,7 +24,15 @@ let config: PomodoroConfig = normalizeConfig(storage.getUi<unknown>(CONFIG_KEY, 
 export function setPomodoroConfig(next: PomodoroConfig) {
   config = next
   storage.setUi(CONFIG_KEY, next)
+  if (presetIdOf(next) === 'custom') storage.setUi(CUSTOM_KEY, next)
   emit()
+}
+/** One tap on the dial's phase pill: 25/5 → 50/10 → 45/15 → your own durations. */
+export function cyclePomodoroConfig() {
+  // A custom config saved before CUSTOM_KEY existed is kept the first time it is cycled away.
+  if (presetIdOf(config) === 'custom') storage.setUi(CUSTOM_KEY, config)
+  const custom = storage.getUi<unknown>(CUSTOM_KEY, null)
+  setPomodoroConfig(cycleConfig(config, custom ? normalizeConfig(custom) : null))
 }
 export const usePomodoroConfig = () => useSyncExternalStore(subscribe, () => config)
 

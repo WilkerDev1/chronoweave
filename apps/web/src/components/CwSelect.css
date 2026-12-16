@@ -1,6 +1,10 @@
 /* CwSelect · M3 Expressive select. Trigger, anchored desktop menu (≥600px) and
    bottom-sheet list (<600px). Mineral Sage marks the selection, a focus ring marks
-   the active option, so focus and selection never look alike. */
+   the active option, so focus and selection never look alike.
+
+   Layout contract (both presentations): a flex column whose head (search, «Actual»,
+   quick picks) never scrolls, and a listbox that is the ONLY scroll container. Nothing
+   is sticky, so no row can ever slide under or bleed behind the search field. */
 
 .cw-select { min-inline-size: 0; }
 .cw-select.field { display: grid; gap: 6px; }
@@ -15,71 +19,190 @@
 .cw-select__trigger[data-placeholder="true"] .cw-select__value { color: var(--cw-on-surface-variant); }
 .cw-select__chevron { flex: none; color: var(--cw-on-surface-variant); }
 .cw-select__trigger[aria-expanded="true"] { border-color: var(--cw-primary); }
-.cw-select__trigger[aria-expanded="true"] .cw-select__chevron { transform: rotate(180deg); }
+.cw-select__trigger[aria-expanded="true"] .cw-select__chevron { transform: rotate(180deg); color: var(--cw-primary); }
 @media (prefers-reduced-motion: no-preference) {
   .cw-select__chevron { transition: transform var(--cw-spatial); }
 }
 .cw-select__leading { flex: none; display: inline-grid; place-items: center; min-inline-size: 24px; line-height: 1; }
 
-/* Settings rows keep the trigger compact beside the copy. */
-.cw-select.set-select .cw-select__trigger { inline-size: auto; max-inline-size: 100%; }
+/* Settings rows: a compact tonal pill beside the copy. */
+.cw-select.set-select .cw-select__trigger {
+  inline-size: auto; max-inline-size: 100%;
+  gap: 4px; padding-inline: 14px 8px;
+  border-color: transparent; border-radius: var(--cw-shape-full);
+  background: var(--cw-surface-container-highest); color: var(--cw-on-surface);
+  font: var(--cw-type-label-large);
+}
+.cw-select.set-select .cw-select__trigger:hover:not(:disabled) { border-color: var(--cw-outline); }
+.cw-select.set-select .cw-select__trigger[aria-expanded="true"] { border-color: var(--cw-primary); background: var(--cw-secondary-container); color: var(--cw-on-secondary-container); }
+
+/* ---------------------------------------------------------------- Panel skeleton */
+.cw-select__panel { display: flex; flex-direction: column; flex: 1 1 auto; min-block-size: 0; min-inline-size: 0; }
+.cw-select__head {
+  flex: none; display: grid; gap: 10px; min-inline-size: 0;
+  padding-block-end: 12px;
+  border-block-end: 1px solid var(--cw-outline-variant);
+}
 
 /* ---------------------------------------------------------------- Desktop menu */
 .cw-select__menu {
   position: fixed; z-index: 1000; inset: auto;
   display: flex; flex-direction: column; box-sizing: border-box;
-  margin: 0; padding: 4px 0;
-  border: 1px solid var(--cw-outline-variant); border-radius: var(--cw-shape-md);
+  margin: 0; padding: 6px;
+  border: 1px solid var(--cw-outline-variant); border-radius: var(--cw-shape-lg);
   background: var(--cw-surface-container-high); color: var(--cw-on-surface);
-  box-shadow: 0 2px 6px color-mix(in srgb, var(--cw-shadow) 18%, transparent);
+  box-shadow:
+    0 1px 3px color-mix(in srgb, var(--cw-shadow) 14%, transparent),
+    0 10px 28px color-mix(in srgb, var(--cw-shadow) 22%, transparent);
   overflow: hidden;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .cw-select__menu { animation: cw-select-in var(--cw-effect); }
-  @keyframes cw-select-in { from { opacity: 0; } }
+  .cw-select__menu { transition: opacity var(--cw-effect); }
+  @starting-style { .cw-select__menu { opacity: 0; } }
 }
-.cw-select__menu .cw-select__list { flex: 1 1 auto; min-block-size: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 4px; }
-.cw-select__menu .cw-select__search { padding: 4px 8px 8px; }
+.cw-select__menu .cw-select__head { padding: 2px 2px 8px; gap: 8px; }
+.cw-select__menu .cw-select__list { padding: 4px 0 0; }
+.cw-select__menu:not([data-searchable]) .cw-select__list { padding-block-start: 0; }
 
 /* ---------------------------------------------------------------- List and options */
-.cw-select__list { display: grid; align-content: start; gap: 2px; outline: none; }
+.cw-select__list {
+  position: relative;
+  flex: 1 1 auto; min-block-size: 0;
+  display: flex; flex-direction: column; gap: 2px;
+  overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: 8px;
+  outline: none;
+}
 .cw-select__list:focus-visible { outline: none; box-shadow: none; }
 
 .cw-select__option {
+  flex: none;
   display: flex; align-items: center; gap: 12px;
-  min-block-size: 48px; padding: 6px 12px;
-  border-radius: var(--cw-shape-sm);
+  min-block-size: 48px; padding: 8px 10px 8px 12px;
+  border-radius: var(--cw-shape-md);
   color: var(--cw-on-surface); font: var(--cw-type-body-large);
-  cursor: pointer; user-select: none;
+  cursor: pointer; user-select: none; -webkit-tap-highlight-color: transparent;
 }
-.cw-select__option[data-active="true"] { background: var(--cw-surface-container-highest); }
+@media (hover: hover) {
+  .cw-select__option:hover:not([aria-selected="true"], [aria-disabled="true"]) { background: var(--cw-surface-container-highest); }
+}
+.cw-select__option[data-active="true"]:not([aria-selected="true"]) { background: var(--cw-surface-container-highest); }
+.cw-select__option:active:not([aria-disabled="true"]) { background: var(--cw-surface-container-highest); }
 .cw-select__option[aria-selected="true"] { background: var(--cw-secondary-container); color: var(--cw-on-secondary-container); }
 .cw-select__list:focus-visible .cw-select__option[data-active="true"] { outline: 3px solid var(--cw-focus); outline-offset: -3px; }
 .cw-select__option[aria-disabled="true"] { color: var(--cw-on-surface-variant); cursor: not-allowed; opacity: 1; }
 .cw-select__option[aria-disabled="true"] .cw-select__label { text-decoration: line-through; text-decoration-thickness: 1px; }
 
-.cw-select__text { flex: 1 1 auto; min-inline-size: 0; display: grid; gap: 2px; }
-.cw-select__label { overflow-wrap: anywhere; }
+.cw-select__text { flex: 1 1 auto; min-inline-size: 0; display: grid; gap: 0; }
+.cw-select__label { overflow-wrap: anywhere; font-weight: 520; }
+.cw-select__option[aria-selected="true"] .cw-select__label { font-weight: 650; }
 .cw-select__subtitle { font: var(--cw-type-body-medium); color: var(--cw-on-surface-variant); overflow-wrap: anywhere; }
 .cw-select__option[aria-selected="true"] .cw-select__subtitle { color: var(--cw-on-secondary-container); }
-.cw-select__check { flex: none; display: inline-grid; place-items: center; inline-size: 24px; block-size: 24px; color: var(--cw-secondary); }
-.cw-select__option[aria-selected="true"] .cw-select__check { color: var(--cw-on-secondary-container); }
-.cw-select__option[aria-selected="true"] .cw-select__check .cw-icon { font-variation-settings: "FILL" 1; }
 
-.cw-select__empty { margin: 0; padding: 12px; color: var(--cw-on-surface-variant); font: var(--cw-type-body-medium); }
+/* Right-aligned monospace pill (time-zone offsets, units). */
+.cw-select__badge {
+  flex: none; display: inline-flex; align-items: center;
+  min-block-size: 26px; padding: 0 9px;
+  border: 1px solid transparent; border-radius: var(--cw-shape-full);
+  background: var(--cw-surface-container-highest); color: var(--cw-on-surface-variant);
+  font: 600 .8125rem/1 var(--cw-font-mono); font-variant-numeric: tabular-nums; letter-spacing: -.01em;
+  white-space: nowrap;
+}
+.cw-select__option[aria-selected="true"] .cw-select__badge { background: transparent; border-color: var(--cw-on-secondary-container); color: var(--cw-on-secondary-container); }
 
-/* ---------------------------------------------------------------- Search */
-.cw-select__search { position: relative; display: block; }
-.cw-select__search-icon { position: absolute; inset-inline-start: 12px; inset-block-start: 50%; transform: translateY(-50%); color: var(--cw-on-surface-variant); pointer-events: none; }
-.cw-select__search-input { padding-inline-start: 44px; }
-.cw-select__search-input::-webkit-search-cancel-button { cursor: pointer; }
+/* Mineral Sage check badge; the slot is reserved on every row so badges line up. */
+.cw-select__check { flex: none; display: inline-grid; place-items: center; inline-size: 24px; block-size: 24px; border-radius: var(--cw-shape-full); }
+.cw-select__option[aria-selected="true"] .cw-select__check { background: var(--cw-secondary); color: var(--cw-on-secondary); }
+.cw-select__option[aria-selected="true"] .cw-select__check .cw-icon { font-variation-settings: "FILL" 1, "wght" 600; }
 
-/* ---------------------------------------------------------------- Sheet (<600px) */
-.cw-select-sheet .sheet-body { gap: 8px; padding-inline: 8px; }
-.cw-select-sheet .cw-select__search { padding-inline: 8px; position: sticky; inset-block-start: 0; z-index: 1; background: var(--cw-surface-container-high); padding-block: 4px 8px; }
-.cw-select-sheet .cw-select__option { min-block-size: 56px; padding-inline: 16px; border-radius: var(--cw-shape-md); }
-@media (width >= 600px) {
-  .cw-select-sheet .sheet-body { padding-inline: 16px; }
+.cw-select__empty {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  margin: 0; padding: 24px 12px; text-align: center;
+  color: var(--cw-on-surface-variant); font: var(--cw-type-body-medium);
+}
+
+/* ---------------------------------------------------------------- Search (M3 search bar) */
+.cw-select__search { position: relative; display: block; min-inline-size: 0; }
+.cw-select__search-icon { position: absolute; inset-inline-start: 16px; inset-block-start: 50%; transform: translateY(-50%); color: var(--cw-on-surface-variant); pointer-events: none; }
+.cw-select__search .cw-select__search-input.input {
+  min-block-size: 48px; padding-inline: 48px 48px;
+  border: 1px solid transparent; border-radius: var(--cw-shape-full);
+  background: var(--cw-surface-container-highest); color: var(--cw-on-surface);
+  font: var(--cw-type-body-large);
+}
+.cw-select__search .cw-select__search-input.input::placeholder { color: var(--cw-on-surface-variant); opacity: 1; }
+.cw-select__search .cw-select__search-input.input:focus { border-color: var(--cw-primary); }
+.cw-select__search .cw-select__search-input.input:focus-visible { outline: 2px solid var(--cw-primary); outline-offset: 0; }
+.cw-select__search-input::-webkit-search-cancel-button { display: none; -webkit-appearance: none; appearance: none; }
+.cw-select__clear {
+  position: absolute; inset-inline-end: 2px; inset-block-start: 50%; transform: translateY(-50%);
+  display: inline-grid; place-items: center; inline-size: 44px; block-size: 44px; padding: 0;
+  border: 0; border-radius: var(--cw-shape-full); background: transparent; color: var(--cw-on-surface-variant); cursor: pointer;
+}
+.cw-select__clear:hover { background: var(--cw-surface-container-high); color: var(--cw-on-surface); }
+
+/* ---------------------------------------------------------------- «Actual» + quick picks */
+.cw-select__quick { display: flex; flex-wrap: wrap; gap: 8px; min-inline-size: 0; }
+.cw-select__current, .cw-select__pick {
+  display: inline-flex; align-items: center; gap: 8px;
+  min-block-size: 44px; max-inline-size: 100%; min-inline-size: 0; margin: 0;
+  border-radius: var(--cw-shape-md); font: var(--cw-type-label-large); cursor: pointer; text-align: start;
+}
+.cw-select__current {
+  flex: 1 1 auto; padding: 0 8px 0 8px;
+  border: 0; background: var(--cw-secondary-container); color: var(--cw-on-secondary-container);
+}
+.cw-select__current:hover { box-shadow: inset 0 0 0 1px var(--cw-on-secondary-container); }
+.cw-select__current-mark {
+  flex: none; display: inline-grid; place-items: center; inline-size: 24px; block-size: 24px;
+  border-radius: var(--cw-shape-full); background: var(--cw-secondary); color: var(--cw-on-secondary);
+}
+.cw-select__current-mark .cw-icon { font-variation-settings: "FILL" 1, "wght" 600; }
+.cw-select__current-text { flex: 1 1 auto; display: flex; align-items: baseline; gap: 6px; min-inline-size: 0; }
+.cw-select__current-kicker { flex: none; font: var(--cw-type-label-medium); opacity: 1; }
+.cw-select__current-label { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+.cw-select__current .cw-select__badge { background: transparent; border-color: var(--cw-on-secondary-container); color: var(--cw-on-secondary-container); }
+.cw-select__pick {
+  flex: 0 1 auto; padding: 0 14px 0 10px;
+  border: 1px solid var(--cw-outline); background: transparent; color: var(--cw-on-surface);
+}
+.cw-select__pick span { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cw-select__pick .cw-icon { color: var(--cw-primary); }
+.cw-select__pick:hover { background: var(--cw-surface-container-highest); }
+.cw-select__pick[aria-pressed="true"] { border-color: transparent; background: var(--cw-secondary-container); color: var(--cw-on-secondary-container); }
+.cw-select__pick[aria-pressed="true"] .cw-icon { color: inherit; }
+.cw-select__menu .cw-select__current, .cw-select__menu .cw-select__pick { min-block-size: 40px; }
+
+/* ---------------------------------------------------------------- Sheet (<600px)
+   The sheet body stops scrolling; the panel fills it and only the listbox scrolls. */
+.cw-select-sheet .sheet-body,
+.cw-select-sheet .sheet-body:last-child {
+  display: flex; flex-direction: column; gap: 0;
+  overflow: hidden; padding: 0;
+}
+.cw-select-sheet .cw-select__head { padding: 4px 16px 12px; }
+.cw-select-sheet .cw-select__list { gap: 2px; padding: 12px 16px calc(16px + env(safe-area-inset-bottom, 0px)); scroll-padding-block: 12px; }
+.cw-select-sheet .cw-select__panel > .cw-select__list:first-child { padding-block-start: 4px; }
+
+/* Grouped tiles: one rounded group, 2px seams, the selection morphs to a 14px pill. */
+.cw-select-sheet .cw-select__option {
+  min-block-size: 56px; padding: 10px 12px 10px 16px;
+  border-radius: var(--cw-shape-xs);
+  background: var(--cw-surface-container-low);
+}
+.cw-select-sheet .cw-select__option:first-child { border-start-start-radius: var(--cw-shape-lg-plus); border-start-end-radius: var(--cw-shape-lg-plus); }
+.cw-select-sheet .cw-select__option:last-of-type { border-end-start-radius: var(--cw-shape-lg-plus); border-end-end-radius: var(--cw-shape-lg-plus); }
+.cw-select-sheet .cw-select__option[aria-selected="true"] { border-radius: 14px; background: var(--cw-secondary-container); }
+/* Touch: the active row only shows while pressed or under keyboard focus, never as a stray tint. */
+.cw-select-sheet .cw-select__option[data-active="true"]:not([aria-selected="true"]) { background: var(--cw-surface-container-low); }
+.cw-select-sheet .cw-select__option:active:not([aria-disabled="true"], [aria-selected="true"]) { background: var(--cw-surface-container-highest); }
+.cw-select-sheet .cw-select__list:focus-visible .cw-select__option[data-active="true"]:not([aria-selected="true"]) { background: var(--cw-surface-container-highest); }
+@media (prefers-reduced-motion: no-preference) {
+  .cw-select-sheet .cw-select__option { transition: border-radius var(--cw-spatial-fast), background-color var(--cw-effect-fast); }
+}
+
+/* Long searchable lists keep one height so filtering never makes the sheet jump. */
+@media (width < 600px) {
+  .cw-sheet.cw-select-sheet--tall { block-size: min(90dvh, calc(var(--sheet-viewport, 100dvh) * .9)); }
 }
 
 /* ---------------------------------------------------------------- Forced colors */
@@ -87,6 +210,8 @@
   .cw-select__menu { border-color: CanvasText; }
   .cw-select__option[data-active="true"] { outline: 2px dashed CanvasText; outline-offset: -2px; }
   .cw-select__option[aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
-  .cw-select__check { color: CanvasText; }
+  .cw-select__check, .cw-select__current-mark { color: CanvasText; background: Canvas; }
+  .cw-select__badge { border-color: CanvasText; }
   .cw-select__option[aria-disabled="true"] { color: GrayText; }
+  .cw-select__current, .cw-select__pick { border: 1px solid CanvasText; }
 }

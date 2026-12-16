@@ -276,6 +276,73 @@ class PhoneEntryAliases(
     }
 }
 
+/**
+ * `client_action_id`s the server refused permanently (HTTP 4xx, unknown action, never-resolved phone entry, invalid
+ * payload). Echoed in `rejected_action_ids` so the watch can tell a refusal from a transport ack, keep its draft and
+ * stop retrying only that operation. Bounded by [capacity] and [ttlMs]; newest last.
+ */
+class RejectionLog(
+    private val store: KeyValueStore,
+    private val capacity: Int = 64,
+    private val ttlMs: Long = 7L * 24L * 60L * 60L * 1000L,
+    private val clock: Clock = Clock.SYSTEM,
+) {
+    private val seen: LinkedHashMap<String, Long> = load()
+
+    @Synchronized
+    fun record(clientActionId: String) {
+        seen.remove(clientActionId)
+        seen[clientActionId] = clock.nowMs()
+        while (seen.size > capacity) seen.remove(seen.keys.first())
+        persist()
+    }
+
+    @Synchronized
+    fun contains(clientActionId: String): Boolean = seen.containsKey(clientActionId)
+
+    /** The most recent rejections, oldest first. */
+    @Synchronized
+    fun recentIds(limit: Int): List<String> {
+        val cutoff = clock.nowMs() - ttlMs
+        if (seen.values.any { it < cutoff }) {
+            seen.entries.removeAll { it.value < cutoff }
+            persist()
+        }
+        return seen.keys.toList().takeLast(limit.coerceAtLeast(0))
+    }
+
+    @Synchronized
+    fun clear() {
+        seen.clear()
+        store.remove(KEY)
+    }
+
+    private fun load(): LinkedHashMap<String, Long> {
+        val out = LinkedHashMap<String, Long>()
+        val raw = store.getString(KEY) ?: return out
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val pair = arr.getJSONArray(i)
+                out[pair.getString(0)] = pair.getLong(1)
+            }
+        } catch (e: JSONException) {
+            store.remove(KEY)
+        }
+        return out
+    }
+
+    private fun persist() {
+        val arr = JSONArray()
+        seen.forEach { (id, ts) -> arr.put(JSONArray().put(id).put(ts)) }
+        store.putString(KEY, arr.toString())
+    }
+
+    companion object {
+        const val KEY = "rejected_actions_v1"
+    }
+}
+
 /** Last snapshot received from the server, served (marked stale) while offline. */
 class SnapshotCache(private val store: KeyValueStore) {
     @Synchronized

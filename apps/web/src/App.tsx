@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
 import './styles/personalization.css'
-import { api, auth, serverHost } from './lib/api'
+import { api, auth, isTauri, serverHost } from './lib/api'
 import { isWearBridgeAvailable, listConnectedWatches, pushWearPairConfig } from './lib/wearBridge'
 import { getWatchStatus, refreshWatch, useWatchStatus } from './lib/watch'
 import { useLookup } from './lib/lookup'
@@ -126,6 +126,10 @@ export function appearanceKey(userId?: string | null): string {
   return userId ?? auth.session?.user?.id ?? ''
 }
 
+// A browser may still carry the old device-only preference. Leave its data intact,
+// but don't let boot() resume the local backend outside a native shell.
+if (!isTauri() && auth.mode === 'local') auth.setMode(null)
+
 // Before the first render: this account's last accent and density (no flash of Copper on reload).
 // The mode stays the device's own choice; the server copy reconciles once settings load.
 try {
@@ -176,8 +180,18 @@ function takeNativeCallback() {
 try {
   const cb = extractOAuthCallback(location.href, { acceptCode: hasPending() })
   if (cb) {
-    history.replaceState(history.state, '', stripCallbackParams(location.href))
+    const clean = stripCallbackParams(location.href)
+    history.replaceState(history.state, '', isTauri() ? clean : clean.split('#')[0] + '#/entrar')
     queueCallback(cb)
+  } else if (!isTauri()) {
+    const fragment = new URLSearchParams(location.hash.replace(/^#\/?/, ''))
+    // boot() owns complete server token pairs. An expired link or a bare
+    // error must still land on sign-in after the sensitive URL is cleared.
+    if (fragment.has('error') || new URLSearchParams(location.search).has('code') ||
+        (fragment.has('access_token') && !fragment.get('refresh_token'))) {
+      history.replaceState(history.state, '', stripCallbackParams(location.href).split('#')[0] + '#/entrar')
+      queueCallback({ kind: 'error', message: fragment.has('error') ? SB_MSG.generic : CALLBACK_EXPIRED })
+    }
   }
   window.addEventListener('cw-oauth-callback', (e) => {
     const url = (e as CustomEvent<unknown>).detail
@@ -480,7 +494,19 @@ function useFabYield(main: RefObject<HTMLElement>, route: Route) {
   }, [main, route])
 }
 
+const DocsPage = lazy(() => import('./features/docs/DocsPage'))
+
+function readDocsRoute() {
+  return /^#\/(docs|documentacion)(?:\/|$)/.test(location.hash) ? location.hash : ''
+}
+
 export function App() {
+  const [docs, setDocs] = useState(readDocsRoute)
+  useEffect(() => {
+    const navigate = () => setDocs(readDocsRoute())
+    window.addEventListener('hashchange', navigate)
+    return () => window.removeEventListener('hashchange', navigate)
+  }, [])
   const app = useApp()
   const [callback, dismissCallback] = useSupabaseCallback(app.phase)
   // Signed out: back to the default look (each account brings its own on sign-in).
@@ -490,11 +516,15 @@ export function App() {
   if (app.phase === 'boot')
     return (
       <div className="boot" role="status">
-        <span className="brand-mark" aria-hidden="true">
-          <Icon name="avg_pace" size={28} filled />
-        </span>
+        <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" width={56} height={56} draggable={false} aria-hidden="true" />
         Cargando ChronoWeave…
       </div>
+    )
+  if (docs)
+    return (
+      <Suspense fallback={<main className="boot" role="status">Cargando documentación…</main>}>
+        <DocsPage hash={docs} signedIn={app.phase === 'ready'} />
+      </Suspense>
     )
   if (app.phase === 'auth')
     return (
@@ -1140,8 +1170,8 @@ function SideNav({
   return (
     <nav id="cw-side" className="side-nav" aria-label="Principal" data-expanded={expanded ? 'true' : 'false'}>
       <div className="side-head">
-        <span className="side-brand" aria-hidden="true">
-          <Icon name="avg_pace" size={24} filled />
+        <span className="side-brand dtb-emblem" aria-hidden="true">
+          <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" width={36} height={36} draggable={false} />
         </span>
         <span className="side-brand-text">
           <span className="topbar-brand">ChronoWeave</span>

@@ -22,7 +22,6 @@ use tauri::plugin::TauriPlugin;
 #[allow(unused_imports)]
 use tauri::{AppHandle, Manager, Runtime, State};
 use tracker_core::api::WearSnapshot;
-use tracker_core::models::{Goal, GoalPeriod, GoalProgress, TimerState};
 
 use crate::commands::AppState;
 use crate::error::{CommandError, CommandResult};
@@ -38,123 +37,34 @@ pub const BRIDGE_SNAPSHOT_VERSION: u32 = 1;
 
 // ------------------------------------------------------------- snapshot ----
 
-/// Converts the server-shaped [`WearSnapshot`] (plus goals) into the bridge's
-/// wire format (`WearSyncProtocol.kt` → `WearSnapshot.fromJson`).
-pub fn bridge_snapshot(snap: &WearSnapshot, goals: &[(Goal, GoalProgress)]) -> Value {
-    let active_timers: Vec<Value> = snap
-        .active_timers
-        .iter()
-        .map(|t| {
-            let running_ms = t
-                .running_since_ms
-                .filter(|_| t.state == TimerState::Running)
-                .map_or(0, |since| (snap.server_time_ms - since).max(0));
-            // Canonical Wear contract fields (see `tracker_core::api::WearTimer`).
-            let mut v = json!({
-                "entry_id": t.entry_id,
-                "id": t.entry_id,
-                "name": t.name,
-                "title": t.name,
-                "state": t.state.as_str(),
-                "elapsed_ms": t.accumulated_ms + running_ms,
-                "accumulated_ms": t.accumulated_ms,
-                "color": t.color,
-            });
-            if let Some(since) = t.running_since_ms {
-                v["running_since_ms"] = json!(since);
+/// The bridge's wire format (`WearSyncProtocol.kt` → `WearSnapshot.fromJson`)
+/// is the canonical server snapshot itself, so the phone's local snapshot
+/// carries exactly the fields of `GET /api/v1/wear/snapshot` (timers with
+/// `project_id` / `tag_ids` / `revision`, goals with `scope` / `until_ms`,
+/// the all-scope `daily_goal_target_ms`, `wear_caps` and `hilo`). The bridge
+/// trims it under 4 KiB and gates `wear_caps` on having a server to forward
+/// edits to. Only one legacy alias is added: `progress_ms` in goals, read by
+/// older bridge builds.
+pub fn bridge_snapshot(snap: &WearSnapshot) -> Value {
+    let mut out = serde_json::to_value(snap).unwrap_or_else(|_| json!({}));
+    if let Some(goals) = out.get_mut("goals_summary").and_then(Value::as_array_mut) {
+        for g in goals {
+            if let Some(actual) = g.get("actual_ms").cloned() {
+                g["progress_ms"] = actual;
             }
-            if let Some(qa) = t.quick_activity_id {
-                v["quick_activity_id"] = json!(qa);
-            }
-            if let Some(r) = &t.client_ref {
-                v["client_ref"] = json!(r);
-            }
-            // Optional badge (quick activity, else project); older watches ignore it.
-            if let Some(icon) = &t.icon {
-                v["icon"] = json!(icon);
-            }
-            v
-        })
-        .collect();
-    let quick_activities: Vec<Value> = snap
-        .quick_activities
-        .iter()
-        .map(|q| {
-            let mut v = json!({ "id": q.id, "name": q.name, "color": q.color });
-            if let Some(icon) = &q.icon {
-                v["icon"] = json!(icon);
-            }
-            v
-        })
-        .collect();
-    let goals_summary: Vec<Value> = goals
-        .iter()
-        .map(|(g, p)| {
-            json!({
-                "id": g.id,
-                "name": g.name,
-                "period": g.period,
-                "actual_ms": p.actual_seconds.max(0) * 1000,
-                // Older bridge builds read `progress_ms`.
-                "progress_ms": p.actual_seconds.max(0) * 1000,
-                "target_ms": p.target_seconds.max(0) * 1000,
-                "pacing": p.pacing_status,
-            })
-        })
-        .collect();
-    let mut out = json!({
-        "v": BRIDGE_SNAPSHOT_VERSION,
-        "server_time_ms": snap.server_time_ms,
-        "today_total_ms": snap.today_total_ms,
-        "active_timers": active_timers,
-        "quick_activities": quick_activities,
-        "goals_summary": goals_summary,
-        "acked_action_ids": snap.acked_action_ids,
-    });
-    if let Some((g, _)) = goals.iter().find(|(g, _)| g.period == GoalPeriod::Daily) {
-        out["daily_goal_target_ms"] = json!(g.target_seconds * 1000);
+        }
     }
-    // Optional, backward-compatible fields (`FlagshipFieldsTest.kt`).
-    if let Some(hex) = &snap.accent_dark_hex {
-        out["accent_dark_hex"] = json!(hex);
-    }
-    if let Some(p) = &snap.pomodoro
-        && let Ok(v) = serde_json::to_value(p)
-    {
-        out["pomodoro"] = v;
-    }
-    // Quick Start catalogs (only when non-empty; the bridge trims them first
-    // if a snapshot would exceed 4 KiB).
-    if !snap.projects.is_empty()
-        && let Ok(v) = serde_json::to_value(&snap.projects)
-    {
-        out["projects"] = v;
-    }
-    if !snap.tags.is_empty()
-        && let Ok(v) = serde_json::to_value(&snap.tags)
-    {
-        out["tags"] = v;
-    }
+    out["v"] = json!(BRIDGE_SNAPSHOT_VERSION);
     out
 }
 
 /// Builds the bridge snapshot from the local (offline) store.
 pub async fn local_bridge_snapshot(engine: &LocalEngine) -> CommandResult<Value> {
-    let uid = engine.user_id();
-    let now = Utc::now();
-    let snap = engine.store().wear_snapshot(uid, now).await?;
-    let goals = engine.store().list_goals(uid).await?;
-    let progress = engine.store().goals_progress(uid, now).await?;
-    let joined: Vec<(Goal, GoalProgress)> = progress
-        .into_iter()
-        .filter_map(|p| {
-            goals
-                .iter()
-                .find(|g| g.id == p.goal_id && !g.archived)
-                .map(|g| (g.clone(), p))
-        })
-        .collect();
-    Ok(bridge_snapshot(&snap, &joined))
+    let snap = engine
+        .store()
+        .wear_snapshot(engine.user_id(), Utc::now())
+        .await?;
+    Ok(bridge_snapshot(&snap))
 }
 
 // ----------------------------------------------------------- plugin glue ----
@@ -439,56 +349,89 @@ pub async fn wear_save_sync_creds(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tracker_core::api::{WearProject, WearQuickActivity, WearTag, WearTimer};
-    use tracker_core::models::{GoalScope, PacingStatus};
+    use tracker_core::api::{
+        WEAR_CAPS, WearGoalSummary, WearHilo, WearProject, WearQuickActivity, WearTag, WearTimer,
+    };
+    use tracker_core::models::{GoalScope, PacingStatus, TimerState};
     use uuid::Uuid;
+
+    fn timer(id: Uuid, name: &str, state: TimerState) -> WearTimer {
+        WearTimer {
+            entry_id: id,
+            id,
+            name: name.into(),
+            title: name.into(),
+            color: "#943B20".into(),
+            state,
+            elapsed_ms: 120_000,
+            accumulated_ms: 60_000,
+            running_since_ms: (state == TimerState::Running).then_some(940_000),
+            quick_activity_id: None,
+            client_ref: None,
+            icon: None,
+            project_id: None,
+            tag_ids: None,
+            revision: None,
+        }
+    }
+
+    fn empty() -> WearSnapshot {
+        WearSnapshot {
+            v: 1,
+            server_time_ms: 1,
+            today_total_ms: 0,
+            daily_goal_target_ms: None,
+            active_timers: Vec::new(),
+            quick_activities: Vec::new(),
+            goals_summary: Vec::new(),
+            acked_action_ids: Vec::new(),
+            accent_dark_hex: None,
+            pomodoro: None,
+            projects: Vec::new(),
+            tags: Vec::new(),
+            wear_caps: 0,
+            hilo: None,
+        }
+    }
 
     #[test]
     fn bridge_snapshot_matches_wear_protocol() {
         let running = Uuid::new_v4();
         let paused = Uuid::new_v4();
+        let project = Uuid::new_v4();
+        let tag = Uuid::new_v4();
+        let mut a = timer(running, "Reading", TimerState::Running);
+        a.client_ref = Some("watch-1".into());
+        a.icon = Some("📚".into());
+        a.project_id = Some(project);
+        a.tag_ids = Some(vec![tag]);
+        a.revision = Some(4);
+        let mut b = timer(paused, "Coding", TimerState::Paused);
+        b.tag_ids = Some(Vec::new());
+        b.revision = Some(1);
+        let goal = Uuid::new_v4();
         let snap = WearSnapshot {
             v: 1,
             server_time_ms: 1_000_000,
             today_total_ms: 5_400_000,
             daily_goal_target_ms: Some(4 * 3_600_000),
-            active_timers: vec![
-                WearTimer {
-                    entry_id: running,
-                    id: running,
-                    name: "Reading".into(),
-                    title: "Reading".into(),
-                    color: "#943B20".into(),
-                    state: TimerState::Running,
-                    elapsed_ms: 120_000,
-                    accumulated_ms: 60_000,
-                    running_since_ms: Some(940_000),
-                    quick_activity_id: None,
-                    client_ref: Some("watch-1".into()),
-                    icon: Some("📚".into()),
-                },
-                WearTimer {
-                    entry_id: paused,
-                    id: paused,
-                    name: "Coding".into(),
-                    title: "Coding".into(),
-                    color: "#165879".into(),
-                    state: TimerState::Paused,
-                    elapsed_ms: 120_000,
-                    accumulated_ms: 120_000,
-                    running_since_ms: None,
-                    quick_activity_id: None,
-                    client_ref: None,
-                    icon: None,
-                },
-            ],
+            active_timers: vec![a, b],
             quick_activities: vec![WearQuickActivity {
                 id: Uuid::new_v4(),
                 name: "Study".into(),
                 color: "#315F4B".into(),
                 icon: Some("📚".into()),
             }],
-            goals_summary: Vec::new(),
+            goals_summary: vec![WearGoalSummary {
+                id: goal,
+                name: "Deep work".into(),
+                actual_ms: 3_600_000,
+                target_ms: 4 * 3_600_000,
+                pacing: PacingStatus::OnTrack,
+                period: Some("day".into()),
+                scope: Some(GoalScope::Tag(tag)),
+                until_ms: Some(86_400_000),
+            }],
             acked_action_ids: vec!["watch-1".into()],
             accent_dark_hex: Some("#A7D0B3".into()),
             pomodoro: Some(tracker_core::api::WearPomodoro {
@@ -516,91 +459,80 @@ mod tests {
                 color: "#943B20".into(),
                 icon: None,
             }],
+            wear_caps: WEAR_CAPS,
+            hilo: Some(WearHilo {
+                d: 0,
+                z: "America/Santo_Domingo".into(),
+                n: 1440,
+                p: vec![("FFAF91".into(), "Diseño".into())],
+                b: vec![(540, 80, 0)],
+                m: vec![(585, 0)],
+                cut: 0,
+            }),
         };
-        let now = Utc::now();
-        let goal = Goal {
-            id: Uuid::new_v4(),
-            user_id: Uuid::new_v4(),
-            name: "Deep work".into(),
-            target_seconds: 4 * 3600,
-            period: GoalPeriod::Daily,
-            scope: GoalScope::All,
-            start_date: None,
-            end_date: None,
-            archived: false,
-            revision: 1,
-            updated_at: now,
-            deleted_at: None,
-        };
-        let progress = GoalProgress {
-            goal_id: goal.id,
-            period_start: now.date_naive(),
-            period_end: now.date_naive(),
-            actual_seconds: 3600,
-            target_seconds: 4 * 3600,
-            progress_ratio: 0.25,
-            remaining_seconds: 3 * 3600,
-            expected_seconds: 3600,
-            pacing_status: PacingStatus::OnTrack,
-            current_streak: 0,
-            best_streak: 0,
-        };
-        let v = bridge_snapshot(&snap, &[(goal, progress)]);
+        let v = bridge_snapshot(&snap);
         assert_eq!(v["v"], 1);
         assert_eq!(v["server_time_ms"], 1_000_000);
         assert_eq!(v["active_timers"][0]["entry_id"], json!(running));
-        assert_eq!(v["active_timers"][0]["state"], "running");
-        assert_eq!(v["active_timers"][0]["elapsed_ms"], 120_000);
-        assert_eq!(v["active_timers"][1]["state"], "paused");
-        assert_eq!(v["active_timers"][1]["elapsed_ms"], 120_000);
-        assert_eq!(v["quick_activities"][0]["icon"], "📚");
-        assert_eq!(v["goals_summary"][0]["period"], "daily");
-        assert_eq!(v["goals_summary"][0]["progress_ms"], 3_600_000);
-        assert_eq!(v["goals_summary"][0]["actual_ms"], 3_600_000);
-        assert_eq!(v["goals_summary"][0]["pacing"], "on_track");
         assert_eq!(v["active_timers"][0]["id"], json!(running));
         assert_eq!(v["active_timers"][0]["title"], "Reading");
+        assert_eq!(v["active_timers"][0]["state"], "running");
+        assert_eq!(v["active_timers"][0]["elapsed_ms"], 120_000);
         assert_eq!(v["active_timers"][0]["client_ref"], "watch-1");
+        assert_eq!(v["active_timers"][0]["icon"], "📚");
+        assert_eq!(v["active_timers"][0]["project_id"], json!(project));
+        assert_eq!(v["active_timers"][0]["tag_ids"], json!([tag]));
+        assert_eq!(v["active_timers"][0]["revision"], 4);
+        assert_eq!(v["active_timers"][1]["state"], "paused");
+        assert!(v["active_timers"][1].get("icon").is_none());
+        // Free timer: revision + empty list, project omitted.
+        assert!(v["active_timers"][1].get("project_id").is_none());
+        assert_eq!(v["active_timers"][1]["tag_ids"], json!([]));
+        assert_eq!(v["quick_activities"][0]["icon"], "📚");
+        assert_eq!(v["goals_summary"][0]["period"], "day");
+        assert_eq!(v["goals_summary"][0]["actual_ms"], 3_600_000);
+        assert_eq!(v["goals_summary"][0]["progress_ms"], 3_600_000);
+        assert_eq!(v["goals_summary"][0]["pacing"], "on_track");
+        assert_eq!(
+            v["goals_summary"][0]["scope"],
+            json!({"type": "tag", "id": tag})
+        );
+        assert_eq!(v["goals_summary"][0]["until_ms"], 86_400_000);
         assert_eq!(v["acked_action_ids"], json!(["watch-1"]));
         assert_eq!(v["daily_goal_target_ms"], 4 * 3_600_000);
-        assert_eq!(v["active_timers"][0]["icon"], "📚");
-        assert!(v["active_timers"][1].get("icon").is_none());
         assert_eq!(v["accent_dark_hex"], "#A7D0B3");
         assert_eq!(v["pomodoro"]["phase"], "focus");
-        assert_eq!(v["pomodoro"]["cycle_index"], 2);
-        assert_eq!(v["pomodoro"]["focus_seconds"], 1500);
         assert_eq!(v["pomodoro"]["entry_id"], json!(running));
         assert_eq!(v["pomodoro"]["due_at_ms"], 1_440_000);
-        assert_eq!(v["pomodoro"]["remaining_seconds"], 1440);
         assert!(v["pomodoro"].get("paused").is_none());
-        assert_eq!(v["projects"][0]["name"], "Tesis");
         assert_eq!(v["projects"][0]["icon"], "🎓");
-        assert_eq!(v["tags"][0]["color"], "#943B20");
         assert!(v["tags"][0].get("icon").is_none());
+        assert_eq!(v["wear_caps"], 3);
+        assert_eq!(v["hilo"]["b"], json!([[540, 80, 0]]));
+        assert_eq!(v["hilo"]["m"], json!([[585, 0]]));
+        assert_eq!(v["hilo"]["p"][0], json!(["FFAF91", "Diseño"]));
         assert!(v.to_string().len() < 4096);
+        // Identical to the server's JSON apart from the legacy alias.
+        let mut server = serde_json::to_value(&snap).unwrap();
+        server["goals_summary"][0]["progress_ms"] = json!(3_600_000);
+        assert_eq!(v, server);
     }
 
     #[test]
     fn bridge_snapshot_omits_optional_fields_for_older_watches() {
-        let snap = WearSnapshot {
-            v: 1,
-            server_time_ms: 1,
-            today_total_ms: 0,
-            daily_goal_target_ms: None,
-            active_timers: Vec::new(),
-            quick_activities: Vec::new(),
-            goals_summary: Vec::new(),
-            acked_action_ids: Vec::new(),
-            accent_dark_hex: None,
-            pomodoro: None,
-            projects: Vec::new(),
-            tags: Vec::new(),
-        };
-        let v = bridge_snapshot(&snap, &[]);
-        assert!(v.get("accent_dark_hex").is_none());
-        assert!(v.get("pomodoro").is_none());
-        assert!(v.get("projects").is_none());
-        assert!(v.get("tags").is_none());
+        let v = bridge_snapshot(&empty());
+        for key in [
+            "accent_dark_hex",
+            "pomodoro",
+            "projects",
+            "tags",
+            "wear_caps",
+            "hilo",
+        ] {
+            assert!(v.get(key).is_none(), "{key}");
+        }
+        assert_eq!(v["v"], 1);
+        assert_eq!(v["active_timers"], json!([]));
     }
 
     #[tokio::test]
@@ -612,5 +544,12 @@ mod tests {
         assert!(v["active_timers"].as_array().unwrap().is_empty());
         assert!(v["server_time_ms"].as_i64().unwrap() > 0);
         assert_eq!(v["accent_dark_hex"], "#FFAF91");
+        // Same canonical extensions as the server.
+        assert_eq!(v["wear_caps"], WEAR_CAPS);
+        assert_eq!(
+            v["hilo"]["n"].as_u64().map(|n| (1380..=1500).contains(&n)),
+            Some(true)
+        );
+        assert_eq!(v["hilo"]["cut"], 0);
     }
 }

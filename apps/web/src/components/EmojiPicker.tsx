@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent
 import { haptic } from '../lib/haptics'
 import { ActivityMark, isSingleEmoji } from './ActivityMark'
 import { Icon } from './Icon'
+import './MenusPolish.css'
 
 export interface EmojiChoice {
   emoji: string
@@ -120,6 +121,8 @@ export function EmojiPicker({ value, onChange, color, label = 'Distintivo', size
   const [typed, setTyped] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [flip, setFlip] = useState(false)
+  /** Horizontal nudge (px) that keeps the panel 8px inside the viewport. */
+  const [shift, setShift] = useState(0)
   const root = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const panel = useRef<HTMLDivElement>(null)
@@ -162,6 +165,12 @@ export function EmojiPicker({ value, onChange, color, label = 'Distintivo', size
     if (t && p) {
       const below = window.innerHeight - t.bottom
       setFlip(below < p.offsetHeight + 16 && t.top > below)
+      // Measured at its natural spot (left edge on the trigger), then pulled inside the viewport.
+      const vw = document.documentElement.clientWidth || window.innerWidth
+      const w = p.offsetWidth
+      const left = t.left
+      const over = left + w - (vw - 8)
+      setShift(over > 0 ? -Math.min(over, Math.max(0, left - 8)) : 0)
     }
     panel.current?.querySelectorAll<HTMLElement>('.emoji-cell')[activeIndex]?.focus({ preventScroll: true })
     panel.current?.scrollIntoView({ block: 'nearest' })
@@ -231,6 +240,7 @@ export function EmojiPicker({ value, onChange, color, label = 'Distintivo', size
           id={panelId}
           className="emoji-panel"
           data-flip={flip ? 'true' : undefined}
+          style={shift ? { insetInlineStart: `${shift}px` } : undefined}
           role="dialog"
           aria-label={`Elegir ${label.toLowerCase()}`}
           onKeyDown={onPanelKey}
@@ -292,7 +302,7 @@ export function EmojiPicker({ value, onChange, color, label = 'Distintivo', size
               />
             </label>
             <button type="button" className="text-btn emoji-remove" disabled={!current} onClick={() => pick(null)}>
-              <Icon name="block" size={18} /> Quitar
+              <Icon name="ink_eraser" size={18} /> Quitar
             </button>
           </div>
           {error && (

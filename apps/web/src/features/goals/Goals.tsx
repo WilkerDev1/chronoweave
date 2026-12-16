@@ -13,6 +13,7 @@ import { GoalTargetField } from '../../components/dials/GoalTargetField'
 import { useCompact } from '../deck/useMedia'
 import { GoalFocusChip } from './GoalFocusChip'
 import './goalFocus.css'
+import './GoalsCraft.css'
 
 const PERIOD_LABEL: Record<GoalPeriod, string> = { daily: 'Diario', weekly: 'Semanal', monthly: 'Mensual', custom: 'Personalizado' }
 
@@ -35,29 +36,34 @@ export function PacingPill({ status }: { status: PacingStatus }) {
 
 /** Informative radial meter (not the editing dial). Drawn in a 208 viewBox; CSS sets its rendered size. */
 export function Ring({ ratio, size, status, children }: { ratio: number; size: 'xxl' | 'lg'; status: PacingStatus; children?: React.ReactNode }) {
+  return (
+    <div className={`ring ring--${size}`} data-tone={PACING[status].tone}>
+      <RingMeter ratio={ratio} stroke={size === 'xxl' ? 18 : 20} />
+      <div className="ring-center">{children}</div>
+    </div>
+  )
+}
+
+function RingMeter({ ratio, stroke }: { ratio: number; stroke: number }) {
   const px = 208
-  const stroke = size === 'xxl' ? 18 : 20
   const r = (px - stroke) / 2
   const c = 2 * Math.PI * r
   const fill = Math.min(1, Math.max(0, ratio))
   return (
-    <div className={`ring ring--${size}`} data-tone={PACING[status].tone}>
-      <svg viewBox={`0 0 ${px} ${px}`} aria-hidden="true">
-        <circle className="ring-track" cx={px / 2} cy={px / 2} r={r} strokeWidth={stroke} fill="none" />
-        <circle
-          className="ring-fill"
-          cx={px / 2}
-          cy={px / 2}
-          r={r}
-          strokeWidth={stroke}
-          fill="none"
-          strokeLinecap="round"
-          strokeDasharray={`${c * fill} ${c}`}
-          transform={`rotate(-90 ${px / 2} ${px / 2})`}
-        />
-      </svg>
-      <div className="ring-center">{children}</div>
-    </div>
+    <svg viewBox={`0 0 ${px} ${px}`} aria-hidden="true">
+      <circle className="ring-track" cx={px / 2} cy={px / 2} r={r} strokeWidth={stroke} fill="none" />
+      <circle
+        className="ring-fill"
+        cx={px / 2}
+        cy={px / 2}
+        r={r}
+        strokeWidth={stroke}
+        fill="none"
+        strokeLinecap="round"
+        strokeDasharray={`${c * fill} ${c}`}
+        transform={`rotate(-90 ${px / 2} ${px / 2})`}
+      />
+    </svg>
   )
 }
 
@@ -156,8 +162,8 @@ export function Goals() {
             {compact && addButton}
           </div>
           <ul className="goal-rows">
-            {active.map((g) => (
-              <GoalRow key={g.id} g={g} p={app.progress[g.id]} lk={lk} df={df} onOpen={() => setDetailId(g.id)} />
+            {active.map((g, i) => (
+              <GoalRow key={g.id} lead={i === 0} g={g} p={app.progress[g.id]} lk={lk} df={df} onOpen={() => setDetailId(g.id)} />
             ))}
           </ul>
         </section>
@@ -214,47 +220,61 @@ export function Goals() {
   )
 }
 
-/** Compact list row: realizado / objetivo, remaining or explicit excess, status with icon and an 8px track capped at 100 %. */
-function GoalRow({ g, p, lk, df, onOpen }: { g: Goal; p?: GoalProgress; lk: Lookup; df: DurationFormat; onOpen: () => void }) {
+/**
+ * A goal as a card: realizado / objetivo, remaining or explicit excess, status with icon and
+ * progress capped at 100 %. The first one leads the page on sage, with a ring instead of the
+ * 8px track. The focus chip is a sibling of the button, inside the same card.
+ */
+function GoalRow({ g, p, lk, df, lead, onOpen }: { g: Goal; p?: GoalProgress; lk: Lookup; df: DurationFormat; lead: boolean; onOpen: () => void }) {
   const over = p ? p.actual_seconds - p.target_seconds : 0
   const pct = p ? Math.round(p.progress_ratio * 100) : 0
+  const meter = p && {
+    'data-tone': PACING[p.pacing_status].tone,
+    role: 'progressbar',
+    'aria-label': `Progreso de ${g.name}`,
+    'aria-valuemin': 0,
+    'aria-valuemax': 100,
+    'aria-valuenow': Math.min(100, pct),
+    'aria-valuetext': `${pct} %`,
+  }
   return (
-    <li>
+    <li className="goal-item" data-lead={lead ? 'true' : undefined}>
       <button type="button" className="goal-row" onClick={onOpen} aria-label={`${g.name}. Abrir detalle`}>
-        <span className="goal-row-top">
-          <span className="goal-row-name">{g.name}</span>
-          {p && <PacingPill status={p.pacing_status} />}
-        </span>
-        <span className="goal-row-scope">
-          {PERIOD_LABEL[g.period]} · {scopeLabel(g.scope, lk)}
-        </span>
-        {p ? (
-          <>
-            <span
-              className="track goal-row-track"
-              data-tone={PACING[p.pacing_status].tone}
-              role="progressbar"
-              aria-label={`Progreso de ${g.name}`}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={Math.min(100, pct)}
-              aria-valuetext={`${pct} %`}
-            >
-              <span style={{ width: `${Math.min(100, p.progress_ratio * 100)}%` }} />
-            </span>
-            <span className="goal-row-numbers">
-              <span>
-                <span className="cw-metric goal-row-actual">{fmtDuration(p.actual_seconds * 1000, df)}</span>
-                <span className="muted"> / {fmtDuration(p.target_seconds * 1000, df)}</span>
-              </span>
-              <span className="goal-row-left cw-metric" data-over={over > 0 ? 'true' : undefined}>
-                {over > 0 ? `+${fmtDuration(over * 1000, df)} sobre la meta (${pct} %)` : `Faltan ${fmtDuration(p.remaining_seconds * 1000, df)}`}
-              </span>
-            </span>
-          </>
-        ) : (
-          <span className="muted">Calculando progreso…</span>
+        {lead && p && (
+          <span className="ring goal-lead-ring" {...meter}>
+            <RingMeter ratio={p.progress_ratio} stroke={20} />
+            <span className="goal-lead-pct cw-timer">{pct}%</span>
+          </span>
         )}
+        <span className="goal-row-body">
+          <span className="goal-row-top">
+            <span className="goal-row-name">{g.name}</span>
+            {p && <PacingPill status={p.pacing_status} />}
+          </span>
+          <span className="goal-row-scope">
+            {PERIOD_LABEL[g.period]} · {scopeLabel(g.scope, lk)}
+          </span>
+          {p ? (
+            <>
+              {!lead && (
+                <span className="track goal-row-track" {...meter}>
+                  <span style={{ width: `${Math.min(100, p.progress_ratio * 100)}%` }} />
+                </span>
+              )}
+              <span className="goal-row-numbers">
+                <span className="goal-row-figure">
+                  <span className="cw-timer goal-row-actual">{fmtDuration(p.actual_seconds * 1000, df)}</span>
+                  <span className="muted"> / {fmtDuration(p.target_seconds * 1000, df)}</span>
+                </span>
+                <span className="goal-row-left cw-metric" data-over={over > 0 ? 'true' : undefined}>
+                  {over > 0 ? `+${fmtDuration(over * 1000, df)} sobre la meta (${pct} %)` : `Faltan ${fmtDuration(p.remaining_seconds * 1000, df)}`}
+                </span>
+              </span>
+            </>
+          ) : (
+            <span className="muted">Calculando progreso…</span>
+          )}
+        </span>
         <Icon name="chevron_right" size={20} className="goal-row-chevron" />
       </button>
       <GoalFocusChip goal={g} progress={p} />

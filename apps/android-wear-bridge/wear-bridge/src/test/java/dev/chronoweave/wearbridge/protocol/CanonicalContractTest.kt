@@ -125,6 +125,181 @@ class CanonicalContractTest {
         }
     }
 
+    // ------------------------------------------------------------------------------------------
+    // W1 flagship extensions (docs/WEAR_OS_FLAGSHIP_SPEC.md §4). Same fixtures as tracker-server
+    // (`crates/tracker-core/src/{api,wear}.rs` tests) and apps/wear-os.
+    // ------------------------------------------------------------------------------------------
+
+    @Test
+    fun flagship_snapshot_reads_and_rewrites_every_new_field() {
+        val s = WearSnapshot.decode(FLAGSHIP_SNAPSHOT)
+        assertEquals(3, s.wearCaps)
+        val (diseno, libre) = s.activeTimers
+        assertEquals("11111111-1111-4111-8111-111111111111", diseno.projectId)
+        assertEquals(listOf("22222222-2222-4222-8222-222222222222"), diseno.tagIds)
+        assertEquals(7L, diseno.revision)
+        // Free timer: revision + empty list present, project omitted.
+        assertNull(libre.projectId)
+        assertEquals(emptyList<String>(), libre.tagIds)
+        assertEquals(2L, libre.revision)
+        val (g1, g2) = s.goalsSummary
+        assertEquals(GoalScopeRef("project", "11111111-1111-4111-8111-111111111111"), g1.scope)
+        assertEquals(1_797_480_000_000, g1.untilMs)
+        assertEquals(GoalScopeRef("all"), g2.scope)
+        val h = s.hilo!!
+        assertEquals(1_797_393_600_000, h.d)
+        assertEquals("America/Santo_Domingo", h.z)
+        assertEquals(1440, h.n)
+        assertEquals(listOf(HiloColor("FFAF91", "Diseño"), HiloColor("A5D3B7", "Lectura")), h.p)
+        assertEquals(listOf(HiloBlock(540, 80, 0), HiloBlock(600, 30, 1)), h.b)
+        assertEquals(listOf(HiloMark(585, 0)), h.m)
+        assertFalse(h.cut)
+        assertEquals(listOf("a3"), s.rejectedActionIds)
+
+        // Nothing is stripped on the way back out.
+        val bytes = s.encodeBounded()
+        assertTrue(bytes.size < WearSyncProtocol.MAX_SNAPSHOT_BYTES)
+        assertEquals(s, WearSnapshot.decode(bytes))
+        val json = JSONObject(String(bytes, Charsets.UTF_8))
+        assertEquals(3, json.getInt("wear_caps"))
+        assertEquals("a3", json.getJSONArray("rejected_action_ids").getString(0))
+        val t0 = json.getJSONArray("active_timers").getJSONObject(0)
+        for (key in listOf("project_id", "tag_ids", "revision")) assertTrue(key, t0.has(key))
+        val t1 = json.getJSONArray("active_timers").getJSONObject(1)
+        assertFalse(t1.has("project_id"))
+        assertEquals(0, t1.getJSONArray("tag_ids").length())
+        val goal = json.getJSONArray("goals_summary").getJSONObject(0)
+        assertEquals("project", goal.getJSONObject("scope").getString("type"))
+        assertEquals(1_797_480_000_000, goal.getLong("until_ms"))
+        assertFalse(json.getJSONArray("goals_summary").getJSONObject(1).getJSONObject("scope").has("id"))
+        val hilo = json.getJSONObject("hilo")
+        assertEquals("[[540,80,0],[600,30,1]]", hilo.getJSONArray("b").toString())
+        assertEquals("[[585,0]]", hilo.getJSONArray("m").toString())
+        assertEquals("[[\"FFAF91\",\"Diseño\"],[\"A5D3B7\",\"Lectura\"]]", hilo.getJSONArray("p").toString())
+        assertEquals(0, hilo.getInt("cut"))
+    }
+
+    @Test
+    fun spec_hilo_example_matches_byte_budget_of_spec() {
+        // «El ejemplo minificado mide 163 B» (key order as the server writes it).
+        assertEquals(163, SPEC_HILO.toByteArray(Charsets.UTF_8).size)
+        val h = DayThread.fromJson(JSONObject(SPEC_HILO).getJSONObject("hilo"))!!
+        assertEquals(listOf(HiloMark(585, 0)), h.m)
+        // org.json escapes '/', so the bridge always measures its own bytes.
+        assertTrue(h.wireBytes() in 150..WearSyncProtocol.HILO_BUDGET_BYTES)
+    }
+
+    @Test
+    fun legacy_snapshot_stays_legacy_after_a_round_trip() {
+        val s = WearSnapshot.decode(CANONICAL_SNAPSHOT)
+        assertNull(s.wearCaps)
+        assertNull(s.hilo)
+        assertTrue(s.rejectedActionIds.isEmpty())
+        val t = s.activeTimers.single()
+        assertNull(t.tagIds)
+        assertNull(t.revision)
+        assertNull(s.goalsSummary.single().scope)
+        val json = JSONObject(String(s.encodeBounded(), Charsets.UTF_8))
+        for (key in listOf("wear_caps", "hilo", "rejected_action_ids")) assertFalse(key, json.has(key))
+        val timer = json.getJSONArray("active_timers").getJSONObject(0)
+        for (key in listOf("project_id", "tag_ids", "revision")) assertFalse(key, timer.has(key))
+    }
+
+    @Test
+    fun malformed_hilo_or_scope_degrade_to_absent_without_breaking_the_snapshot() {
+        val dangling = FLAGSHIP_SNAPSHOT.replace("\"m\":[[585,0]]", "\"m\":[[585,9]]")
+        val s = WearSnapshot.decode(dangling)
+        assertNull(s.hilo)
+        assertEquals(2, s.activeTimers.size)
+        val badScope = FLAGSHIP_SNAPSHOT.replace("{\"type\":\"all\"}", "{\"type\":\"weird\"}")
+        assertNull(WearSnapshot.decode(badScope).goalsSummary[1].scope)
+        val noId = FLAGSHIP_SNAPSHOT.replace(
+            "{\"type\":\"project\",\"id\":\"11111111-1111-4111-8111-111111111111\"}",
+            "{\"type\":\"project\"}",
+        )
+        assertNull(WearSnapshot.decode(noId).goalsSummary[0].scope)
+    }
+
+    @Test
+    fun spec_edit_actions_parse_validate_and_round_trip_under_1024_bytes() {
+        val expected = listOf(WearActionType.ASSIGN, WearActionType.ASSIGN, WearActionType.TITLE, WearActionType.NOTE)
+        for ((body, type) in SPEC_EDIT_ACTIONS.zip(expected)) {
+            assertTrue(body.toByteArray(Charsets.UTF_8).size < WearSyncProtocol.MAX_ACTION_BYTES)
+            val a = WearAction.decode(body.toByteArray())
+            assertEquals(type, a.action)
+            assertEquals("s1", a.entryClientRef)
+            assertEquals(a, WearAction.decode(a.encode()))
+            // Every key the watch sent is forwarded untouched.
+            val sent = JSONObject(body)
+            val out = JSONObject(String(a.encode(), Charsets.UTF_8))
+            for (key in sent.keys()) assertEquals(key, sent.get(key).toString(), out.get(key).toString())
+            assertEquals(sent.length(), out.length())
+        }
+        val (proj, tag, title, note) = SPEC_EDIT_ACTIONS.map { WearAction.decode(it.toByteArray()) }
+        assertEquals("11111111-1111-4111-8111-111111111111", proj.projectId)
+        assertEquals("22222222-2222-4222-8222-222222222222", tag.addTagId)
+        assertEquals("Revisión de planos", title.text)
+        assertEquals("Falta la medida del patio.", note.text)
+    }
+
+    @Test
+    fun edit_action_rules_match_the_server() {
+        val base = WearAction("a1", WearActionType.ASSIGN, clientTsMs = 1, entryClientRef = "s1", projectId = "p")
+        base.validate()
+        fun rejects(a: WearAction) = try {
+            a.validate(); throw AssertionError("expected rejection: $a")
+        } catch (expected: WearProtocolException) {
+        }
+        rejects(base.copy(addTagId = "t"))
+        rejects(base.copy(projectId = null))
+        rejects(base.copy(projectId = null, clearProject = false))
+        rejects(base.copy(entryId = "e"))
+        rejects(base.copy(entryClientRef = null, entryId = "e")) // remote project change needs if_revision
+        base.copy(entryClientRef = null, entryId = "e", ifRevision = 4).validate()
+        base.copy(projectId = null, clearProject = true).validate()
+        base.copy(projectId = null, removeTagId = "t", entryClientRef = null, entryId = "e").validate()
+        rejects(base.copy(ifRevision = -1))
+        rejects(base.copy(text = "x"))
+        rejects(base.copy(tagId = "t"))
+        val title = WearAction("a3", WearActionType.TITLE, clientTsMs = 1, entryClientRef = "s1", text = "ñ".repeat(80))
+        title.validate()
+        rejects(title.copy(text = "ñ".repeat(81)))
+        rejects(title.copy(text = "  "))
+        rejects(title.copy(text = "a\nb"))
+        rejects(title.copy(entryClientRef = null, entryId = "e"))
+        title.copy(entryClientRef = null, entryId = "e", ifRevision = 0).validate()
+        val note = WearAction("a4", WearActionType.NOTE, clientTsMs = 1, entryId = "e", text = "🙂".repeat(240))
+        note.validate() // 240 code points (480 UTF-16 units)
+        rejects(note.copy(text = "🙂".repeat(241)))
+        rejects(WearAction("p1", WearActionType.PAUSE, clientTsMs = 1, entryId = "e", ifRevision = 1))
+        rejects(WearAction("p1", WearActionType.PAUSE, clientTsMs = 1, entryId = "e", text = "x"))
+        rejects(WearAction("p1", WearActionType.START, clientTsMs = 1, addTagId = "t"))
+        // Byte limits apply on top of characters, measured on the real encoding: org.json writes '€' as \u20ac
+        // (6 bytes), so 240 of them pass validation but exceed the 1024 B Data Layer limit — never truncated.
+        val huge = WearAction("a5", WearActionType.NOTE, clientTsMs = 1, entryClientRef = "s1", text = "€".repeat(240), offline = true)
+        huge.validate()
+        try {
+            huge.encode(); throw AssertionError("expected the 1024 B limit")
+        } catch (expected: WearProtocolException) {
+        }
+        val fits = huge.copy(text = "ñ".repeat(240))
+        assertTrue(fits.encode().size < WearSyncProtocol.MAX_ACTION_BYTES)
+    }
+
+    @Test
+    fun quick_start_forwards_project_and_tag_together_and_offline_flag_survives() {
+        val a = WearAction(
+            "qs-1", WearActionType.START, clientTsMs = 1_797_426_000_000,
+            projectId = "11111111-1111-4111-8111-111111111111", tagId = "22222222-2222-4222-8222-222222222222",
+            offline = true,
+        )
+        val json = JSONObject(String(a.encode(), Charsets.UTF_8))
+        assertEquals("11111111-1111-4111-8111-111111111111", json.getString("project_id"))
+        assertEquals("22222222-2222-4222-8222-222222222222", json.getString("tag_id"))
+        assertTrue(json.getBoolean("offline"))
+        assertEquals(a, WearAction.decode(a.encode()))
+    }
+
     companion object {
         const val CANONICAL_SNAPSHOT = """{
   "v": 1,
@@ -172,6 +347,57 @@ class CanonicalContractTest {
   "quick_activity_id": "22222222-2222-4222-8222-222222222222",
   "focus_target_secs": 1500,
   "client_ts_ms": 1765800000000
+}"""
+
+        /** The spec's «El Hilo en bytes» example, minified exactly as tracker-server writes it. */
+        const val SPEC_HILO =
+            """{"hilo":{"d":1797393600000,"z":"America/Santo_Domingo","n":1440,"p":[["FFAF91","Diseño"],["A5D3B7","Lectura"]],"b":[[540,80,0],[600,30,1]],"m":[[585,0]],"cut":0}}"""
+
+        /** The four independent bodies of the spec («Acciones»), byte-for-byte. */
+        val SPEC_EDIT_ACTIONS = listOf(
+            """{"action":"assign","client_action_id":"a1","client_ts_ms":1797426000000,"entry_client_ref":"s1","project_id":"11111111-1111-4111-8111-111111111111"}""",
+            """{"action":"assign","client_action_id":"a2","client_ts_ms":1797426010000,"entry_client_ref":"s1","add_tag_id":"22222222-2222-4222-8222-222222222222"}""",
+            """{"action":"title","client_action_id":"a3","client_ts_ms":1797426020000,"entry_client_ref":"s1","text":"Revisión de planos"}""",
+            """{"action":"note","client_action_id":"a4","client_ts_ms":1797426030000,"entry_client_ref":"s1","text":"Falta la medida del patio."}""",
+        )
+
+        /** Flagship server snapshot (16 Dec 2026, Santo Domingo) with every additive field. */
+        const val FLAGSHIP_SNAPSHOT = """{
+  "v": 1,
+  "server_time_ms": 1797429000000,
+  "today_total_ms": 6600000,
+  "daily_goal_target_ms": 21600000,
+  "wear_caps": 3,
+  "active_timers": [
+    {
+      "entry_id": "33333333-3333-4333-8333-333333333333",
+      "name": "Diseño",
+      "color": "#FFAF91",
+      "state": "running",
+      "elapsed_ms": 4800000,
+      "client_ref": "s1",
+      "project_id": "11111111-1111-4111-8111-111111111111",
+      "tag_ids": ["22222222-2222-4222-8222-222222222222"],
+      "revision": 7
+    },
+    {
+      "entry_id": "44444444-4444-4444-8444-444444444444",
+      "name": "",
+      "color": "#943B20",
+      "state": "paused",
+      "elapsed_ms": 60000,
+      "tag_ids": [],
+      "revision": 2
+    }
+  ],
+  "quick_activities": [],
+  "goals_summary": [
+    { "id": "55555555-5555-4555-8555-555555555555", "name": "Diseño diario", "actual_ms": 4800000, "target_ms": 7200000, "pacing": "on_track", "period": "day", "scope": {"type":"project","id":"11111111-1111-4111-8111-111111111111"}, "until_ms": 1797480000000 },
+    { "id": "66666666-6666-4666-8666-666666666666", "name": "Total", "actual_ms": 6600000, "target_ms": 21600000, "pacing": "behind", "period": "day", "scope": {"type":"all"}, "until_ms": 1797480000000 }
+  ],
+  "acked_action_ids": ["a1", "a2"],
+  "rejected_action_ids": ["a3"],
+  "hilo": {"d":1797393600000,"z":"America/Santo_Domingo","n":1440,"p":[["FFAF91","Diseño"],["A5D3B7","Lectura"]],"b":[[540,80,0],[600,30,1]],"m":[[585,0]],"cut":0}
 }"""
 
         const val OFFLINE_PAUSE_ACTION = """{

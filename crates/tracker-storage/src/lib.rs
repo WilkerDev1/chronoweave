@@ -120,7 +120,12 @@ const MIGRATION_V6_COLUMNS: [(&str, &str, &str); 1] = [("tags", "icon", "TEXT")]
 /// v6 → v7: Supabase Auth identities (additive, idempotent).
 const MIGRATION_V7_COLUMNS: [(&str, &str, &str); 1] = [("users", "supabase_sub", "TEXT")];
 const MIGRATION_V7_INDEX: &str = "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_supabase_sub ON users(supabase_sub) WHERE supabase_sub IS NOT NULL;";
-const SCHEMA_VERSION: i64 = 7;
+/// v7 → v8: exact instant of Wear bookmarks on their receipt (additive,
+/// idempotent; older receipts keep `NULL` and never reach `hilo.m`).
+const MIGRATION_V8_COLUMNS: [(&str, &str, &str); 1] =
+    [("wear_action_receipts", "marked_at_ms", "INTEGER")];
+const MIGRATION_V8_INDEX: &str = "CREATE INDEX IF NOT EXISTS wear_action_receipts_marks_idx ON wear_action_receipts(user_id, marked_at_ms) WHERE marked_at_ms IS NOT NULL;";
+const SCHEMA_VERSION: i64 = 8;
 
 /// Broadcast after every committed change (one per sync-log row).
 #[derive(Debug, Clone, Serialize)]
@@ -260,6 +265,13 @@ async fn migrate(pool: &SqlitePool) -> StorageResult<()> {
     if version < 7 {
         add_missing_columns(&mut tx, &MIGRATION_V7_COLUMNS).await?;
         step(MIGRATION_V7_INDEX)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| StorageError::Migration(e.to_string()))?;
+    }
+    if version < 8 {
+        add_missing_columns(&mut tx, &MIGRATION_V8_COLUMNS).await?;
+        step(MIGRATION_V8_INDEX)
             .execute(&mut *tx)
             .await
             .map_err(|e| StorageError::Migration(e.to_string()))?;
@@ -479,7 +491,7 @@ mod tests {
         store.close().await;
 
         let store = Store::open(&path).await.unwrap();
-        assert_eq!(user_version(&store).await, 7);
+        assert_eq!(user_version(&store).await, SCHEMA_VERSION);
         assert!(has_column(&store, "users", "supabase_sub").await);
         let index: Option<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_users_supabase_sub'",
@@ -525,6 +537,60 @@ mod tests {
         assert!(dup.is_err());
         store.close().await;
         // Idempotent on an up-to-date database.
+        let store = Store::open(&path).await.unwrap();
+        assert_eq!(user_version(&store).await, SCHEMA_VERSION);
+        store.close().await;
+    }
+
+    #[tokio::test]
+    async fn v7_database_gains_bookmark_instants_idempotently() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let store = Store::open(&path).await.unwrap();
+        assert_eq!(user_version(&store).await, SCHEMA_VERSION);
+        assert!(has_column(&store, "wear_action_receipts", "marked_at_ms").await);
+        let user = store
+            .create_user(crate::NewUser {
+                email: "v8@example.com".into(),
+                password_hash: Some("x".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        // Simulate a v7 database holding an older bookmark receipt.
+        sqlx::raw_sql(
+            "DROP INDEX wear_action_receipts_marks_idx; ALTER TABLE wear_action_receipts DROP COLUMN marked_at_ms; PRAGMA user_version = 7;",
+        )
+        .execute(&store.write)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO wear_action_receipts (user_id, client_action_id, action, created_at) VALUES (?, 'old-mark', 'bookmark', 1)",
+        )
+        .bind(user.id.to_string())
+        .execute(&store.write)
+        .await
+        .unwrap();
+        store.close().await;
+
+        let store = Store::open(&path).await.unwrap();
+        assert_eq!(user_version(&store).await, SCHEMA_VERSION);
+        assert!(has_column(&store, "wear_action_receipts", "marked_at_ms").await);
+        let kept: Option<i64> = sqlx::query_scalar(
+            "SELECT marked_at_ms FROM wear_action_receipts WHERE client_action_id = 'old-mark'",
+        )
+        .fetch_one(&store.read)
+        .await
+        .unwrap();
+        assert_eq!(kept, None);
+        // Older receipts stay valid and the snapshot still builds.
+        let snap = store
+            .wear_snapshot(user.id, chrono::Utc::now())
+            .await
+            .unwrap();
+        assert_eq!(snap.acked_action_ids, vec!["old-mark".to_string()]);
+        assert!(snap.hilo.unwrap().m.is_empty());
+        store.close().await;
         let store = Store::open(&path).await.unwrap();
         assert_eq!(user_version(&store).await, SCHEMA_VERSION);
         store.close().await;

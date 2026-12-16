@@ -17,7 +17,8 @@ import { fmtDuration, fmtTime, dayKey, fmtDateKey, listTimeZones, relativeTime, 
 import { browserTimeZone, type AccentPreset, type Density, type ThemeMode, type TimeEntry, type UserSettings } from '../../lib/types'
 import { Icon } from '../../components/Icon'
 import { Sheet } from '../../components/Sheet'
-import { CwSelect, type CwOption } from '../../components/CwSelect'
+import { CwSelect, type CwOption, type CwQuickPick } from '../../components/CwSelect'
+import { zoneOption } from '../../lib/zones'
 import { dirtyAttr } from '../../components/dirty'
 import { monogram } from '../account/shared'
 import { WatchStatusCard } from '../auth/WatchStatus'
@@ -83,15 +84,6 @@ function SwitchRow({ icon, title, sub, checked, onChange }: { icon: string; titl
   )
 }
 
-/** «GMT-4»-style current offset of an IANA zone, or undefined when unknown. */
-function zoneOffset(zone: string): string | undefined {
-  try {
-    return new Intl.DateTimeFormat('es', { timeZone: zone, timeZoneName: 'shortOffset' }).formatToParts(new Date()).find((p) => p.type === 'timeZoneName')?.value
-  } catch {
-    return undefined
-  }
-}
-
 /** Title and description sit beside a CwSelect; the title names it, the description describes it. */
 function SelectRow<T extends string | number>({
   icon,
@@ -101,6 +93,8 @@ function SelectRow<T extends string | number>({
   onChange,
   options,
   searchable,
+  quickPicks,
+  searchPlaceholder,
 }: {
   icon: string
   title: string
@@ -109,6 +103,8 @@ function SelectRow<T extends string | number>({
   onChange: (v: T) => void
   options: readonly CwOption<T>[]
   searchable?: boolean
+  quickPicks?: readonly CwQuickPick<T>[]
+  searchPlaceholder?: string
 }) {
   const id = useId().replace(/:/g, '')
   return (
@@ -125,6 +121,8 @@ function SelectRow<T extends string | number>({
         onChange={onChange}
         options={options}
         searchable={searchable}
+        quickPicks={quickPicks}
+        searchPlaceholder={searchPlaceholder}
       />
     </div>
   )
@@ -165,8 +163,8 @@ export function SettingsDialog({ open, onClose, onAccount, onDevices, onPairWatc
   const [saving, setSaving] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
   const zones = useMemo(() => listTimeZones(), [])
-  /** Zone options with their current UTC offset as subtitle (searchable by either). */
-  const zoneList = useMemo<CwOption<string>[]>(() => zones.map((z) => ({ value: z, label: z.replace(/_/g, ' '), subtitle: zoneOffset(z) })), [zones])
+  /** Zone options: city as the label, region below, current offset as a right-aligned pill (all searchable, IANA id too). */
+  const zoneList = useMemo<CwOption<string>[]>(() => zones.map((z) => zoneOption(z)), [zones])
   const theme = getThemeMode()
   const watch = useWatchStatus()
   const [haptics, setHaptics] = useState(isHapticsEnabled)
@@ -346,8 +344,10 @@ export function SettingsDialog({ open, onClose, onAccount, onDevices, onPairWatc
   const local = auth.mode === 'local'
   const user = app.user
   const deviceZone = browserTimeZone()
+  const deviceOpt = zoneOption(deviceZone)
   // Keep the current zone selectable even when this runtime does not list it.
-  const zoneOptions = zones.includes(draft.timezone) ? zoneList : [{ value: draft.timezone, label: draft.timezone.replace(/_/g, ' '), subtitle: zoneOffset(draft.timezone) }, ...zoneList]
+  const zoneOptions = zones.includes(draft.timezone) ? zoneList : [zoneOption(draft.timezone), ...zoneList]
+  const zonePicks: CwQuickPick<string>[] = draft.timezone !== deviceZone && zoneOptions.some((o) => o.value === deviceZone) ? [{ value: deviceZone, label: `Este dispositivo · ${deviceOpt.label}`, icon: 'my_location' }] : []
   const syncLine = [
     `Última vez ${relativeTime(s.lastSyncAt)}`,
     s.pending ? `${s.pending} ${s.pending === 1 ? 'cambio pendiente' : 'cambios pendientes'}` : null,
@@ -501,10 +501,12 @@ export function SettingsDialog({ open, onClose, onAccount, onDevices, onPairWatc
             <SelectRow<string>
               icon="public"
               title="Zona horaria"
-              sub={draft.timezone === deviceZone ? 'La misma que este dispositivo.' : `Este dispositivo usa ${deviceZone}.`}
+              sub={draft.timezone === deviceZone ? `La misma que este dispositivo${deviceOpt.badge ? ` · ${deviceOpt.badge}` : ''}.` : `Este dispositivo usa ${deviceOpt.label}${deviceOpt.badge ? ` (${deviceOpt.badge})` : ''}.`}
               value={draft.timezone}
               onChange={(v) => set('timezone', v)}
               searchable
+              searchPlaceholder="Buscar ciudad, región o GMT"
+              quickPicks={zonePicks}
               options={zoneOptions}
             />
             {draft.timezone !== deviceZone && <ActionRow icon="my_location" title="Usar la zona del dispositivo" trailing={null} onClick={() => set('timezone', deviceZone)} />}

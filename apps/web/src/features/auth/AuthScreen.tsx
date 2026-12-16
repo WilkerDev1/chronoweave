@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { api, auth, errorMessage, isApiError, isNativeAndroid, isNetworkError, isUnexpectedResponse, openExternalUrl, serverBase, webAppUrl } from '../../lib/api'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { api, auth, errorMessage, isApiError, isNativeAndroid, isTauri, isNetworkError, isUnexpectedResponse, openExternalUrl, serverBase, webAppUrl } from '../../lib/api'
 import { haptic } from '../../lib/haptics'
 import { storage } from '../../lib/storage'
 import { completeLogin, enterLocalMode } from '../../lib/store'
@@ -18,6 +18,8 @@ import {
   type SupabasePublicConfig,
 } from '../../lib/supabaseAuth'
 import { Icon } from '../../components/Icon'
+
+const LandingPage = lazy(() => import('../landing/LandingPage'))
 
 /** Official multicolor Google "G" mark. */
 export function GoogleMark() {
@@ -129,7 +131,7 @@ const PROBE_TEXT: Record<Probe, string> = {
   idle: 'Dirección sin comprobar.',
   checking: 'Comprobando conexión…',
   ok: 'Conectado.',
-  offline: 'No pudimos conectar con el servidor. Revisa la dirección o usa este dispositivo sin cuenta.',
+  offline: 'No pudimos conectar con el servidor. Revisa la dirección y tu conexión.',
   unexpected: 'El servidor no respondió como esperábamos. Revisa la dirección y vuelve a intentarlo.',
 }
 
@@ -199,9 +201,21 @@ async function supabaseLogin(cfg: SupabaseAuthConfig, email: string, password: s
 }
 
 export function AuthScreen({ callback = IDLE, onCallbackDone }: { callback?: SupabaseCallbackView; onCallbackDone?: () => void } = {}) {
-  const [tab, setTab] = useState<Tab>('login')
+  const native = isTauri()
+  const [hash, setHash] = useState(() => location.hash)
+  const landing = !native && callback.status === 'idle' && (hash === '#/' || !hash.startsWith('#/'))
+  const [tab, setTab] = useState<Tab>(!native && hash === '#/registro' ? 'register' : 'login')
+  const chooseTab = (next: Tab) => {
+    setTab(next)
+    if (!native) {
+      const route = next === 'register' ? '#/registro' : '#/entrar'
+      history.replaceState(history.state, '', route)
+      setHash(route)
+    }
+  }
   const [server, setServer] = useState(() => storage.getServerUrl() || serverBase())
   const [editing, setEditing] = useState(false)
+  const [probeFailed, setProbeFailed] = useState(false)
   const [providers, setProviders] = useState<AuthProviders | null>(null)
   const [probe, setProbe] = useState<Probe>('idle')
   const [email, setEmail] = useState('')
@@ -220,6 +234,32 @@ export function AuthScreen({ callback = IDLE, onCallbackDone }: { callback?: Sup
   /** Synchronous guard against duplicate submissions between a click and the next render. */
   const inFlight = useRef(false)
 
+  useEffect(() => {
+    if (native) return
+    const navigate = () => {
+      setHash(location.hash)
+      setTab(location.hash === '#/registro' ? 'register' : 'login')
+      setErrors({})
+      setNotice(null)
+      setClosedNotice(false)
+      setReveal(false)
+      setPassword('')
+      setNewPassword('')
+      if (location.hash === '#/' || !location.hash) {
+        setEmail('')
+        setName('')
+        onCallbackDone?.()
+      }
+    }
+    window.addEventListener('hashchange', navigate)
+    return () => window.removeEventListener('hashchange', navigate)
+  }, [native, onCallbackDone])
+
+  useEffect(() => {
+    document.title = landing ? 'ChronoWeave · Registro personal del tiempo' : (tab === 'register' ? 'Crear cuenta' : 'Iniciar sesión') + ' · ChronoWeave'
+    window.scrollTo(0, 0)
+  }, [landing, tab])
+
   const check = async () => {
     const seq = ++probeSeq.current
     storage.setServerUrl(server.trim())
@@ -230,11 +270,13 @@ export function AuthScreen({ callback = IDLE, onCallbackDone }: { callback?: Sup
       if (seq !== probeSeq.current) return
       setProviders(p)
       setProbe('ok')
+      setProbeFailed(false)
       setEditing(false)
     } catch (e) {
       if (seq !== probeSeq.current) return
       setProviders(null)
       setProbe(isNetworkError(e) ? 'offline' : 'unexpected')
+      setProbeFailed(true)
       setEditing(true)
     }
   }
@@ -272,7 +314,7 @@ export function AuthScreen({ callback = IDLE, onCallbackDone }: { callback?: Sup
         const r = await signUpWithEmail(sb, email.trim(), password, name.trim(), webAppUrl())
         if (!r.access_token) {
           // E-mail confirmation is on: the account exists once the person confirms it.
-          setTab('login')
+          chooseTab('login')
           setPassword('')
           setNotice(SB_MSG.checkEmail)
           haptic.confirm()
@@ -330,15 +372,18 @@ export function AuthScreen({ callback = IDLE, onCallbackDone }: { callback?: Sup
   }
 
   const startGoogle = async () => {
+    if (inFlight.current) return
+    inFlight.current = true
+    setBusy(true)
     storage.setServerUrl(server.trim())
     setErrors({})
     setNotice(null)
-    if (!sb?.google) {
-      auth.setMode('remote')
-      location.href = api.googleStartUrl()
-      return
-    }
     try {
+      if (!sb?.google) {
+        auth.setMode('remote')
+        location.assign(api.googleStartUrl())
+        return
+      }
       const { verifier, challenge } = await generatePkce()
       savePending({ verifier, serverUrl: server.trim(), supabase: { url: sb.url, anon_key: sb.anon_key } })
       if (isNativeAndroid()) {
@@ -349,6 +394,9 @@ export function AuthScreen({ callback = IDLE, onCallbackDone }: { callback?: Sup
     } catch {
       haptic.error()
       setErrors({ form: GOOGLE_FAILED })
+    } finally {
+      inFlight.current = false
+      setBusy(false)
     }
   }
 
@@ -389,21 +437,35 @@ export function AuthScreen({ callback = IDLE, onCallbackDone }: { callback?: Sup
   // Registration closed while signing up: back to sign-in, keep the e-mail and say why.
   useEffect(() => {
     if (tab === 'register' && registrationClosed) {
-      setTab('login')
+      chooseTab('login')
       setClosedNotice(true)
     }
   }, [tab, registrationClosed])
 
   const switchMode = () => {
-    setTab((t) => (t === 'login' ? 'register' : 'login'))
+    chooseTab(tab === 'login' ? 'register' : 'login')
     setErrors({})
     setNotice(null)
     setClosedNotice(false)
+    setReveal(false)
   }
 
   const toggleServer = () => {
     if (!editing) focusUrl.current = true
     setEditing(!editing)
+  }
+
+  if (landing) {
+    return (
+      <Suspense fallback={<main className="boot" role="status">Cargando ChronoWeave…</main>}>
+        <LandingPage
+          onGoogle={googleEnabled ? startGoogle : undefined}
+          canRegister={emailEnabled && !registrationClosed}
+          busy={busy}
+          error={errors.form}
+        />
+      </Suspense>
+    )
   }
 
   return (
@@ -522,7 +584,7 @@ export function AuthScreen({ callback = IDLE, onCallbackDone }: { callback?: Sup
           ) : (
             <>
               {googleEnabled && (
-                <button type="button" className="auth-google" disabled={working} onClick={() => void startGoogle()}>
+                <button type="button" className="auth-google" disabled={busy || working} onClick={() => void startGoogle()}>
                   <GoogleMark />
                   Continuar con Google
                 </button>
@@ -651,22 +713,30 @@ export function AuthScreen({ callback = IDLE, onCallbackDone }: { callback?: Sup
               {noMethods && (
                 <p className="hint" role="status">
                   <Icon name="info" size={18} />
-                  <span>Este servidor no ofrece ningún método de acceso. Cambia de servidor o usa ChronoWeave sin cuenta con las opciones de abajo.</span>
+                  <span>Este servidor no ofrece ningún método de acceso. {native ? 'Cambia de servidor o usa ChronoWeave sin cuenta con las opciones de abajo.' : 'Consulta con quien administra el servidor.'}</span>
                 </p>
               )}
             </>
           )}
         </section>
 
-        {!recovering && (
+        {!native && (
+          <a className="auth-footer-btn auth-back" href="#/">
+            <Icon name="arrow_back" size={18} /> Volver a ChronoWeave
+          </a>
+        )}
+
+        {!recovering && (native || probeFailed) && (
           <>
             <div className="auth-footer">
-              <button type="button" className="auth-footer-btn" disabled={working} onClick={() => void enterLocalMode()}>
-                Usar sin cuenta
-              </button>
-              <span className="auth-footer-dot" aria-hidden="true">
-                ·
-              </span>
+              {native && (
+                <>
+                  <button type="button" className="auth-footer-btn" disabled={working} onClick={() => void enterLocalMode()}>
+                    Usar sin cuenta
+                  </button>
+                  <span className="auth-footer-dot" aria-hidden="true">·</span>
+                </>
+              )}
               <button
                 type="button"
                 className="auth-footer-btn auth-host"

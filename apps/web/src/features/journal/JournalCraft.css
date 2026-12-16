@@ -1,0 +1,139 @@
+/* Bitácora: the day as the edge of a dial, and its entries as quiet, printed cards.
+   Solid inks and hairlines only. */
+
+/* ------------------------------------------------------------ Days and headings */
+
+.page.journal .journal-days { gap: 48px; }
+.page.journal .journal-day .journal-date {
+  margin-block-end: 16px;
+  font: 600 clamp(1.5rem, 2.4vw, 2rem)/1.25 var(--cw-font-display);
+  letter-spacing: -.01em;
+  text-wrap: balance;
+}
+.page.journal .journal-upcoming-title { font-size: clamp(1.375rem, 2vw, 1.625rem); }
+
+.page.journal .journal-upcoming-row {
+  position: relative;
+  padding-inline: 32px 20px;
+  border: 1px dashed var(--cw-outline);
+  border-radius: 20px;
+}
+.page.journal .journal-upcoming-row::before {
+  content: "";
+  position: absolute;
+  inset-block: 14px;
+  inset-inline-start: 14px;
+  border-inline-start: 4px dashed var(--ink, var(--cw-outline));
+  forced-color-adjust: none;
+}
+
+/* ------------------------------------------------------------ El hilo del día */
+
+.journal-day .journal-thread {
+  gap: 8px;
+  margin-block-end: 16px;
+  padding: 20px 24px 12px;
+  border: 1px solid var(--cw-outline-variant);
+  border-radius: 24px;
+  background: var(--cw-surface-container-low);
+}
+.journal-day .journal-thread-head { font: var(--cw-type-body-medium); }
+.journal-day .journal-thread-sum .cw-metric {
+  margin-inline-end: 4px;
+  font: 600 1.25rem/1.75rem var(--cw-font-mono);
+  letter-spacing: -.04em;
+  word-spacing: -.25em;
+}
+
+.journal-day .journal-thread-surface { padding-block: 4px 0; cursor: pointer; touch-action: manipulation; }
+.journal-day .journal-thread-ribbon { position: relative; block-size: 52px; }
+.journal-day .journal-thread-marks { display: block; inline-size: 100%; block-size: 100%; overflow: visible; }
+.journal-day .journal-thread-marks path { fill: none; stroke-width: 2; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.journal-day .journal-thread-marks .journal-thread-rest { stroke: var(--cw-outline-variant); stroke-width: 1.5; }
+.journal-day .journal-thread-shift {
+  position: absolute;
+  inset-block: -4px;
+  inline-size: 2px;
+  margin-inline-start: -1px;
+  border-radius: var(--cw-shape-full);
+  background: var(--cw-tertiary);
+}
+.journal-day .journal-thread-ticks { position: relative; block-size: 24px; }
+.journal-day .journal-thread-tick {
+  position: absolute;
+  inset-block-end: 0;
+  transform: translateX(-50%);
+  font: 600 .75rem/1rem var(--cw-font-mono);
+  letter-spacing: -.02em;
+  color: var(--cw-on-surface-variant);
+}
+.journal-day .journal-thread-tick[data-edge="start"] { transform: none; }
+.journal-day .journal-thread-tick[data-edge="end"] { transform: translateX(-100%); }
+
+/* ------------------------------------------------------------ Entries */
+
+.page.journal .journal-day .journal-entries { gap: 12px; }
+.page.journal .journal-day .journal-entry {
+  position: relative;
+  padding: 12px 16px 20px 32px;
+  border: 1px solid var(--cw-outline-variant);
+  border-radius: 20px;
+  background: var(--cw-surface-container-low);
+}
+/* The project runs down the margin as a thread, inside the card. */
+.page.journal .journal-day .journal-entry::before {
+  content: "";
+  position: absolute;
+  inset-block: 18px;
+  inset-inline-start: 14px;
+  inline-size: 4px;
+  border-radius: var(--cw-shape-full);
+  background: var(--ink, var(--cw-outline));
+  forced-color-adjust: none;
+}
+.page.journal .journal-day .journal-entry[data-kind="planned"] { border: 1px dashed var(--cw-outline); background: transparent; }
+.page.journal .journal-day .journal-entry[data-kind="planned"]::before {
+  border-inline-start: 4px dashed var(--ink, var(--cw-outline));
+  border-radius: 0;
+  background: transparent;
+}
+.page.journal .journal-day .journal-entry-dur { font: 600 .9375rem/1.25rem var(--cw-font-mono); letter-spacing: -.02em; word-spacing: -.25em; }
+.page.journal .journal-day .journal-entry-title { font-size: 1.25rem; line-height: 1.625rem; text-wrap: pretty; }
+
+/* ------------------------------------------------------------ Cierre del día */
+
+.journal-day .journal-closing {
+  gap: 12px;
+  margin-block-start: 16px;
+  padding: 24px;
+  border: 0;
+  border-radius: 24px;
+  background: var(--cw-secondary-container);
+}
+.journal-day .journal-closing :is(.journal-closing-total, .journal-closing-total .cw-metric, .journal-closing-q, .journal-closing-target, .journal-closing-name) { color: var(--cw-on-secondary-container); }
+.journal-day .journal-closing-total .cw-metric { font: 600 1rem/1.25rem var(--cw-font-mono); letter-spacing: -.02em; word-spacing: -.25em; }
+.journal-day .journal-closing-q { font: 600 clamp(1.375rem, 2.2vw, 1.75rem)/1.25 var(--cw-font-display); letter-spacing: -.01em; text-wrap: balance; }
+.journal-day .journal-closing .journal-closing-btn { background: var(--cw-secondary); color: var(--cw-on-secondary); }
+
+@media (width < 600px) {
+  .page.journal .journal-days { gap: 32px; }
+  .page.journal .journal-day .journal-date { margin-block-end: 12px; }
+  .journal-day .journal-thread { padding: 16px 16px 8px; }
+  .journal-day .journal-thread-marks path { stroke-width: 1.75; }
+  .page.journal .journal-day .journal-entry { padding: 6px 6px 16px 26px; }
+  .page.journal .journal-day .journal-entry::before { inset-inline-start: 12px; inset-block: 16px; }
+  .page.journal .journal-day .journal-entry-title { padding-inline-end: 10px; font-size: 1.125rem; line-height: 1.5rem; }
+  /* Time, duration and both actions hold one line on a 360 px phone. */
+  .page.journal .journal-day .journal-entry-meta { column-gap: 8px; }
+  .page.journal .journal-day .journal-entry-dur { font: 650 .9375rem/1.25rem var(--cw-font-sans); letter-spacing: 0; word-spacing: 0; }
+  .page.journal .journal-day :is(.journal-entry-when, .journal-entry-dur) { line-height: 2rem; }
+  .page.journal .journal-upcoming-row { padding-inline: 26px 14px; }
+  .page.journal .journal-upcoming-row::before { inset-inline-start: 12px; }
+  .journal-day .journal-closing { padding: 20px; }
+}
+
+@media (forced-colors: active) {
+  .journal-day .journal-thread-marks { forced-color-adjust: none; }
+  .journal-day .journal-thread-marks .journal-thread-rest { stroke: CanvasText; }
+  .journal-day .journal-closing { border: 1px solid CanvasText; }
+}

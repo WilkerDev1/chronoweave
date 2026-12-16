@@ -1,0 +1,211 @@
+/* Desktop command strip (D1) — calm, single-surface redesign.
+ *
+ * One quiet band: borderless description field · ghost metadata pills · hairline divider ·
+ * clock + pause + primary action + timer switcher. Every rule is scoped to ≥960 px and to
+ * `.dtb-bar`, which only DesktopTimerBar renders. The repeated class lifts these rules over
+ * the legacy `.tbar*` block in app.css without touching it.
+ *
+ * DESIGN.md: copper = immediate action / live, mineral sage = selection, ochre = pause.
+ * No gradients, no keyframes, no purple family.
+ */
+
+@media (width >= 960px) {
+  /* The strip is 64 px tall; screens that offset by the top chrome follow it. */
+  .shell.shell[data-desktop="true"] { --cw-top-height: 64px; }
+
+  /* ------------------------------------------------------------------ Band */
+  .dtb-bar.dtb-bar.dtb-bar {
+    --dtb-pad: 24px;
+    --dtb-pill: 40px;
+    gap: 4px;
+    min-block-size: calc(64px + env(safe-area-inset-top, 0px));
+    padding: env(safe-area-inset-top, 0px) var(--dtb-pad) 0;
+    background: var(--cw-surface);
+    border-block-end: 1px solid var(--cw-outline-variant);
+  }
+
+  /* --------------------------------------------------- Description field */
+  .dtb-bar.dtb-bar.dtb-bar .dtb-field { flex: 1 1 280px; min-inline-size: 180px; margin-inline-end: 8px; }
+
+  .dtb-bar.dtb-bar.dtb-bar .tbar-input {
+    min-block-size: 44px;
+    padding: 0 16px 0 40px;
+    border: 0;
+    border-radius: var(--cw-shape-full);
+    background: transparent;
+    color: var(--cw-on-surface);
+    font: 500 1.0625rem/1.5rem var(--cw-font-sans);
+    letter-spacing: 0.005em;
+    outline: none;
+    transition: background-color var(--cw-effect-fast), box-shadow var(--cw-effect-fast);
+  }
+  .dtb-bar.dtb-bar.dtb-bar .tbar-input::placeholder { color: var(--cw-on-surface-variant); font-weight: 400; }
+  .dtb-bar.dtb-bar.dtb-bar .tbar-input:hover { background: var(--cw-surface-container-low); }
+  .dtb-bar.dtb-bar.dtb-bar .tbar-input:focus {
+    background: var(--cw-surface-container-high);
+    box-shadow: inset 0 0 0 2px var(--cw-primary);
+  }
+
+  /* Live indicator: copper when running, ochre when paused, a quiet ring while drafting. */
+  .dtb-bar.dtb-bar.dtb-bar .dtb-status {
+    inset-inline-start: 14px;
+    inline-size: 18px;
+    block-size: 18px;
+    color: var(--cw-primary);
+  }
+  .dtb-bar.dtb-bar.dtb-bar[data-state="paused"] .dtb-status { color: var(--cw-tertiary); }
+  .dtb-bar.dtb-bar.dtb-bar .dtb-live { inline-size: 10px; block-size: 10px; box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 18%, transparent); }
+  .dtb-bar.dtb-bar.dtb-bar .dtb-status .pause-bars { inline-size: 9px; block-size: 11px; border-inline-width: 3px; }
+  .dtb-idle-dot {
+    display: block; inline-size: 10px; block-size: 10px; box-sizing: border-box;
+    border: 2px solid var(--cw-outline); border-radius: var(--cw-shape-full);
+  }
+  .dtb-bar.dtb-bar.dtb-bar .dtb-field:focus-within .dtb-idle-dot { border-color: var(--cw-primary); }
+
+  /* -------------------------------------------------------- Metadata pills */
+  .dtb-meta { display: flex; align-items: center; gap: 2px; flex: none; min-inline-size: 0; }
+
+  .dtb-bar.dtb-bar.dtb-bar .tbar-chip {
+    gap: 6px;
+    min-block-size: var(--dtb-pill);
+    min-inline-size: var(--dtb-pill);
+    max-inline-size: 200px;
+    padding: 0 14px 0 12px;
+    border: 0;
+    border-radius: var(--cw-shape-full);
+    background: transparent;
+    color: var(--cw-on-surface-variant);
+    font: 600 0.875rem/1.25rem var(--cw-font-sans);
+    letter-spacing: 0.01em;
+  }
+  .dtb-bar.dtb-bar.dtb-bar .tbar-chip:hover,
+  .dtb-bar.dtb-bar.dtb-bar .tbar-chip[aria-expanded="true"] {
+    background: var(--cw-surface-container-high);
+    color: var(--cw-on-surface);
+  }
+  .dtb-bar.dtb-bar.dtb-bar .tbar-chip:focus-visible { outline: 3px solid var(--cw-focus); outline-offset: 1px; }
+
+  /* Assigned project / tags: a soft tonal pill that reads as filled-in data. */
+  .dtb-bar.dtb-bar.dtb-bar .tbar-chip[data-set="true"] {
+    background: var(--cw-surface-container-high);
+    color: var(--cw-on-surface);
+    padding-inline-start: 8px;
+  }
+  .dtb-bar.dtb-bar.dtb-bar .tbar-chip[data-set="true"]:hover,
+  .dtb-bar.dtb-bar.dtb-bar .tbar-chip[data-set="true"][aria-expanded="true"] { background: var(--cw-surface-container-highest); }
+  .dtb-bar.dtb-bar.dtb-bar .tbar-tags[data-set="true"] { padding-inline-start: 12px; }
+  .dtb-bar.dtb-bar.dtb-bar .tbar-project .project-mark { inline-size: 24px; block-size: 24px; font-size: 16px; }
+
+  /* Pomodoro armed (draft) or linked (running): mineral sage selection. */
+  .dtb-bar.dtb-bar.dtb-bar .tbar-chip:is([aria-pressed="true"], [data-on="true"]) {
+    background: var(--cw-secondary-container);
+    color: var(--cw-on-secondary-container);
+    border: 0;
+  }
+  .dtb-bar.dtb-bar.dtb-bar .tbar-pomo .cw-metric { font: 600 0.875rem/1.25rem var(--cw-font-mono); letter-spacing: 0; }
+
+  /* Compact count badge (shown by app.css only when labels collapse). */
+  .dtb-bar.dtb-bar.dtb-bar .tbar-chip-count {
+    min-inline-size: 18px; block-size: 18px; padding: 0 5px; box-sizing: border-box;
+    border-radius: var(--cw-shape-full); background: var(--cw-secondary-container); color: var(--cw-on-secondary-container);
+    font: 600 0.6875rem/18px var(--cw-font-mono); text-align: center;
+  }
+
+  /* ------------------------------------------------------------- Divider */
+  .dtb-divider {
+    flex: none; inline-size: 1px; block-size: 24px; margin-inline: 10px 6px;
+    background: var(--cw-outline-variant);
+  }
+
+  /* ------------------------------------------- Clock + primary action */
+  .dtb-run { display: flex; align-items: center; gap: 6px; flex: none; }
+
+  .dtb-bar.dtb-bar.dtb-bar .tbar-clock {
+    min-inline-size: 8.5ch;
+    padding-inline: 6px 8px;
+    font: 600 1.125rem/1.5rem var(--cw-font-mono);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.02em;
+    text-align: end;
+    color: var(--cw-on-surface);
+  }
+  .dtb-bar.dtb-bar.dtb-bar .tbar-clock[data-state="draft"] { color: var(--cw-on-surface-variant); }
+  .dtb-bar.dtb-bar.dtb-bar .tbar-clock[data-state="paused"] { color: var(--cw-tertiary); }
+
+  .dtb-toggle {
+    flex: none; display: inline-grid; place-items: center; box-sizing: border-box;
+    inline-size: 40px; block-size: 40px; padding: 0; margin: 0;
+    border: 0; border-radius: var(--cw-shape-full);
+    background: transparent; color: var(--cw-on-surface-variant); cursor: pointer;
+    transition: background-color var(--cw-effect-fast), color var(--cw-effect-fast);
+  }
+  .dtb-toggle:hover { background: var(--cw-surface-container-high); color: var(--cw-on-surface); }
+  .dtb-toggle[data-state="paused"] { background: var(--cw-tertiary-container); color: var(--cw-on-tertiary-container); }
+  .dtb-toggle:focus-visible { outline: 3px solid var(--cw-focus); outline-offset: 1px; }
+
+  .dtb-bar.dtb-bar.dtb-bar .tbar-action {
+    inline-size: 44px; block-size: 44px;
+    border-radius: var(--cw-shape-full);
+    background: var(--cw-primary); color: var(--cw-on-primary);
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--cw-shadow) 22%, transparent);
+  }
+  /* Running: the stop control morphs to a squircle (M3 Expressive shape change). */
+  .dtb-bar.dtb-bar.dtb-bar .tbar-action:is([data-state="running"], [data-state="paused"]) { border-radius: 14px; }
+  .dtb-bar.dtb-bar.dtb-bar .tbar-action:active:not(:disabled) { border-radius: var(--cw-shape-md); }
+  .dtb-bar.dtb-bar.dtb-bar .tbar-action:focus-visible { outline: 3px solid var(--cw-focus); outline-offset: 2px; }
+  .dtb-bar.dtb-bar.dtb-bar .tbar-action:disabled { box-shadow: none; }
+
+  /* Timer switcher: quiet tonal pill, never a boxed control. */
+  .dtb-bar.dtb-bar.dtb-bar .tbar-switch {
+    gap: 0; min-inline-size: 40px; padding: 0 6px 0 10px; margin-inline-start: 2px;
+    background: transparent; color: var(--cw-on-surface-variant);
+  }
+  .dtb-bar.dtb-bar.dtb-bar .tbar-switch[data-count="true"] {
+    background: var(--cw-surface-container-high); color: var(--cw-on-surface);
+  }
+  .dtb-bar.dtb-bar.dtb-bar .tbar-switch .cw-metric { font: 600 0.8125rem/1rem var(--cw-font-mono); }
+
+  /* ----------------------------------------------------- Sidebar brand */
+  .side-nav .side-head { min-block-size: 40px; gap: 10px; padding-inline: 2px; }
+  .side-nav .side-brand.dtb-emblem {
+    inline-size: 36px; block-size: 36px; border-radius: 10px;
+    background: transparent; color: inherit; overflow: hidden;
+  }
+  .dtb-emblem img { display: block; inline-size: 100%; block-size: 100%; transform: scale(1.12); }
+  .side-nav .side-brand-text { gap: 0; }
+  .side-nav .side-brand-text .topbar-brand {
+    font: 650 1.125rem/1.375rem var(--cw-font-display);
+    letter-spacing: -0.01em; color: var(--cw-on-surface);
+  }
+  .side-nav .side-brand-text .topbar-ws {
+    font: 500 0.75rem/1rem var(--cw-font-sans); color: var(--cw-on-surface-variant);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .side-nav[data-expanded="false"] .side-head { justify-content: center; padding-inline: 0; }
+}
+
+/* Narrow desktop: tighter band, icon-only metadata (labels are hidden by app.css). */
+@media (width >= 960px) and (width < 1200px) {
+  .dtb-bar.dtb-bar.dtb-bar { --dtb-pad: 16px; }
+  .dtb-bar.dtb-bar.dtb-bar .dtb-field { min-inline-size: 140px; margin-inline-end: 4px; }
+  .dtb-bar.dtb-bar.dtb-bar .tbar-chip:is(.tbar-project, .tbar-tags) { padding: 0 10px; gap: 4px; }
+  .dtb-bar.dtb-bar.dtb-bar .tbar-chip:is(.tbar-project, .tbar-tags)[data-set="true"] { padding: 0 8px; }
+  .dtb-divider { margin-inline: 6px 4px; }
+  .dtb-bar.dtb-bar.dtb-bar .tbar-clock { font-size: 1.0625rem; padding-inline: 4px 6px; min-inline-size: 8ch; }
+}
+@media (width >= 1200px) and (width < 1360px) {
+  .shell[data-desktop="true"][data-side="expanded"] .dtb-bar.dtb-bar.dtb-bar .tbar-chip:is(.tbar-project, .tbar-tags) { padding: 0 10px; gap: 4px; }
+}
+@media (width >= 1440px) {
+  .dtb-bar.dtb-bar.dtb-bar { --dtb-pad: 28px; }
+  .dtb-bar.dtb-bar.dtb-bar .tbar-chip { max-inline-size: 240px; }
+}
+
+@media (width >= 960px) and (prefers-reduced-motion: reduce) {
+  .dtb-bar .tbar-input, .dtb-toggle { transition: none !important; }
+}
+@media (width >= 960px) and (forced-colors: active) {
+  .dtb-bar.dtb-bar.dtb-bar .tbar-input, .dtb-bar.dtb-bar.dtb-bar .tbar-chip, .dtb-toggle { border: 1px solid ButtonText; }
+  .dtb-divider { background: CanvasText; }
+  .dtb-idle-dot { border-color: CanvasText; }
+}

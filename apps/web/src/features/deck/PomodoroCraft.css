@@ -1,0 +1,247 @@
+/* Pomodoro dial: a fluted M3 bezel around sixty minute marks, with every control
+   framed inside the face. Copper focuses, sage rests, ochre waits.
+   Flat solid inks only: no gradients, no glow, no endless motion.
+
+   Sizes follow the dial itself (cqi), so the tab, the edit sheet preview and
+   fullscreen are the same instrument at three scales. */
+
+.cw-horo {
+  --horo-ink: var(--cw-primary);
+  --horo-on-ink: var(--cw-on-primary);
+  --horo-case: var(--cw-primary-container);
+  --horo-on-case: var(--cw-on-primary-container);
+  --horo-face: var(--cw-surface);
+  container-type: inline-size;
+  position: relative;
+  flex: none;
+  inline-size: min(var(--pomo-dial, 240px), 100%);
+  aspect-ratio: 1;
+  color: var(--cw-on-surface);
+}
+.cw-horo[data-tone="secondary"] {
+  --horo-ink: var(--cw-secondary);
+  --horo-on-ink: var(--cw-on-secondary);
+  --horo-case: var(--cw-secondary-container);
+  --horo-on-case: var(--cw-on-secondary-container);
+}
+.cw-horo[data-tone="tertiary"] {
+  --horo-ink: var(--cw-tertiary);
+  --horo-on-ink: var(--cw-on-tertiary);
+  --horo-case: var(--cw-tertiary-container);
+  --horo-on-case: var(--cw-on-tertiary-container);
+}
+
+/* ------------------------------------------------------------ Bezel and arc */
+
+.cw-horo :is(.cw-horo__bezel, .cw-horo__dial) {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.cw-horo__bezel path, .cw-horo__bezel circle, .cw-horo__dial circle { transition: fill var(--cw-effect), stroke var(--cw-effect); }
+.cw-horo__rim { fill: var(--horo-case); }
+.cw-horo__face { fill: var(--horo-face); }
+.cw-horo__line { fill: none; stroke: var(--horo-ink); opacity: .4; }
+.cw-horo__minor { fill: none; stroke: var(--horo-ink); stroke-width: 2; stroke-linecap: round; opacity: .55; }
+.cw-horo__major { fill: none; stroke: var(--horo-ink); stroke-width: 5; stroke-linecap: round; }
+
+.cw-horo__track { fill: none; stroke: var(--cw-surface-container-highest); stroke-width: 13; stroke-linecap: round; }
+.cw-horo .cw-horo__arc {
+  fill: none;
+  stroke: var(--horo-ink);
+  stroke-width: 13;
+  stroke-linecap: round;
+  /* Set from real time every second; this only settles a change of phase or duration. */
+  transition: stroke-dasharray var(--cw-effect-slow), stroke var(--cw-effect);
+}
+.cw-horo__hand { transform-origin: 300px 300px; transition: transform var(--cw-effect-slow); }
+.cw-horo__tip { fill: var(--horo-ink); stroke: var(--horo-face); stroke-width: 5; }
+
+/* ------------------------------------------------------------ Face */
+
+.cw-horo__center {
+  position: absolute;
+  inset-block-start: 49%;
+  inset-inline-start: 50%;
+  transform: translate(-50%, -50%);
+  display: grid;
+  justify-items: center;
+  gap: clamp(0px, 1.4cqi, 12px);
+}
+
+/* 44 px to touch, a slimmer pill to see. */
+.cw-horo__mode {
+  display: inline-grid;
+  place-items: center;
+  min-block-size: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--cw-shape-full);
+  background: transparent;
+  color: var(--horo-on-case);
+}
+button.cw-horo__mode { cursor: pointer; }
+.cw-horo__pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 36px;
+  padding-inline: 14px;
+  border: 1px solid var(--horo-ink);
+  border-radius: var(--cw-shape-full);
+  background: var(--horo-case);
+  font: 650 clamp(.875rem, 3.6cqi, 1.25rem)/1.25 var(--cw-font-sans);
+  white-space: nowrap;
+  transition: border-radius var(--cw-spatial-fast), background-color var(--cw-effect), border-color var(--cw-effect);
+}
+button.cw-horo__mode:hover .cw-horo__pill { border-radius: var(--cw-shape-md); }
+button.cw-horo__mode:active .cw-horo__pill { border-radius: var(--cw-shape-sm); }
+
+.cw-horo .cw-horo__clock {
+  font-size: 16.5cqi;
+  line-height: 1.1;
+  letter-spacing: -.045em;
+  /* Balances the tracking after the last digit. */
+  padding-inline-end: .045em;
+  color: var(--cw-on-surface);
+}
+.cw-horo[data-long="true"] .cw-horo__clock { font-size: 12.5cqi; line-height: 1.45; }
+
+.cw-horo__controls { display: flex; align-items: center; gap: clamp(4px, 2.4cqi, 16px); }
+.cw-horo__btn {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  inline-size: clamp(44px, 11cqi, 64px);
+  aspect-ratio: 1;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--horo-ink);
+  cursor: pointer;
+  transition: border-radius var(--cw-spatial-fast), background-color var(--cw-effect-fast), color var(--cw-effect);
+}
+.cw-horo__btn:hover:not(:disabled) { background: var(--horo-case); }
+.cw-horo__btn:active:not(:disabled) { border-radius: 30%; }
+.cw-horo__btn:disabled { opacity: .38; cursor: default; }
+.cw-horo__btn.cw-horo__play {
+  inline-size: clamp(56px, 16cqi, 104px);
+  background: var(--horo-ink);
+  color: var(--horo-on-ink);
+}
+.cw-horo__btn.cw-horo__play:hover:not(:disabled) { background: var(--horo-ink); border-radius: 36%; }
+.cw-horo__btn.cw-horo__play:active:not(:disabled) { border-radius: 24%; }
+.cw-horo__play > .cw-icon { font-size: clamp(32px, 8.4cqi, 52px); }
+
+/* The round sits in the opening of the arc, at six o'clock. */
+.cw-horo__round {
+  position: absolute;
+  inset-block-start: 80.5%;
+  inset-inline-start: 50%;
+  transform: translate(-50%, -50%);
+  color: var(--horo-ink);
+  font: 650 clamp(.8125rem, 3cqi, 1.125rem)/1.25 var(--cw-font-sans);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Dials under 300 px: a lower pill clears the arc, and the buttons stay at 44 px or more. */
+@container (width < 300px) {
+  .cw-horo__center { gap: 0; inset-block-start: 48%; }
+  .cw-horo__pill { min-block-size: 28px; padding-inline: 10px; gap: 4px; font-size: .8125rem; }
+  .cw-horo__mode { margin-block: -2px -6px; }
+  .cw-horo .cw-horo__btn.cw-horo__play { inline-size: 48px; }
+  .cw-horo__play > .cw-icon { font-size: 28px; }
+  .cw-horo__round { inset-block-start: 82%; }
+}
+
+/* Edit sheet preview: no controls, so the reading takes the whole face. */
+.cw-horo[data-preview="true"] .cw-horo__pill { min-block-size: 28px; padding-inline: 10px; gap: 6px; font-size: .8125rem; }
+.cw-horo[data-preview="true"] .cw-horo__mode { min-block-size: 0; }
+.cw-horo[data-preview="true"] .cw-horo__clock { font-size: 19cqi; }
+.cw-pomoedit__card { --pomo-dial: 208px; }
+.cw-pomoedit__card .cw-horo { --horo-face: var(--cw-surface-container-lowest); }
+
+/* ------------------------------------------------------------ Stage */
+
+.cw-pomo__stage.cw-pomo__stage {
+  --pomo-dial: clamp(264px, 100dvh - 440px, 480px);
+  position: relative;
+  gap: 16px;
+  max-inline-size: 520px;
+}
+.cw-pomo__foot { display: grid; justify-items: center; gap: 8px; }
+.cw-pomo__bar { display: flex; align-items: center; justify-content: center; gap: 8px; min-block-size: 48px; }
+.cw-pomo__side.cw-pomo__side { min-block-size: 48px; padding-inline: 18px 22px; gap: 8px; }
+.cw-pomo__bar .cw-pomo__badge { min-block-size: 48px; gap: 6px; padding-inline: 16px 10px; border-color: var(--cw-outline-variant); background: var(--cw-surface-container-low); }
+.cw-pomo__bar .cw-pomo__badge:hover { background: var(--cw-surface-container-high); }
+.cw-pomo__foot > .cw-pomo__next { margin: 0; min-block-size: 20px; }
+
+@media (width < 600px) {
+  .cw-pomo .cw-pomo__stage.cw-pomo__stage {
+    --pomo-dial: clamp(264px, min(100vw - 32px, 100dvh - var(--cw-top-height, 64px) - var(--cw-nav-height, 80px) - 288px), 380px);
+    gap: 12px;
+  }
+}
+
+/* Very short phones: the dial gives way first, then the line about what comes next. */
+@media (width < 600px) and (height < 700px) {
+  .cw-pomo .cw-pomo__stage.cw-pomo__stage {
+    --pomo-dial: clamp(248px, 100dvh - var(--cw-top-height, 64px) - var(--cw-nav-height, 80px) - 244px, 300px);
+    gap: 8px;
+  }
+  .cw-pomo .cw-pomo__foot > .cw-pomo__next { display: none; }
+}
+
+/* Fullscreen: the same paper as the dial, and two bundles of threads crossing behind it. */
+.cw-pomo-full.cw-pomo-full { background: var(--cw-surface); }
+.cw-pomo-full .cw-pomo__stage.cw-pomo__stage {
+  --pomo-dial: clamp(264px, min(100vw - 32px, 100dvh - 240px), 760px);
+  position: static;
+  gap: 20px;
+  max-inline-size: 800px;
+}
+.cw-pomo-full .cw-pomo__stage > :not(.cw-pomo__threads) { z-index: 1; }
+.cw-pomo-full .cw-pomo__head:not(:hover) { background: var(--cw-surface); }
+.cw-pomo-full .cw-pomo__next { padding-inline: 12px; border-radius: var(--cw-shape-full); background: var(--cw-surface); }
+.cw-pomo__threads { position: fixed; inset: 0; inline-size: 100%; block-size: 100%; opacity: .5; pointer-events: none; }
+.cw-pomo__threads path { vector-effect: non-scaling-stroke; stroke: var(--cw-primary); }
+.cw-pomo__threads path:first-child { stroke: var(--cw-secondary); }
+.cw-pomo__stage[data-tone="tertiary"] .cw-pomo__threads path:last-child { stroke: var(--cw-tertiary); }
+
+/* On a phone the threads pass right under the text: quieter, and no masks to cut them. */
+@media (width < 600px) {
+  .cw-pomo-full .cw-pomo__threads { opacity: .2; }
+  .cw-pomo-full .cw-pomo__head:not(:hover), .cw-pomo-full .cw-pomo__next { background: transparent; }
+}
+
+/* Landscape phones: the dial beside its title and bar. */
+@media (height < 560px) and (orientation: landscape) {
+  .cw-pomo-full .cw-pomo__stage.cw-pomo__stage {
+    --pomo-dial: max(264px, min(100dvh - 24px, 46vw));
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: 1fr 1fr;
+    gap: 12px 24px;
+    max-inline-size: 840px;
+  }
+  .cw-pomo-full:has(.cw-horo) { padding-block: 12px; }
+  .cw-pomo-full .cw-horo { grid-column: 1; grid-row: 1 / span 2; align-self: center; inline-size: var(--pomo-dial); }
+  .cw-pomo-full .cw-pomo__head { grid-column: 2; align-self: end; }
+  .cw-pomo-full .cw-pomo__foot { grid-column: 2; align-self: start; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cw-horo, .cw-horo * { transition: none !important; }
+}
+@media (forced-colors: active) {
+  .cw-horo__arc, .cw-horo__major { stroke: Highlight; }
+  .cw-horo__tip { fill: Highlight; }
+  .cw-horo__track, .cw-horo__minor, .cw-horo__line { stroke: GrayText; }
+  .cw-horo__rim, .cw-horo__face { fill: Canvas; }
+  .cw-horo__pill, .cw-horo__btn { border: 1px solid ButtonText; }
+  .cw-pomo__threads { display: none; }
+}

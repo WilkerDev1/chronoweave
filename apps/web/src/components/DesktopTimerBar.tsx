@@ -20,6 +20,8 @@ import { elapsedMs } from '../lib/timer'
 import { fmtClock } from '../lib/time'
 import type { TimeEntry } from '../lib/types'
 import { Icon } from './Icon'
+import './MenusPolish.css'
+import './DesktopTimerBar.css'
 import { ProjectMark } from './ProjectMark'
 import { ActivityMark, markFor } from './ActivityMark'
 import { selectTimer, useLastSelectedTimer } from '../features/deck/ActiveTimerSheet'
@@ -365,6 +367,14 @@ export function DesktopTimerBar({ onPomodoro }: { onPomodoro: (start: boolean) =
     }
   }
 
+  const togglePause = () => {
+    if (!current) return
+    const isRunning = current.state === 'running'
+    if (isRunning) haptic.light()
+    else haptic.confirm()
+    void (isRunning ? pauseTimer(current.id) : resumeTimer(current.id)).catch(() => haptic.error())
+  }
+
   const stop = () => {
     if (!current) return
     haptic.confirm()
@@ -430,13 +440,17 @@ export function DesktopTimerBar({ onPomodoro }: { onPomodoro: (start: boolean) =
   const pomodoroLinked = !!current && app.pomodoro?.entry_id === current.id && app.pomodoro?.phase === 'focus'
 
   return (
-    <section className="tbar" aria-label="Temporizador" data-state={current ? current.state : 'draft'}>
-      <div className="tbar-field">
-        {current && (
-          <span className="tbar-status" aria-hidden="true">
-            {running ? mark?.icon ? <ActivityMark icon={mark.icon} color={mark.color} size={18} /> : <span className="live-dot" /> : <span className="pause-bars" />}
-          </span>
-        )}
+    <section className="tbar dtb-bar" aria-label="Temporizador" data-state={current ? current.state : 'draft'}>
+      <div className="tbar-field dtb-field">
+        <span className="tbar-status dtb-status" aria-hidden="true">
+          {!current ? (
+            <span className="dtb-idle-dot" />
+          ) : running ? (
+            mark?.icon ? <ActivityMark icon={mark.icon} color={mark.color} size={18} /> : <span className="live-dot dtb-live" />
+          ) : (
+            <span className="pause-bars" />
+          )}
+        </span>
         <input
           ref={inputRef}
           id="cw-tbar-input"
@@ -510,6 +524,7 @@ export function DesktopTimerBar({ onPomodoro }: { onPomodoro: (start: boolean) =
         </ul>
       </div>
 
+      <div className="dtb-meta">
       <ProjectPicker projectId={projectId} onPick={applyProject} />
       <TagPicker tagIds={tagIds} onChange={setTags} />
 
@@ -541,9 +556,27 @@ export function DesktopTimerBar({ onPomodoro }: { onPomodoro: (start: boolean) =
         </button>
       )}
 
+      </div>
+
+      <span className="dtb-divider" aria-hidden="true" />
+
+      <div className="dtb-run">
       <span className="cw-timer tbar-clock" data-state={current ? current.state : 'draft'}>
         {fmtClock(elapsed)}
       </span>
+
+      {current && (
+        <button
+          type="button"
+          className="dtb-toggle"
+          data-state={running ? 'running' : 'paused'}
+          aria-label={running ? `Pausar «${name}»` : `Reanudar «${name}»`}
+          title={running ? 'Pausar' : 'Reanudar'}
+          onClick={togglePause}
+        >
+          <Icon name={running ? 'pause' : 'resume'} size={22} filled />
+        </button>
+      )}
 
       {current ? (
         <button type="button" className="tbar-action" data-state={running ? 'running' : 'paused'} aria-label={`Detener «${name}»`} title="Detener" onClick={stop}>
@@ -567,6 +600,7 @@ export function DesktopTimerBar({ onPomodoro }: { onPomodoro: (start: boolean) =
       {app.timers.length > 0 && (
         <TimerSwitcher ordered={ordered} current={current} others={others} name={name} paused={paused} now={now} onNew={newTimer} />
       )}
+      </div>
     </section>
   )
 }
@@ -846,6 +880,7 @@ function TimerSwitcher({
         ref={trigger}
         type="button"
         className="tbar-chip tbar-switch"
+        data-count={others > 0 ? 'true' : undefined}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? `${uid}-pop` : undefined}

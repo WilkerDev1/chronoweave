@@ -856,6 +856,7 @@ async fn wear_snapshot_catalog_and_quick_start_actions() {
         client_ts_ms: None,
         project_id,
         tag_id,
+        ..Default::default()
     };
     // Free Quick Start: untagged, no project, empty label for the watch.
     let snap = store
@@ -941,6 +942,7 @@ async fn wear_bookmark_appends_marks_to_the_running_entry_notes() {
         client_ts_ms: Some(ts),
         project_id: None,
         tag_id: None,
+        ..Default::default()
     };
     // America/Santo_Domingo is UTC-4 all year.
     let hhmm = |ts: i64| {

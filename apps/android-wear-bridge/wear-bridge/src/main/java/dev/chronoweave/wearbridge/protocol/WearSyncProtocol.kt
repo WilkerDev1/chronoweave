@@ -80,7 +80,32 @@ object WearSyncProtocol {
     /** Default lifetime of a pairing code pushed to the watch. */
     const val DEFAULT_PAIR_TTL_MS = 5L * 60L * 1000L
 
-    private val CLIENT_ACTION_ID = Regex("^[A-Za-z0-9_-]{8,64}$")
+    /** `wear_caps` bit 0: `assign`, `title` and `note` (tracker-server `WEAR_CAP_EDIT_ACTIONS`). */
+    const val CAP_EDIT_ACTIONS = 1
+
+    /** `wear_caps` bit 1: `offline: true` replays keep `client_ts_ms` up to 30 days (`WEAR_CAP_OFFLINE_REPLAY`). */
+    const val CAP_OFFLINE_REPLAY = 2
+
+    /** Capabilities this bridge can forward; the published `wear_caps` is the server's value masked by these. */
+    const val BRIDGE_WEAR_CAPS = CAP_EDIT_ACTIONS or CAP_OFFLINE_REPLAY
+
+    /** `title` / `note` limits in characters (Unicode code points), as enforced by tracker-server. */
+    const val MAX_TITLE_CHARS = 80
+    const val MAX_NOTE_CHARS = 240
+
+    /** The server honours a plain `client_ts_ms` only within this window; older replays need `offline: true`. */
+    const val CLIENT_TS_WINDOW_MS = 10L * 60L * 1000L
+
+    /** Oldest offline replay the server accepts (aligned with its 30-day receipt retention). */
+    const val MAX_OFFLINE_AGE_MS = 30L * 24L * 60L * 60L * 1000L
+
+    /** Indicative byte budget of `hilo` inside a snapshot (spec «Presupuesto»). */
+    const val HILO_BUDGET_BYTES = 768
+
+    /** Most recent permanent rejections echoed in `rejected_action_ids`. */
+    const val MAX_REJECTED_IDS = 8
+
+    private val CLIENT_ACTION_ID = Regex("^[A-Za-z0-9_-]{1,64}$")
     private val SIX_DIGIT_CODE = Regex("^[0-9]{6}$")
 
     fun isValidClientActionId(id: String): Boolean = CLIENT_ACTION_ID.matches(id)
@@ -107,7 +132,23 @@ enum class WearActionType(val wire: String) {
      * «Marca este momento»: a timestamped bookmark on a running entry (the server appends one line to its notes).
      * Exactly one of `entry_id` / `entry_client_ref`; no favorite, project, tag, delta, focus or free text.
      */
-    BOOKMARK("bookmark");
+    BOOKMARK("bookmark"),
+
+    /**
+     * Classify an entry (`wear_caps` bit 0): exactly one of `project_id`, `clear_project: true`, `add_tag_id`,
+     * `remove_tag_id`; exactly one of `entry_id` / `entry_client_ref`. A project change on a remote entry needs
+     * `if_revision`.
+     */
+    ASSIGN("assign"),
+
+    /** Replace the entry description with `text` (1..80 characters). A remote entry needs `if_revision`. */
+    TITLE("title"),
+
+    /** Append `text` (1..240 characters) as one line of the entry notes; retries never duplicate it. */
+    NOTE("note");
+
+    /** True for the actions gated by `wear_caps` bit 0. */
+    val isEdit: Boolean get() = this == ASSIGN || this == TITLE || this == NOTE
 
     companion object {
         fun fromWire(value: String): WearActionType =
@@ -136,10 +177,22 @@ data class WearAction(
     val clientTsMs: Long,
     val entryClientRef: String? = null,
     val focusTargetSecs: Long? = null,
-    /** START only: Quick Start on this project (`project_id`). */
+    /** START: Quick Start on this project (`project_id`); ASSIGN: move the entry to it. */
     val projectId: String? = null,
-    /** START only: Quick Start with this tag (`tag_id`). */
+    /** START only: Quick Start with this tag (`tag_id`); travels together with [projectId]. */
     val tagId: String? = null,
+    /** ASSIGN only: `clear_project: true` removes the entry's project. */
+    val clearProject: Boolean? = null,
+    /** ASSIGN only: add this tag. */
+    val addTagId: String? = null,
+    /** ASSIGN only: remove this tag. */
+    val removeTagId: String? = null,
+    /** TITLE / NOTE only: the reviewed text (never logged). */
+    val text: String? = null,
+    /** ASSIGN / TITLE / NOTE: the entry `revision` the watch saw. */
+    val ifRevision: Long? = null,
+    /** Gesture queued offline: the server keeps the original `client_ts_ms` (needs `wear_caps` bit 1). */
+    val offline: Boolean? = null,
 ) {
     private val hasEntry: Boolean get() = !entryId.isNullOrBlank() || !entryClientRef.isNullOrBlank()
     private val hasBothEntries: Boolean get() = !entryId.isNullOrBlank() && !entryClientRef.isNullOrBlank()
@@ -165,11 +218,11 @@ data class WearAction(
                     throw WearProtocolException("adjust_delta_secs must be non-zero and within +/-24h")
                 }
             }
-            WearActionType.BOOKMARK -> {
+            WearActionType.BOOKMARK, WearActionType.ASSIGN, WearActionType.TITLE, WearActionType.NOTE -> {
                 if (!hasEntry || hasBothEntries) {
-                    throw WearProtocolException("bookmark requires exactly one of entry_id or entry_client_ref")
+                    throw WearProtocolException("${action.wire} requires exactly one of entry_id or entry_client_ref")
                 }
-                if (quickActivityId != null) throw WearProtocolException("quick_activity_id is not valid for bookmark")
+                if (quickActivityId != null) throw WearProtocolException("quick_activity_id is not valid for ${action.wire}")
             }
         }
         if (action != WearActionType.ADJUST && adjustDeltaSecs != null) {
@@ -181,10 +234,47 @@ data class WearAction(
                 throw WearProtocolException("focus_target_secs must be within 1..86400")
             }
         }
-        if (action != WearActionType.START && (projectId != null || tagId != null)) {
-            throw WearProtocolException("project_id / tag_id are only valid for start")
+        if (action != WearActionType.START && action != WearActionType.ASSIGN && projectId != null) {
+            throw WearProtocolException("project_id is only valid for start and assign")
         }
-        for ((field, v) in listOf("project_id" to projectId, "tag_id" to tagId)) {
+        if (action != WearActionType.START && tagId != null) {
+            throw WearProtocolException("tag_id is only valid for start")
+        }
+        if (action != WearActionType.ASSIGN && (clearProject != null || addTagId != null || removeTagId != null)) {
+            throw WearProtocolException("clear_project / add_tag_id / remove_tag_id are only valid for assign")
+        }
+        if (action != WearActionType.TITLE && action != WearActionType.NOTE && text != null) {
+            throw WearProtocolException("text is only valid for title and note")
+        }
+        if (!action.isEdit && ifRevision != null) {
+            throw WearProtocolException("if_revision is only valid for assign, title and note")
+        }
+        ifRevision?.let { if (it < 0L) throw WearProtocolException("if_revision must not be negative") }
+        // A remote entry (server id) needs the revision the watch saw before its project or title changes.
+        val remote = !entryId.isNullOrBlank()
+        when (action) {
+            WearActionType.ASSIGN -> {
+                val ops = listOf(projectId != null, clearProject == true, addTagId != null, removeTagId != null).count { it }
+                if (ops != 1 || clearProject == false) {
+                    throw WearProtocolException("assign needs exactly one of project_id, clear_project:true, add_tag_id, remove_tag_id")
+                }
+                if (remote && (projectId != null || clearProject == true) && ifRevision == null) {
+                    throw WearProtocolException("assign of a project on entry_id requires if_revision")
+                }
+            }
+            WearActionType.TITLE, WearActionType.NOTE -> {
+                val max = if (action == WearActionType.TITLE) WearSyncProtocol.MAX_TITLE_CHARS else WearSyncProtocol.MAX_NOTE_CHARS
+                val t = text?.trim().orEmpty()
+                if (t.isEmpty()) throw WearProtocolException("${action.wire} requires non-empty text")
+                if (t.codePointCount(0, t.length) > max) throw WearProtocolException("${action.wire} text exceeds $max characters")
+                if (t.any { Character.isISOControl(it) }) throw WearProtocolException("${action.wire} text must be a single line")
+                if (action == WearActionType.TITLE && remote && ifRevision == null) {
+                    throw WearProtocolException("title on entry_id requires if_revision")
+                }
+            }
+            else -> Unit
+        }
+        for ((field, v) in listOf("project_id" to projectId, "tag_id" to tagId, "add_tag_id" to addTagId, "remove_tag_id" to removeTagId)) {
             if (v != null && (v.isBlank() || v.length > WearSyncProtocol.MAX_ENTRY_CLIENT_REF_CHARS)) {
                 throw WearProtocolException("$field must be 1..${WearSyncProtocol.MAX_ENTRY_CLIENT_REF_CHARS} chars")
             }
@@ -207,6 +297,12 @@ data class WearAction(
         focusTargetSecs?.let { put("focus_target_secs", it) }
         projectId?.let { put("project_id", it) }
         tagId?.let { put("tag_id", it) }
+        clearProject?.let { put("clear_project", it) }
+        addTagId?.let { put("add_tag_id", it) }
+        removeTagId?.let { put("remove_tag_id", it) }
+        text?.let { put("text", it) }
+        ifRevision?.let { put("if_revision", it) }
+        offline?.let { put("offline", it) }
         put("client_ts_ms", clientTsMs)
     }
 
@@ -239,6 +335,12 @@ data class WearAction(
                 focusTargetSecs = json.optLongOrNull("focus_target_secs"),
                 projectId = json.optStringOrNull("project_id"),
                 tagId = json.optStringOrNull("tag_id"),
+                clearProject = json.optBooleanOrNull("clear_project"),
+                addTagId = json.optStringOrNull("add_tag_id"),
+                removeTagId = json.optStringOrNull("remove_tag_id"),
+                text = if (json.has("text") && !json.isNull("text")) json.getString("text") else null,
+                ifRevision = json.optLongOrNull("if_revision"),
+                offline = json.optBooleanOrNull("offline"),
             ).validate()
         }
     }
@@ -385,6 +487,12 @@ data class ActiveTimer(
     val clientRef: String? = null,
     /** Optional emoji of the entry's activity; the watch falls back to the color dot when absent. */
     val icon: String? = null,
+    /** Classification group (additive): with [revision] and [tagIds] present, a null project means «free». */
+    val projectId: String? = null,
+    /** Null = unknown (older server); an empty list is kept and means «no tags». */
+    val tagIds: List<String>? = null,
+    /** Entry revision, the base of `if_revision`. */
+    val revision: Long? = null,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("entry_id", entryId)
@@ -397,6 +505,9 @@ data class ActiveTimer(
         quickActivityId?.let { put("quick_activity_id", it) }
         clientRef?.let { put("client_ref", it) }
         icon?.let { put("icon", it) }
+        projectId?.let { put("project_id", it) }
+        tagIds?.let { put("tag_ids", JSONArray(it)) }
+        revision?.let { put("revision", it) }
     }
 
     companion object {
@@ -426,6 +537,9 @@ data class ActiveTimer(
                 runningSinceMs = runningSince,
                 clientRef = json.optStringOrNull("client_ref"),
                 icon = json.optStringOrNull("icon"),
+                projectId = json.optStringOrNull("project_id"),
+                tagIds = if (json.has("tag_ids") && !json.isNull("tag_ids")) json.getJSONArray("tag_ids").mapStrings() else null,
+                revision = json.optLongOrNull("revision"),
             )
         }
     }
@@ -512,6 +626,10 @@ data class GoalSummary(
     val pacing: String? = null,
     /** Optional, free-form ("day" | "week" | ...); absent in the canonical server payload. */
     val period: String? = null,
+    /** What counts toward the goal (`GoalScope`); null on older servers. Never inferred from names or colors. */
+    val scope: GoalScopeRef? = null,
+    /** Exclusive end of the current period (epoch ms). */
+    val untilMs: Long? = null,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -520,6 +638,8 @@ data class GoalSummary(
         put("target_ms", targetMs)
         pacing?.let { put("pacing", it) }
         period?.let { put("period", it) }
+        scope?.let { put("scope", it.toJson()) }
+        untilMs?.let { put("until_ms", it) }
     }
 
     companion object {
@@ -531,7 +651,31 @@ data class GoalSummary(
             targetMs = json.optLong("target_ms", 0L).coerceAtLeast(0L),
             pacing = json.optStringOrNull("pacing")?.lowercase(),
             period = json.optStringOrNull("period"),
+            scope = json.optJSONObject("scope")?.let(GoalScopeRef::fromJson),
+            untilMs = json.optLongOrNull("until_ms"),
         )
+    }
+}
+
+/**
+ * tracker-server `GoalScope`: `{"type":"all"}`, `{"type":"project"|"task"|"tag","id":"…"}`. Unknown or malformed
+ * scopes read as null (unknown), never as «all».
+ */
+data class GoalScopeRef(val type: String, val id: String? = null) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("type", type)
+        id?.let { put("id", it) }
+    }
+
+    companion object {
+        val TYPES = setOf("all", "project", "task", "tag")
+
+        fun fromJson(json: JSONObject): GoalScopeRef? {
+            val type = json.optStringOrNull("type")?.takeIf { it in TYPES } ?: return null
+            val id = json.optStringOrNull("id")
+            if (type != "all" && id == null) return null
+            return GoalScopeRef(type, if (type == "all") null else id)
+        }
     }
 }
 
@@ -639,6 +783,92 @@ fun parseRfc3339Ms(raw: String): Long? {
     return ((days * 86_400L + h * 3_600L + mi * 60L + se) - offsetMin * 60L) * 1000L + millis
 }
 
+/** `hilo.p[i]`: `[RRGGBB without '#', short project/activity name]`. */
+data class HiloColor(val rgb: String, val name: String)
+
+/** `hilo.b[i]`: `[startMin, durMin, colorIdx]`, minutes since [DayThread.d]. */
+data class HiloBlock(val startMin: Int, val durMin: Int, val colorIdx: Int)
+
+/** `hilo.m[i]`: `[min, blockIdx]`; two marks may share a minute. */
+data class HiloMark(val min: Int, val blockIdx: Int)
+
+/**
+ * «El hilo del día» (`hilo`): the account's local day as compact worked blocks and bookmark markers.
+ * `d` local midnight (epoch ms), `z` IANA zone, `n` real minutes in that day (1380 / 1440 / 1500), `cut` set when
+ * blocks were omitted. Indices are internal to one object: trimming rebuilds `p` and remaps `b` / `m`.
+ */
+data class DayThread(
+    val d: Long,
+    val z: String,
+    val n: Int,
+    val p: List<HiloColor> = emptyList(),
+    val b: List<HiloBlock> = emptyList(),
+    val m: List<HiloMark> = emptyList(),
+    val cut: Boolean = false,
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("d", d)
+        put("z", z)
+        put("n", n)
+        put("p", JSONArray().also { a -> p.forEach { a.put(JSONArray().put(it.rgb).put(it.name)) } })
+        put("b", JSONArray().also { a -> b.forEach { a.put(JSONArray().put(it.startMin).put(it.durMin).put(it.colorIdx)) } })
+        put("m", JSONArray().also { a -> m.forEach { a.put(JSONArray().put(it.min).put(it.blockIdx)) } })
+        put("cut", if (cut) 1 else 0)
+    }
+
+    /** Minified size as `org.json` writes it (it escapes `/`, so measure real bytes, never estimate). */
+    fun wireBytes(): Int = toJson().toString().toByteArray(Charsets.UTF_8).size
+
+    /**
+     * Keeps the [keep] most valuable blocks — those with marks first, then the most recent (by end minute), then the
+     * later index — in their original order, rebuilds the dictionary and indices and sets `cut`.
+     */
+    fun keepTop(keep: Int): DayThread {
+        val marked = BooleanArray(b.size).also { arr -> m.forEach { arr[it.blockIdx] = true } }
+        val ranked = b.indices.sortedWith(
+            compareByDescending<Int> { marked[it] }
+                .thenByDescending { b[it].startMin + b[it].durMin }
+                .thenByDescending { it },
+        )
+        val kept = ranked.take(keep.coerceIn(0, b.size)).sorted()
+        val colorMap = HashMap<Int, Int>()
+        val newP = ArrayList<HiloColor>()
+        val blockMap = HashMap<Int, Int>()
+        val newB = kept.mapIndexed { newIdx, oldIdx ->
+            val blk = b[oldIdx]
+            val ci = colorMap.getOrPut(blk.colorIdx) { newP.add(p[blk.colorIdx]); newP.size - 1 }
+            blockMap[oldIdx] = newIdx
+            blk.copy(colorIdx = ci)
+        }
+        val newM = m.mapNotNull { mk -> blockMap[mk.blockIdx]?.let { mk.copy(blockIdx = it) } }
+        return copy(p = newP, b = newB, m = newM, cut = true)
+    }
+
+    companion object {
+        /** Strict read: any malformed tuple or dangling index drops the whole `hilo` (never mix indices). */
+        fun fromJson(json: JSONObject): DayThread? = try {
+            val p = json.optArray("p").let { a -> (0 until a.length()).map { i -> a.getJSONArray(i).let { HiloColor(it.getString(0), it.getString(1)) } } }
+            val b = json.optArray("b").let { a -> (0 until a.length()).map { i -> a.getJSONArray(i).let { HiloBlock(it.getInt(0), it.getInt(1), it.getInt(2)) } } }
+            val m = json.optArray("m").let { a -> (0 until a.length()).map { i -> a.getJSONArray(i).let { HiloMark(it.getInt(0), it.getInt(1)) } } }
+            val n = json.getInt("n")
+            val valid = n in 1..2880 &&
+                b.all { it.colorIdx in p.indices && it.startMin >= 0 && it.durMin >= 1 } &&
+                m.all { it.blockIdx in b.indices && it.min >= 0 }
+            if (!valid) null else DayThread(
+                d = json.getLong("d"),
+                z = json.getString("z"),
+                n = n,
+                p = p,
+                b = b,
+                m = m,
+                cut = json.optInt("cut", 0) != 0,
+            )
+        } catch (e: JSONException) {
+            null
+        }
+    }
+}
+
 /**
  * Compact state the watch renders from. The first six fields come from the server's
  * `GET /api/v1/wear/snapshot`; `acked_action_ids`, `stale` and `pending_phone_actions` are
@@ -667,6 +897,15 @@ data class WearSnapshot(
     val projects: List<ProjectSummary> = emptyList(),
     /** Optional Quick Start tags (absent on older servers; omitted from JSON when empty). */
     val tags: List<TagSummary> = emptyList(),
+    /**
+     * Capability bits ([WearSyncProtocol.CAP_EDIT_ACTIONS], [WearSyncProtocol.CAP_OFFLINE_REPLAY]); null = absent
+     * (older server, or no server the bridge can forward edits to). The bridge masks it with its own support.
+     */
+    val wearCaps: Int? = null,
+    /** «El hilo del día»; null = absent (keep the last same-day view on the watch). */
+    val hilo: DayThread? = null,
+    /** `client_action_id`s the server refused permanently; prevails over a transport ack in [ackedActionIds]. */
+    val rejectedActionIds: List<String> = emptyList(),
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("v", WearSyncProtocol.PROTOCOL_VERSION)
@@ -684,29 +923,45 @@ data class WearSnapshot(
         pomodoro?.let { put("pomodoro", it.toJson()) }
         if (projects.isNotEmpty()) put("projects", JSONArray().also { a -> projects.forEach { a.put(it.toJson()) } })
         if (tags.isNotEmpty()) put("tags", JSONArray().also { a -> tags.forEach { a.put(it.toJson()) } })
+        wearCaps?.let { put("wear_caps", it) }
+        hilo?.let { put("hilo", it.toJson()) }
+        if (rejectedActionIds.isNotEmpty()) put("rejected_action_ids", JSONArray(rejectedActionIds))
     }
 
     /** Raw encode without size enforcement. Prefer [encodeBounded] for anything sent to a watch. */
     fun encodeRaw(): ByteArray = toJson().toString().toByteArray(Charsets.UTF_8)
 
     /**
-     * Encodes the snapshot strictly under [limitBytes], trimming in order of least importance:
-     * icons and long names, acked ids, then Quick Start tags and projects, then quick activities and
-     * goals from the tail, and only as a last resort trailing active timers. Tags and projects are
-     * kept whole whenever the snapshot fits. Order is preserved; running state is never altered.
+     * Encodes the snapshot strictly under [limitBytes] (default 4096, so at most 4095 bytes), measuring the real
+     * serialized bytes after every step. Order of sacrifice:
+     *  1. `hilo` alone: blocks without marks and the oldest first, dictionary and indices rebuilt, `cut = 1`; if even
+     *     an empty thread does not fit, `hilo` is omitted (the watch keeps its last same-day view). Nothing operational
+     *     is touched and `truncated` stays false;
+     *  2. icons and long names, older acks (the newest — the current gesture — are kept), then Quick Start tags and
+     *     projects, then quick activities and goals from the tail (whole objects), acks, Pomodoro, and only as a
+     *     last resort trailing active timers, with `truncated = true`;
+     *  3. rejections (`rejected_action_ids`) go only after every timer but the first.
+     * Order is preserved; running state, ids, `client_ref`, revision and classification are never altered.
      */
     fun encodeBounded(limitBytes: Int = WearSyncProtocol.MAX_SNAPSHOT_BYTES): ByteArray {
         encodeRaw().let { if (it.size < limitBytes) return it }
 
-        var s = copy(
+        var s = this
+        hilo?.let { h ->
+            fitHilo(h, limitBytes)?.let { return it }
+            s = copy(hilo = null)
+            s.encodeRaw().let { if (it.size < limitBytes) return it }
+        }
+
+        s = s.copy(
             truncated = true,
             // elapsed_ms alone is enough for the watch; the raw clock fields are redundant.
-            activeTimers = activeTimers.map { it.copy(name = it.name.ellipsize(32), accumulatedMs = null, runningSinceMs = null, icon = null) },
-            quickActivities = quickActivities.map { it.copy(name = it.name.ellipsize(24), icon = null) },
-            goalsSummary = goalsSummary.map { it.copy(name = it.name.ellipsize(24)) },
-            ackedActionIds = ackedActionIds.takeLast(4),
-            projects = projects.map { it.copy(name = it.name.ellipsize(24)) },
-            tags = tags.map { it.copy(name = it.name.ellipsize(24)) },
+            activeTimers = s.activeTimers.map { it.copy(name = it.name.ellipsize(32), accumulatedMs = null, runningSinceMs = null, icon = null) },
+            quickActivities = s.quickActivities.map { it.copy(name = it.name.ellipsize(24), icon = null) },
+            goalsSummary = s.goalsSummary.map { it.copy(name = it.name.ellipsize(24)) },
+            ackedActionIds = s.ackedActionIds.takeLast(4),
+            projects = s.projects.map { it.copy(name = it.name.ellipsize(24)) },
+            tags = s.tags.map { it.copy(name = it.name.ellipsize(24)) },
         )
         s.encodeRaw().let { if (it.size < limitBytes) return it }
 
@@ -727,14 +982,37 @@ data class WearSnapshot(
             s = when {
                 s.quickActivities.isNotEmpty() -> s.copy(quickActivities = s.quickActivities.dropLast(1))
                 s.goalsSummary.isNotEmpty() -> s.copy(goalsSummary = s.goalsSummary.dropLast(1))
-                s.ackedActionIds.isNotEmpty() -> s.copy(ackedActionIds = emptyList())
+                s.ackedActionIds.size > 1 -> s.copy(ackedActionIds = s.ackedActionIds.takeLast(1))
                 s.pomodoro != null -> s.copy(pomodoro = null)
                 s.activeTimers.size > 1 -> s.copy(activeTimers = s.activeTimers.dropLast(1))
+                s.ackedActionIds.isNotEmpty() -> s.copy(ackedActionIds = emptyList())
+                s.rejectedActionIds.size > 1 -> s.copy(rejectedActionIds = s.rejectedActionIds.takeLast(1))
                 s.activeTimers.size == 1 && s.activeTimers[0].color != null ->
                     s.copy(activeTimers = listOf(s.activeTimers[0].copy(color = null, name = s.activeTimers[0].name.ellipsize(12))))
                 else -> throw WearProtocolException("snapshot cannot fit in $limitBytes bytes")
             }
         }
+    }
+
+    /** Largest trimmed thread that keeps the whole snapshot under [limitBytes], or null when none fits. */
+    private fun fitHilo(h: DayThread, limitBytes: Int): ByteArray? {
+        fun attempt(keep: Int): ByteArray? =
+            copy(hilo = h.keepTop(keep)).encodeRaw().takeIf { it.size < limitBytes }
+        // Size grows with the number of kept blocks: binary search the largest count that fits.
+        var best = attempt(0) ?: return null
+        var lo = 0
+        var hi = h.b.size
+        while (lo < hi) {
+            val mid = (lo + hi + 1) / 2
+            val bytes = attempt(mid)
+            if (bytes != null) {
+                best = bytes
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        return best
     }
 
     companion object {
@@ -765,6 +1043,9 @@ data class WearSnapshot(
                 pomodoro = json.optJSONObject("pomodoro")?.let(PomodoroSummary::fromJson),
                 projects = json.optArray("projects").mapObjects(ProjectSummary::fromJson),
                 tags = json.optArray("tags").mapObjects(TagSummary::fromJson),
+                wearCaps = json.optLongOrNull("wear_caps")?.takeIf { it in 0..Int.MAX_VALUE.toLong() }?.toInt(),
+                hilo = json.optJSONObject("hilo")?.let(DayThread::fromJson),
+                rejectedActionIds = json.optArray("rejected_action_ids").mapStrings(),
             )
         }
     }
@@ -795,6 +1076,9 @@ internal fun JSONObject.requireString(key: String): String =
 internal fun JSONObject.optLongOrNull(key: String): Long? =
     if (!has(key) || isNull(key)) null else getLong(key)
 
+internal fun JSONObject.optBooleanOrNull(key: String): Boolean? =
+    if (!has(key) || isNull(key)) null else getBoolean(key)
+
 internal fun JSONObject.optArray(key: String): JSONArray =
     if (!has(key) || isNull(key)) JSONArray() else getJSONArray(key)
 
@@ -804,5 +1088,10 @@ internal inline fun <T> JSONArray.mapObjects(transform: (JSONObject) -> T): List
 internal fun JSONArray.mapStrings(): List<String> =
     (0 until length()).mapNotNull { i -> if (isNull(i)) null else getString(i) }
 
-internal fun String.ellipsize(maxChars: Int): String =
-    if (length <= maxChars) this else take(maxChars - 1).trimEnd() + "…"
+internal fun String.ellipsize(maxChars: Int): String {
+    if (length <= maxChars) return this
+    var head = take(maxChars - 1)
+    // Never split a surrogate pair (an emoji would turn into '?' on the wire).
+    if (head.isNotEmpty() && Character.isHighSurrogate(head.last())) head = head.dropLast(1)
+    return head.trimEnd() + "…"
+}

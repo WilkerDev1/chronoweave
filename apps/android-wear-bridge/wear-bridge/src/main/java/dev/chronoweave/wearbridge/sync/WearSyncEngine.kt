@@ -6,6 +6,7 @@ import dev.chronoweave.wearbridge.protocol.WearAction
 import dev.chronoweave.wearbridge.protocol.WearActionType
 import dev.chronoweave.wearbridge.protocol.WearProtocolException
 import dev.chronoweave.wearbridge.protocol.WearSnapshot
+import dev.chronoweave.wearbridge.protocol.WearSyncProtocol
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -98,6 +99,8 @@ class WearSyncEngine(
     private val phoneAliases: PhoneEntryAliases = PhoneEntryAliases(InMemoryKeyValueStore()),
     /** How long an action on a never-resolved phone `tmp-*` entry may hold the queue before it is dropped. */
     private val phoneRefHoldMs: Long = 72L * 60L * 60L * 1000L,
+    /** Permanent refusals echoed in `rejected_action_ids` (persist it next to the queue). */
+    val rejections: RejectionLog = RejectionLog(InMemoryKeyValueStore()),
 ) {
     /** Set once the server answered `GET /api/v1/pomodoro` with 404/405: never asked again in this process. */
     @Volatile
@@ -110,6 +113,12 @@ class WearSyncEngine(
             WearAction.decode(payload)
         } catch (e: WearProtocolException) {
             logger.log("dropping invalid action: ${e.message}", null)
+            // When the id itself is usable, tell the watch: it keeps its draft and stops resending this operation.
+            invalidActionId(payload)?.let { id ->
+                rejections.record(id)
+                dedup.markAccepted(id)
+                publishAfterFlush(flushLocked(), urgent = true, ackAlso = id)
+            }
             return ActionOutcome.REJECTED_INVALID
         }
         val id = action.clientActionId
@@ -217,10 +226,11 @@ class WearSyncEngine(
                     logger.log("${head.clientActionId} targets ${head.entryId}, a phone entry that never reached the server; dropping", null)
                     queue.remove(head.clientActionId)
                     rejected.add(head.clientActionId)
+                    rejections.record(head.clientActionId)
                     continue
                 }
             }
-            val result = api.postAction(next)
+            val result = api.postAction(withOfflineReplay(next))
             when {
                 result is ApiResult.Success -> {
                     queue.remove(next.clientActionId)
@@ -238,8 +248,8 @@ class WearSyncEngine(
                 else -> {
                     // Permanent rejection: retrying the same request can never succeed.
                     val code = (result as ApiResult.HttpError).code
-                    if (next.action == WearActionType.BOOKMARK && result.isUnsupportedAction) {
-                        // Older server: «bookmark» is unknown there. Drop it (never retried) and keep flushing.
+                    if ((next.action == WearActionType.BOOKMARK || next.action.isEdit) && result.isUnsupportedAction) {
+                        // Older server: the action is unknown there. Drop it (never retried) and keep flushing.
                         logger.log("server does not support ${next.action.wire} (${next.clientActionId}, HTTP $code); dropping", null)
                         unsupported.add(next.clientActionId)
                     } else {
@@ -247,12 +257,48 @@ class WearSyncEngine(
                     }
                     queue.remove(next.clientActionId)
                     rejected.add(next.clientActionId)
+                    rejections.record(next.clientActionId)
                 }
             }
         }
 
         if (blocked == BlockReason.NETWORK || blocked == BlockReason.SERVER) scheduler.scheduleFlush()
         return FlushResult(delivered, rejected, queue.size(), blocked, lastBody, unsupported)
+    }
+
+    /**
+     * A gesture the bridge held past the server's 10-minute `client_ts_ms` window (phone without internet) is sent as
+     * an offline replay when the server advertises `wear_caps` bit 1, so two hours of work never collapse into zero
+     * minutes. Older than the 30-day window, or on servers without the bit, it travels unchanged.
+     */
+    private fun withOfflineReplay(action: WearAction): WearAction {
+        if (action.offline == true) return action
+        val age = clock.nowMs() - action.clientTsMs
+        if (age <= WearSyncProtocol.CLIENT_TS_WINDOW_MS || age > WearSyncProtocol.MAX_OFFLINE_AGE_MS) return action
+        val caps = cachedServerCaps() ?: return action
+        if (caps and WearSyncProtocol.CAP_OFFLINE_REPLAY == 0) return action
+        return action.copy(offline = true)
+    }
+
+    /** `wear_caps` of the last server snapshot (the cache holds the server's own value, never the masked one). */
+    private fun cachedServerCaps(): Int? = try {
+        cache.get()?.let { JSONObject(it).optLongOrNullSafe("wear_caps")?.toInt() }
+    } catch (e: JSONException) {
+        null
+    }
+
+    private fun JSONObject.optLongOrNullSafe(key: String): Long? = if (!has(key) || isNull(key)) null else optLong(key)
+
+    /** `client_action_id` of a payload that failed validation, when it is itself well formed. */
+    private fun invalidActionId(payload: ByteArray): String? = try {
+        if (payload.size > WearSyncProtocol.MAX_ACTION_BYTES) {
+            null
+        } else {
+            JSONObject(String(payload, Charsets.UTF_8)).optString("client_action_id", "")
+                .takeIf { WearSyncProtocol.isValidClientActionId(it) && !dedup.isDuplicate(it) }
+        }
+    } catch (e: JSONException) {
+        null
     }
 
     private sealed class PhoneRef {
@@ -377,15 +423,24 @@ class WearSyncEngine(
     ): Int {
         val recent = dedup.recentIds(ackWindow)
         val acks = if (ackAlso == null || ackAlso in recent) recent else (recent + ackAlso).takeLast(ackWindow.coerceAtLeast(1))
+        // Edit/offline capabilities are only published when there is a server to forward them to, and only the bits
+        // this bridge understands.
+        val caps = if (credentialsProvider() == null) {
+            null
+        } else {
+            base.wearCaps?.let { it and WearSyncProtocol.BRIDGE_WEAR_CAPS }?.takeIf { it != 0 }
+        }
         val bytes = base.copy(
             ackedActionIds = acks,
             pendingPhoneActions = queue.size() + extraPending.coerceAtLeast(0),
             stale = stale,
+            wearCaps = caps,
+            rejectedActionIds = rejections.recentIds(WearSyncProtocol.MAX_REJECTED_IDS),
         ).encodeBounded()
         publisher.publish(bytes, urgent)
         return bytes.size
     }
 
     private fun stripPhoneStamps(s: WearSnapshot): WearSnapshot =
-        s.copy(ackedActionIds = emptyList(), pendingPhoneActions = 0, stale = false, truncated = false)
+        s.copy(ackedActionIds = emptyList(), pendingPhoneActions = 0, stale = false, truncated = false, rejectedActionIds = emptyList())
 }
